@@ -93,7 +93,7 @@ export default function CookingDutyDivider({
 
   const dates = useMemo(() => rosterDateKeys(startDate, endDate), [startDate, endDate]);
   const boardingStudents = useMemo(() => students
-    .filter((student) => student.boardingType === 'BOARDING' && student.status !== 'DROPPED')
+    .filter((student) => student.boardingType === 'BOARDING' && (student.status ?? 'ACTIVE') === 'ACTIVE')
     .sort((a, b) => studentLabel(a).localeCompare(studentLabel(b))), [students]);
   const definition = cookingDefinitions.find((item) => item.id === definitionId);
   const boardAssignments = assignments.filter((assignment) => assignment.dutyDefinition.id === definitionId);
@@ -125,7 +125,7 @@ export default function CookingDutyDivider({
   };
 
   const assignStudent = async (studentId: string, scheduledDate: string) => {
-    if (!editable || !definition) return;
+    if (!editable || saving || !definition) return;
     const existing = boardAssignments.some((assignment) => assignment.student.id === studentId && dateKey(assignment.scheduledDate) === scheduledDate);
     if (existing) {
       toast.info('This student is already assigned to cooking on that date');
@@ -154,7 +154,7 @@ export default function CookingDutyDivider({
 
   const moveAssignment = async (assignmentId: string, scheduledDate: string) => {
     const assignment = boardAssignments.find((item) => item.id === assignmentId);
-    if (!editable || !assignment || dateKey(assignment.scheduledDate) === scheduledDate) return;
+    if (!editable || saving || !assignment || dateKey(assignment.scheduledDate) === scheduledDate) return;
     if (boardAssignments.some((item) => item.id !== assignmentId && item.student.id === assignment.student.id && dateKey(item.scheduledDate) === scheduledDate)) {
       toast.info('This student already has cooking duty on that date');
       return;
@@ -180,7 +180,7 @@ export default function CookingDutyDivider({
   };
 
   const removeAssignment = async (assignmentId: string) => {
-    if (!editable) return;
+    if (!editable || saving) return;
     setSaving(true);
     try {
       await request(`/api/duty-assignments/${assignmentId}`, { method: 'DELETE' });
@@ -268,7 +268,7 @@ export default function CookingDutyDivider({
                       layout
                       key={student.id}
                       type="button"
-                      draggable={editable}
+                      draggable={editable && !saving}
                       disabled={!editable || saving}
                       aria-pressed={selected}
                       onClick={() => setSelectedStudentId((current) => current === student.id ? null : student.id)}
@@ -328,7 +328,7 @@ export default function CookingDutyDivider({
                               <motion.article
                                 layout
                                 key={assignment.id}
-                                draggable={editable}
+                                draggable={editable && !saving}
                                 onDragStart={(event) => startDrag(event as unknown as React.DragEvent, { kind: 'assignment', assignmentId: assignment.id })}
                                 onDragEnd={() => { setDragPayload(null); setDropTarget(null); }}
                                 initial={reduceMotion ? false : { opacity: 0, y: -6 }}

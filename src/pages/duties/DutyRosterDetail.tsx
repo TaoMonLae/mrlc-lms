@@ -470,9 +470,11 @@ export default function DutyRosterDetail() {
                   </TableCell>
                   {canManage && (
                     <TableCell>
-                      <Button aria-label="Delete" variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleDeleteAssignment(a.id)}>
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
+                      {isDraft && (
+                        <Button aria-label="Delete" variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleDeleteAssignment(a.id)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      )}
                     </TableCell>
                   )}
                 </TableRow>

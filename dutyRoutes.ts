@@ -1,7 +1,11 @@
 // Extracted from server.ts. Route order is preserved: registerDutyRoutes is called where these routes used to be registered.
 import type { Express } from "express";
 import type { PrismaClient } from "@prisma/client";
-import { dutyDateIsWithinRoster } from "./shared/cookingDutyBoard";
+import { dutyDateIsWithinRoster, rosterDateKeys } from "./shared/cookingDutyBoard";
+import { dutyExpenseToday } from "./shared/dutyExpenses";
+import {
+  completionFields, dutyDayKey, parseDutyDate, planAutoAssign, rosterStatusChange, rosterVisibleToStudents, studentDutyStatusChange,
+} from "./shared/dutyRules";
 import type { JwtPayload, authMiddleware, createAuditLog, logger, schemas, validate } from "./server";
 
 export type DutyRoutesContext = {
@@ -20,6 +24,9 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
   // Permission helpers
   const dutyCanManage = (role: string) => role === "ADMIN" || role === "STAFF";
   const dutyCanView = (role: string) => ["ADMIN", "STAFF", "TEACHER"].includes(role);
+  /** Two managers editing one roster at once lose the race with a 409, not a double booking. */
+  const isWriteConflict = (error: any) => error?.code === "P2034";
+  const conflictMessage = "Someone else changed this roster at the same time. Refresh and try again.";
 
   // ---- Duty Definitions ----
   app.get("/api/duty-definitions", authMiddleware, async (req, res) => {
@@ -184,11 +191,17 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
     }
     try {
       const { startDate, endDate, ...rest } = req.body;
+      const start = parseDutyDate(startDate);
+      const end = parseDutyDate(endDate);
+      if (!start || !end || end < start) {
+        res.status(400).json({ error: "Enter a valid start date and an end date on or after it" });
+        return;
+      }
       const roster = await prisma.dutyRoster.create({
         data: {
           ...rest,
-          startDate: new Date(startDate),
-          endDate: new Date(endDate),
+          startDate: start,
+          endDate: end,
           createdById: jwtUser.userId,
           createdByName: jwtUser.email,
         },
@@ -212,9 +225,10 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
     }
   });
 
+  // Staff only: a roster lists every student's duties. Students read their own via /api/duty-assignments.
   app.get("/api/duty-rosters/:id", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!dutyCanView(jwtUser.role) && jwtUser.role !== "STUDENT") {
+    if (!dutyCanView(jwtUser.role)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
@@ -251,13 +265,43 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       return;
     }
     try {
-      const { startDate, endDate, ...rest } = req.body;
+      const { startDate, endDate, status, ...rest } = req.body;
+      const current = await prisma.dutyRoster.findUnique({ where: { id: req.params.id } });
+      if (!current) {
+        res.status(404).json({ error: "Duty roster not found" });
+        return;
+      }
+      const statusError = status === undefined ? null : rosterStatusChange(current.status, status);
+      if (statusError) {
+        res.status(400).json({ error: statusError });
+        return;
+      }
+      const datesChanging = startDate !== undefined || endDate !== undefined;
+      const start = startDate !== undefined ? parseDutyDate(startDate) : current.startDate;
+      const end = endDate !== undefined ? parseDutyDate(endDate) : current.endDate;
+      if (datesChanging) {
+        if (current.status !== "DRAFT") {
+          res.status(400).json({ error: "Roster dates can only be changed while the roster is in draft" });
+          return;
+        }
+        if (!start || !end || end < start) {
+          res.status(400).json({ error: "Enter a valid start date and an end date on or after it" });
+          return;
+        }
+        const outside = await prisma.dutyAssignment.count({
+          where: { rosterId: current.id, OR: [{ scheduledDate: { lt: start } }, { scheduledDate: { gt: end } }] },
+        });
+        if (outside) {
+          res.status(409).json({ error: `${outside} assignment(s) fall outside the new dates. Move or remove them first` });
+          return;
+        }
+      }
       const roster = await prisma.dutyRoster.update({
-        where: { id: req.params.id },
+        where: { id: current.id },
         data: {
           ...rest,
-          ...(startDate !== undefined && { startDate: new Date(startDate) }),
-          ...(endDate !== undefined && { endDate: new Date(endDate) }),
+          ...(status !== undefined && { status }),
+          ...(datesChanging && { startDate: start!, endDate: end! }),
         },
       });
 
@@ -369,9 +413,11 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
   //  - a student is never double-booked on the same calendar day
   //  - a student never exceeds roster.maxWeeklyDuties within any 7-day
   //    window measured from the roster's startDate
+  //  - assignments already on the roster fill their slots and count toward
+  //    each student's load, so running it again only tops the roster up
+  //  - only ACTIVE students are assigned
   //  - among eligible students for a slot, whoever has the fewest duties
-  //    assigned so far in this run is picked first (ties broken by a
-  //    shuffled order so the same student doesn't always win ties)
+  //    is picked first (ties broken by student code, so results repeat)
   // This is a straightforward greedy fair-rotation, not a full constraint
   // solver -- if the numbers don't work out (too many duties, too few
   // students, cap too low) some slots are simply left unfilled and reported
@@ -403,75 +449,40 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
         return;
       }
 
-      const students = await prisma.student.findMany({ where: { id: { in: studentIds } } });
+      const students = await prisma.student.findMany({
+        where: { id: { in: studentIds }, status: "ACTIVE" },
+        select: { id: true, studentCode: true },
+      });
       if (students.length === 0) {
-        res.status(400).json({ error: "No students found for the given IDs" });
+        res.status(400).json({ error: "None of the selected students are active" });
         return;
       }
+      const skippedStudents = studentIds.length - students.length;
 
-      // Days in the roster's range, inclusive.
-      const days: Date[] = [];
-      const cursor = new Date(roster.startDate);
-      const end = new Date(roster.endDate);
-      while (cursor <= end) {
-        days.push(new Date(cursor));
-        cursor.setDate(cursor.getDate() + 1);
-      }
-
-      const totalAssignedCount = new Map<string, number>(students.map((s) => [s.id, 0]));
-      const weekBucketCount = new Map<string, number>(); // key: `${studentId}_${weekIndex}`
-      const dayAssigned = new Map<string, Set<string>>(); // key: dateKey -> Set<studentId>
-
-      const weekIndexOf = (date: Date) =>
-        Math.floor((date.getTime() - roster.startDate.getTime()) / (7 * 24 * 60 * 60 * 1000));
-
-      const toCreate: { rosterId: string; dutyDefinitionId: string; studentId: string; scheduledDate: Date }[] = [];
-      const unfilled: { dutyDefinitionId: string; date: string; missing: number }[] = [];
-
-      for (const day of days) {
-        const dateKey = day.toISOString().split("T")[0];
-        const weekIdx = weekIndexOf(day);
-        if (!dayAssigned.has(dateKey)) dayAssigned.set(dateKey, new Set());
-
-        for (const definition of definitions) {
-          let stillNeeded = definition.requiredStudents;
-
-          // Rank students by fewest assignments so far, shuffling ties so
-          // the same student doesn't always win.
-          const shuffled = [...students].sort(() => Math.random() - 0.5);
-          const ranked = shuffled.sort(
-            (a, b) => (totalAssignedCount.get(a.id) || 0) - (totalAssignedCount.get(b.id) || 0)
-          );
-
-          for (const student of ranked) {
-            if (stillNeeded <= 0) break;
-
-            const alreadyToday = dayAssigned.get(dateKey)!.has(student.id);
-            const weekKey = `${student.id}_${weekIdx}`;
-            const weekCount = weekBucketCount.get(weekKey) || 0;
-            if (alreadyToday || weekCount >= roster.maxWeeklyDuties) continue;
-
-            toCreate.push({
-              rosterId: roster.id,
-              dutyDefinitionId: definition.id,
-              studentId: student.id,
-              scheduledDate: day,
-            });
-            dayAssigned.get(dateKey)!.add(student.id);
-            weekBucketCount.set(weekKey, weekCount + 1);
-            totalAssignedCount.set(student.id, (totalAssignedCount.get(student.id) || 0) + 1);
-            stillNeeded -= 1;
-          }
-
-          if (stillNeeded > 0) {
-            unfilled.push({ dutyDefinitionId: definition.id, date: dateKey, missing: stillNeeded });
-          }
+      const dates = rosterDateKeys(roster.startDate, roster.endDate, Number.MAX_SAFE_INTEGER);
+      // Count what is already on the roster so a second run tops up instead of doubling every team.
+      const { toCreate, unfilled, assignmentsPerStudent } = await prisma.$transaction(async (tx) => {
+        const existing = await tx.dutyAssignment.findMany({
+          where: { rosterId: roster.id },
+          select: { studentId: true, dutyDefinitionId: true, scheduledDate: true },
+        });
+        const plan = planAutoAssign({
+          dates,
+          startDate: dutyDayKey(roster.startDate),
+          maxWeeklyDuties: roster.maxWeeklyDuties,
+          definitions,
+          students,
+          existing: existing.map((row) => ({ studentId: row.studentId, dutyDefinitionId: row.dutyDefinitionId, date: dutyDayKey(row.scheduledDate) })),
+        });
+        if (plan.toCreate.length > 0) {
+          await tx.dutyAssignment.createMany({
+            data: plan.toCreate.map((row) => ({
+              rosterId: roster.id, dutyDefinitionId: row.dutyDefinitionId, studentId: row.studentId, scheduledDate: parseDutyDate(row.date)!,
+            })),
+          });
         }
-      }
-
-      if (toCreate.length > 0) {
-        await prisma.dutyAssignment.createMany({ data: toCreate });
-      }
+        return plan;
+      }, { isolationLevel: "Serializable" });
 
       await createAuditLog(
         jwtUser.userId,
@@ -484,12 +495,12 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
         req.headers["user-agent"] || null
       );
 
-      res.json({
-        created: toCreate.length,
-        unfilled,
-        assignmentsPerStudent: Object.fromEntries(totalAssignedCount),
-      });
+      res.json({ created: toCreate.length, unfilled, assignmentsPerStudent, skippedStudents });
     } catch (error) {
+      if (isWriteConflict(error)) {
+        res.status(409).json({ error: conflictMessage });
+        return;
+      }
       logger.error("Error auto-assigning duty roster:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -511,6 +522,7 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
           return;
         }
         where.studentId = me.id;
+        where.roster = { status: { not: "DRAFT" } };
       } else if (!dutyCanView(jwtUser.role)) {
         res.status(403).json({ error: "Forbidden" });
         return;
@@ -567,32 +579,36 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
         res.status(400).json({ error: "This duty type is inactive" });
         return;
       }
-      if (!dutyDateIsWithinRoster(scheduledDate, roster.startDate, roster.endDate)) {
-        res.status(400).json({ error: "Assignment date must be inside the roster period" });
+      if ((student.status ?? "ACTIVE") !== "ACTIVE") {
+        res.status(400).json({ error: "Only active students can be given duties" });
         return;
       }
-      const assignmentDate = new Date(scheduledDate);
-      const conflict = await prisma.dutyAssignment.findFirst({
-        where: { rosterId: roster.id, studentId: student.id, scheduledDate: assignmentDate },
-      });
-      if (conflict) {
-        res.status(409).json({ error: "This student already has a duty on that date" });
+      const assignmentDate = parseDutyDate(scheduledDate);
+      if (!assignmentDate || !dutyDateIsWithinRoster(assignmentDate, roster.startDate, roster.endDate)) {
+        res.status(400).json({ error: "Assignment date must be a day inside the roster period" });
         return;
       }
-      const dutyTeamSize = await prisma.dutyAssignment.count({
-        where: { rosterId: roster.id, dutyDefinitionId: definition.id, scheduledDate: assignmentDate },
-      });
-      if (dutyTeamSize >= definition.requiredStudents) {
-        res.status(409).json({ error: "This duty team is already full for that date" });
+      // Check and insert together so two managers cannot both fill the last place.
+      const outcome = await prisma.$transaction(async (tx) => {
+        const conflict = await tx.dutyAssignment.findFirst({
+          where: { rosterId: roster.id, studentId: student.id, scheduledDate: assignmentDate },
+        });
+        if (conflict) return { error: "This student already has a duty on that date" } as const;
+        const dutyTeamSize = await tx.dutyAssignment.count({
+          where: { rosterId: roster.id, dutyDefinitionId: definition.id, scheduledDate: assignmentDate },
+        });
+        if (dutyTeamSize >= definition.requiredStudents) return { error: "This duty team is already full for that date" } as const;
+        const created = await tx.dutyAssignment.create({
+          data: { ...rest, scheduledDate: assignmentDate },
+          include: { dutyDefinition: true, student: true },
+        });
+        return { created } as const;
+      }, { isolationLevel: "Serializable" });
+      if ("error" in outcome) {
+        res.status(409).json({ error: outcome.error });
         return;
       }
-      const assignment = await prisma.dutyAssignment.create({
-        data: {
-          ...rest,
-          scheduledDate: assignmentDate,
-        },
-        include: { dutyDefinition: true, student: true },
-      });
+      const assignment = outcome.created;
 
       await createAuditLog(
         jwtUser.userId,
@@ -607,6 +623,10 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
 
       res.status(201).json(assignment);
     } catch (error) {
+      if (isWriteConflict(error)) {
+        res.status(409).json({ error: conflictMessage });
+        return;
+      }
       logger.error("Error creating duty assignment:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -638,10 +658,16 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
           res.status(403).json({ error: "Forbidden" });
           return;
         }
-        const allowedSelfStatuses = ["ASSIGNED", "IN_PROGRESS", "COMPLETED"];
-        if (req.body.status && !allowedSelfStatuses.includes(req.body.status)) {
-          res.status(403).json({ error: "Students can only mark a duty in progress or completed" });
+        if (!rosterVisibleToStudents(existing.roster.status)) {
+          res.status(404).json({ error: "Duty assignment not found" });
           return;
+        }
+        if (req.body.status !== undefined) {
+          const statusError = studentDutyStatusChange(existing.status, req.body.status, dutyDayKey(existing.scheduledDate), dutyExpenseToday());
+          if (statusError) {
+            res.status(403).json({ error: statusError });
+            return;
+          }
         }
         if (req.body.rating !== undefined) {
           res.status(403).json({ error: "Students cannot rate their own duty" });
@@ -651,23 +677,18 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
 
       const { status, rating, scheduledDate, ...rest } = req.body;
       const data: any = { ...rest };
-      if (status !== undefined) {
-        data.status = status;
-        if (status === "COMPLETED") {
-          data.completedAt = new Date();
-          if (data.pointsEarned === undefined) {
-            const definition = await prisma.dutyDefinition.findUnique({ where: { id: existing.dutyDefinitionId } });
-            data.pointsEarned = definition?.pointsAwarded ?? 0;
-          }
-        }
+      if (status !== undefined && status !== existing.status) {
+        const definition = await prisma.dutyDefinition.findUnique({ where: { id: existing.dutyDefinitionId } });
+        // Leaving COMPLETED also removes its points, so failed or skipped duties never count.
+        Object.assign(data, { status }, completionFields(status, definition?.pointsAwarded ?? 0));
       }
       if (rating !== undefined) {
         data.rating = rating;
         data.ratedById = jwtUser.userId;
         data.ratedByName = jwtUser.email;
       }
-      if (scheduledDate !== undefined) data.scheduledDate = new Date(scheduledDate);
 
+      let newDate: Date | null = null;
       if (scheduledDate !== undefined) {
         if (!isManager) {
           res.status(403).json({ error: "Only duty managers can reschedule assignments" });
@@ -677,41 +698,33 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
           res.status(400).json({ error: "Assignments can only be moved while the roster is in draft" });
           return;
         }
-        if (!dutyDateIsWithinRoster(scheduledDate, existing.roster.startDate, existing.roster.endDate)) {
-          res.status(400).json({ error: "Assignment date must be inside the roster period" });
+        newDate = parseDutyDate(scheduledDate);
+        if (!newDate || !dutyDateIsWithinRoster(newDate, existing.roster.startDate, existing.roster.endDate)) {
+          res.status(400).json({ error: "Assignment date must be a day inside the roster period" });
           return;
         }
-        const conflict = await prisma.dutyAssignment.findFirst({
-          where: {
-            rosterId: existing.rosterId,
-            studentId: existing.studentId,
-            scheduledDate: new Date(scheduledDate),
-            id: { not: existing.id },
-          },
-        });
-        if (conflict) {
-          res.status(409).json({ error: "This student already has a duty on that date" });
-          return;
-        }
-        const definition = await prisma.dutyDefinition.findUnique({ where: { id: existing.dutyDefinitionId } });
-        const dutyTeamSize = await prisma.dutyAssignment.count({
-          where: {
-            rosterId: existing.rosterId,
-            dutyDefinitionId: existing.dutyDefinitionId,
-            scheduledDate: new Date(scheduledDate),
-            id: { not: existing.id },
-          },
-        });
-        if (definition && dutyTeamSize >= definition.requiredStudents) {
-          res.status(409).json({ error: "This duty team is already full for that date" });
-          return;
-        }
+        data.scheduledDate = newDate;
       }
 
-      const assignment = await prisma.dutyAssignment.update({
-        where: { id: req.params.id },
-        data,
-      });
+      const outcome = await prisma.$transaction(async (tx) => {
+        if (newDate) {
+          const conflict = await tx.dutyAssignment.findFirst({
+            where: { rosterId: existing.rosterId, studentId: existing.studentId, scheduledDate: newDate, id: { not: existing.id } },
+          });
+          if (conflict) return { error: "This student already has a duty on that date" } as const;
+          const definition = await tx.dutyDefinition.findUnique({ where: { id: existing.dutyDefinitionId } });
+          const dutyTeamSize = await tx.dutyAssignment.count({
+            where: { rosterId: existing.rosterId, dutyDefinitionId: existing.dutyDefinitionId, scheduledDate: newDate, id: { not: existing.id } },
+          });
+          if (definition && dutyTeamSize >= definition.requiredStudents) return { error: "This duty team is already full for that date" } as const;
+        }
+        return { updated: await tx.dutyAssignment.update({ where: { id: existing.id }, data }) } as const;
+      }, { isolationLevel: "Serializable" });
+      if ("error" in outcome) {
+        res.status(409).json({ error: outcome.error });
+        return;
+      }
+      const assignment = outcome.updated;
 
       await createAuditLog(
         jwtUser.userId,
@@ -726,6 +739,10 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
 
       res.json(assignment);
     } catch (error) {
+      if (isWriteConflict(error)) {
+        res.status(409).json({ error: conflictMessage });
+        return;
+      }
       logger.error("Error updating duty assignment:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -738,7 +755,24 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       return;
     }
     try {
-      await prisma.dutyAssignment.delete({ where: { id: req.params.id } });
+      const existing = await prisma.dutyAssignment.findUnique({
+        where: { id: req.params.id },
+        include: { roster: { select: { status: true } }, _count: { select: { expenses: true } } },
+      });
+      if (!existing) {
+        res.status(404).json({ error: "Duty assignment not found" });
+        return;
+      }
+      // Published duties are the student's record (points, ratings, expenses); change their status instead.
+      if (existing.roster.status !== "DRAFT") {
+        res.status(400).json({ error: "Assignments can only be removed while the roster is in draft. Mark it excused or skipped instead" });
+        return;
+      }
+      if (existing._count.expenses > 0) {
+        res.status(409).json({ error: "This duty has expense claims attached and cannot be removed" });
+        return;
+      }
+      await prisma.dutyAssignment.delete({ where: { id: existing.id } });
 
       await createAuditLog(
         jwtUser.userId,

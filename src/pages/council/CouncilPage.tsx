@@ -69,8 +69,9 @@ function Register({ workspace }: {
     <div className="council-controls council-filter"><label>Rotation<select value={plan} onChange={e => setPlan(e.target.value)}><option value="">All rotations</option>{workspace.plans.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label>{workspace.studentId && <label className="council-check"><input type="checkbox" checked={mine} onChange={e => setMine(e.target.checked)}/>My teams only</label>}</div>
     <div aria-busy={result.loading}>{!entries ? <LoadState error={result.error} retry={result.reload}/> : !entries.length ? <div className="council-empty"><h3>No duties in this period</h3><p>{workspace.canManage ? 'Create a weekly rotation in Teams & rotation, or choose another date.' : 'Check another date or ask your hostel monitor about the next rotation.'}</p></div> : <div className="council-register">{entries.map(entry => {
                 const isMember = entry.members.some(m => m.id === workspace.studentId);
-                const canUpdate = entry.date <= workspace.today && (workspace.canManage || (isMember && entry.rating === null && entry.status !== 'SKIPPED'));
-                return <article key={entry.id} className="council-duty"><div className="council-duty-date"><time>{new Date(`${entry.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</time><span className="council-muted">{entry.dutyType === 'COOKING' ? 'Cooking' : 'Cleaning'}</span></div><div><h3>Duty {entry.dutyNumber} · {entry.dutyName}</h3><p><strong>Group {entry.groupNumber} — {entry.groupName}</strong></p><p className="council-muted">{entry.members.map(m => m.name).join(', ')}</p><details><summary>Duty instructions</summary><p>{entry.instructions || 'Ask your hostel monitor for instructions.'}</p></details>{entry.note && <p className="council-note">{entry.note}</p>}</div><div className="council-duty-status"><span className={`council-status ${entry.status.toLowerCase()}`}>{entry.status === 'COMPLETED' ? 'Completed' : entry.status === 'SKIPPED' ? 'Not completed' : 'Pending'}</span><strong>{entry.rating !== null ? `${entry.rating} / 5 points` : 'Not rated'}</strong>{entry.reviewedByName && <small>Last updated by {entry.reviewedByName}</small>}{canUpdate && <button onClick={() => setEditing(editing === entry.id ? undefined : entry.id)}>{workspace.canManage ? 'Review duty' : 'Mark work done'}</button>}</div>{editing === entry.id && <Review entry={entry} workspace={workspace} own={isMember} onSaved={() => { setEditing(undefined); result.reload(); }}/>}</article>;
+                const reviewer = workspace.canManage && (!isMember || workspace.staff);
+                const canUpdate = entry.date <= workspace.today && (reviewer || (isMember && entry.status === 'PENDING'));
+                return <article key={entry.id} className="council-duty"><div className="council-duty-date"><time>{new Date(`${entry.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</time><span className="council-muted">{entry.dutyType === 'COOKING' ? 'Cooking' : 'Cleaning'}</span></div><div><h3>Duty {entry.dutyNumber} · {entry.dutyName}</h3><p><strong>Group {entry.groupNumber} — {entry.groupName}</strong></p><p className="council-muted">{entry.members.map(m => m.name).join(', ')}</p><details><summary>Duty instructions</summary><p>{entry.instructions || 'Ask your hostel monitor for instructions.'}</p></details>{entry.note && <p className="council-note">{entry.note}</p>}</div><div className="council-duty-status"><span className={`council-status ${entry.status.toLowerCase()}`}>{entry.status === 'COMPLETED' ? 'Completed' : entry.status === 'SKIPPED' ? 'Not completed' : 'Pending'}</span><strong>{entry.rating !== null ? `${entry.rating} / 5 points` : 'Not rated'}</strong>{entry.reviewedByName && <small>Last updated by {entry.reviewedByName}</small>}{canUpdate && <button onClick={() => setEditing(editing === entry.id ? undefined : entry.id)}>{reviewer ? 'Review duty' : 'Mark work done'}</button>}</div>{editing === entry.id && <Review entry={entry} workspace={workspace} own={isMember} onSaved={() => { setEditing(undefined); result.reload(); }}/>}</article>;
             })}</div>}</div>
     <p className="council-footnote">Points are duty feedback, separate from conduct records. The 1–5 scale is a school-requested feature; the Council handbook does not define scoring criteria.</p>
   </section>;
@@ -81,11 +82,12 @@ function Review({ entry, workspace, own, onSaved }: {
     own: boolean;
     onSaved: () => void;
 }) {
-    const [status, setStatus] = useState(workspace.canManage ? entry.status : 'COMPLETED');
+    const reviewer = workspace.canManage && (!own || workspace.staff);
+    const [status, setStatus] = useState(reviewer ? entry.status : 'COMPLETED');
     const [rating, setRating] = useState(entry.rating?.toString() || '');
     const [note, setNote] = useState(entry.note);
     const [busy, setBusy] = useState(false), [error, setError] = useState('');
-    const canRate = workspace.canManage && (!own || workspace.staff);
+    const canRate = reviewer;
     return <form className="council-review" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setError(''); try {
         await apiSend(`/api/council/entries/${entry.id}`, 'PATCH', { version: entry.version, status, rating: status === 'COMPLETED' && rating ? Number(rating) : null, note });
         onSaved();
@@ -96,7 +98,7 @@ function Review({ entry, workspace, own, onSaved }: {
     finally {
         setBusy(false);
     } }}>
-    {workspace.canManage && <label>Status<select value={status} onChange={e => setStatus(e.target.value)}><option value="PENDING">Pending</option><option value="COMPLETED">Completed</option><option value="SKIPPED">Not completed</option></select></label>}
+    {reviewer && <label>Status<select value={status} onChange={e => setStatus(e.target.value)}><option value="PENDING">Pending</option><option value="COMPLETED">Completed</option><option value="SKIPPED">Not completed</option></select></label>}
     {canRate ? <label>Points<select value={rating} disabled={status !== 'COMPLETED'} onChange={e => setRating(e.target.value)}><option value="">Not rated</option>{[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n} / 5</option>)}</select></label> : <p>Another council member or staff member reviews your team’s work.</p>}
     <label className="council-grow">Duty feedback<textarea maxLength={1000} value={note} onChange={e => setNote(e.target.value)} placeholder="What was completed? What needs attention? Keep private matters out of this shared register."/></label><button className="primary" disabled={busy || (!canRate && entry.rating !== null)}>{busy ? 'Saving…' : 'Save check-in'}</button>{error && <p role="alert">{error}</p>}
   </form>;

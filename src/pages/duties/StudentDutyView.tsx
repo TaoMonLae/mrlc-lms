@@ -6,6 +6,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { usePermissions } from '../../lib/permissions';
 import { toast } from 'sonner';
+import { dutyExpenseToday } from '../../../shared/dutyExpenses';
 
 interface Assignment {
   id: string;
@@ -97,6 +98,7 @@ export default function StudentDutyView() {
 
   const upcoming = assignments.filter((a) => a.status === 'ASSIGNED' || a.status === 'IN_PROGRESS');
   const history = assignments.filter((a) => a.status !== 'ASSIGNED' && a.status !== 'IN_PROGRESS');
+  const today = dutyExpenseToday();
 
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
@@ -172,12 +174,12 @@ export default function StudentDutyView() {
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge className={getStatusColor(a.status)}>{a.status.replace('_', ' ')}</Badge>
-                  {a.status === 'ASSIGNED' && (
+                  {a.status === 'ASSIGNED' && a.scheduledDate.slice(0, 10) <= today && (
                     <Button size="sm" variant="outline" disabled={updatingId === a.id} onClick={() => handleUpdateStatus(a.id, 'IN_PROGRESS')}>
                       Start
                     </Button>
                   )}
-                  {a.status === 'IN_PROGRESS' && (
+                  {a.status === 'IN_PROGRESS' && a.scheduledDate.slice(0, 10) <= today && (
                     <Button size="sm" disabled={updatingId === a.id} onClick={() => handleUpdateStatus(a.id, 'COMPLETED')}>
                       <CheckCircle2 className="mr-1 h-3 w-3" /> Mark Done
                     </Button>

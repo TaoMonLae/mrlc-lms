@@ -47,6 +47,21 @@ test('council API enforces roles, weekly conflicts, independent ratings, concurr
         assert.equal((await request(council.id, `/entries/${other.id}`, 'PATCH', review)).status, 409, 'stale version rejected');
         const race = await Promise.all([request(council.id, `/entries/${other.id}`, 'PATCH', { ...review, version: 1 }), request(staff.id, `/entries/${other.id}`, 'PATCH', { ...review, version: 1 })]);
         assert.deepEqual(race.map(r => r.status).sort(), [200, 409]);
+        // A council member cannot overrule a review of their own team.
+        assert.equal((await request(staff.id, `/entries/${own.id}`, 'PATCH', { version: 0, status: 'SKIPPED', rating: null, note: 'Not done' })).status, 200);
+        assert.equal((await request(council.id, `/entries/${own.id}`, 'PATCH', { version: 1, status: 'COMPLETED', rating: null, note: '' })).status, 403, 'no overruling own team');
+        // A team member cannot overwrite a reviewer's feedback by checking in again.
+        assert.equal((await request(staff.id, `/entries/${other.id}`, 'PATCH', { version: 2, status: 'COMPLETED', rating: null, note: 'Kitchen left dirty' })).status, 200);
+        assert.equal((await request(pupil.id, `/entries/${other.id}`, 'PATCH', { version: 3, status: 'COMPLETED', rating: null, note: '' })).status, 409, 'reviewer feedback stands');
+        assert.equal((await prisma.councilDutyEntry.findUniqueOrThrow({ where: { id: other.id } })).note, 'Kitchen left dirty');
+        // Plans overlap by period, even in weeks where a student's team has no duty entry.
+        const shift = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
+        const s3 = await prisma.student.create({ data: { studentCode: `T-${suffix}` } });
+        const meals = [{ number: 1, name: 'Meals', type: 'COOKING', instructions: '' }];
+        const longPlan = { name: 'Three teams', startDate: shift(today, 7), endDate: shift(today, 27), rotationDays: 7, groups: [{ number: 1, name: 'A', studentIds: [s1.id] }, { number: 2, name: 'B', studentIds: [s2.id] }, { number: 3, name: 'C', studentIds: [s3.id] }], duties: meals };
+        assert.equal((await request(staff.id, '/plans', 'POST', longPlan)).status, 201);
+        const gapPlan = { name: 'Second team', startDate: shift(today, 7), endDate: shift(today, 13), rotationDays: 7, groups: [{ number: 1, name: 'Solo', studentIds: [s3.id] }], duties: meals };
+        assert.equal((await request(staff.id, '/plans', 'POST', gapPlan)).status, 409, 'no second team for a student whose first team is off that week');
         const topic = await request(pupil.id, '/forum', 'POST', { title: `Kitchen supplies ${suffix}`, body: 'Can we restock soap?', category: 'School life' });
         assert.equal(topic.status, 201);
         assert.equal((await request(pupil.id, `/forum/${topic.data.id}`, 'PATCH', { locked: true })).status, 403);
