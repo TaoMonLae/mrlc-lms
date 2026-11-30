@@ -1,512 +1,546 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-06T03:03:15Z",
-  "title": "Design System: MRLC LMS",
+  "generatedAt": "2026-11-30T09:05:33Z",
+  "title": "Design System: MRLC LMS — Blue & Slate",
   "extensions": {
     "colorMeta": {
-      "fieldbook-paper": {
-        "role": "neutral",
-        "displayName": "Fieldbook Paper",
-        "canonical": "#f0f1ec",
+      "action-blue": {
+        "role": "primary",
+        "displayName": "Action Blue",
+        "canonical": "#2457bd",
         "tonalRamp": [
-          "#0b0b0a",
-          "#242422",
-          "#3f403d",
-          "#5d5e5a",
-          "#7d7e79",
-          "#9e9f9b",
-          "#c4c4c1",
-          "#eeefec"
+          "#102341",
+          "#1b335f",
+          "#203e7c",
+          "#20499a",
+          "#2457bd",
+          "#4778d3",
+          "#a7c5ff",
+          "#e7efff"
         ]
       },
-      "fieldbook-sheet": {
-        "role": "neutral",
-        "displayName": "Sheet White",
+      "on-action": {
+        "role": "primary",
+        "displayName": "Action Text",
         "canonical": "#ffffff",
         "tonalRamp": [
-          "#0b0b0b",
-          "#242424",
+          "#262626",
           "#404040",
-          "#5d5d5d",
-          "#7d7d7d",
-          "#9e9e9e",
-          "#c4c4c4",
-          "#eeeeee"
+          "#595959",
+          "#737373",
+          "#949494",
+          "#b8b8b8",
+          "#d9d9d9",
+          "#f2f2f2"
         ]
       },
-      "fieldbook-ink": {
+      "canvas": {
         "role": "neutral",
-        "displayName": "Fieldbook Ink",
-        "canonical": "#101b27",
+        "displayName": "Canvas",
+        "canonical": "#f4f6fa",
         "tonalRamp": [
-          "#070c12",
-          "#1d252d",
-          "#37414c",
-          "#535f6c",
-          "#727f8d",
-          "#94a0ad",
-          "#bbc5d1",
-          "#e7eff9"
+          "#1c2330",
+          "#2d3a52",
+          "#3c5076",
+          "#4a659c",
+          "#6f87b9",
+          "#a2b0cd",
+          "#cfd5e3",
+          "#eff1f5"
         ]
       },
-      "card-ink": {
+      "surface": {
         "role": "neutral",
-        "displayName": "Card Ink",
-        "canonical": "#172033",
+        "displayName": "Surface",
+        "canonical": "#ffffff",
         "tonalRamp": [
-          "#070b14",
-          "#1e2431",
-          "#374051",
-          "#535e72",
-          "#727d94",
-          "#949fb3",
-          "#bbc4d6",
-          "#e7effe"
+          "#262626",
+          "#404040",
+          "#595959",
+          "#737373",
+          "#949494",
+          "#b8b8b8",
+          "#d9d9d9",
+          "#f2f2f2"
         ]
       },
-      "fieldbook-rule": {
+      "ink": {
         "role": "neutral",
-        "displayName": "Field Rule",
-        "canonical": "#cfd5d2",
+        "displayName": "Text",
+        "canonical": "#172438",
         "tonalRamp": [
-          "#0a0c0b",
-          "#222523",
-          "#3d413f",
-          "#5a5f5c",
-          "#797f7c",
-          "#9ba09d",
-          "#c1c5c3",
-          "#ecefee"
+          "#1b2431",
+          "#2b3b54",
+          "#395279",
+          "#4569a1",
+          "#6a8bbd",
+          "#a0b3d0",
+          "#ced6e4",
+          "#eff2f5"
         ]
       },
-      "input-rule": {
+      "ink-muted": {
         "role": "neutral",
-        "displayName": "Input Rule",
-        "canonical": "#c4cbc8",
+        "displayName": "Muted Text",
+        "canonical": "#526176",
         "tonalRamp": [
-          "#090c0b",
-          "#212523",
-          "#3c413f",
-          "#595f5d",
-          "#797f7c",
-          "#9aa09d",
-          "#c0c5c3",
-          "#ebefee"
+          "#22252b",
+          "#373e49",
+          "#4b5767",
+          "#5f6f86",
+          "#8291a6",
+          "#adb6c2",
+          "#d4d8dd",
+          "#f1f2f4"
         ]
       },
-      "sage-wash": {
+      "slate-ink": {
+        "role": "secondary",
+        "displayName": "Slate Text",
+        "canonical": "#283b55",
+        "tonalRamp": [
+          "#1d2530",
+          "#2e3d52",
+          "#3d5575",
+          "#4b6d9a",
+          "#708eb8",
+          "#a3b4cc",
+          "#cfd7e2",
+          "#f0f2f5"
+        ]
+      },
+      "slate-tint": {
+        "role": "secondary",
+        "displayName": "Slate Fill",
+        "canonical": "#e8edf4",
+        "tonalRamp": [
+          "#1d252f",
+          "#2e3d51",
+          "#3e5574",
+          "#4c6c99",
+          "#718eb7",
+          "#a3b4cc",
+          "#d0d7e2",
+          "#f0f2f5"
+        ]
+      },
+      "selection": {
         "role": "neutral",
-        "displayName": "Sage Wash",
-        "canonical": "#e5e8e3",
+        "displayName": "Selection",
+        "canonical": "#e7efff",
         "tonalRamp": [
-          "#0a0c0a",
-          "#232522",
-          "#3e403d",
-          "#5c5e5a",
-          "#7c7e7a",
-          "#9d9f9b",
-          "#c3c5c1",
-          "#edefec"
+          "#0c1e40",
+          "#0e2f71",
+          "#0c40a6",
+          "#054ee0",
+          "#3173f7",
+          "#7ea5f1",
+          "#bfd0f3",
+          "#ebf0fa"
         ]
       },
-      "slate-caption": {
+      "border": {
         "role": "neutral",
-        "displayName": "Slate Caption",
-        "canonical": "#5d6a72",
+        "displayName": "Border",
+        "canonical": "#cbd3df",
         "tonalRamp": [
-          "#070c0f",
-          "#1e252a",
-          "#384147",
-          "#546067",
-          "#737f87",
-          "#95a0a8",
-          "#bcc6cc",
-          "#e8f0f5"
+          "#20252c",
+          "#343d4c",
+          "#47566c",
+          "#596e8d",
+          "#7c8fac",
+          "#aab5c5",
+          "#d3d8df",
+          "#f0f2f4"
         ]
       },
-      "academic-gold": {
-        "role": "primary",
-        "displayName": "Ledger Gold",
+      "input-outline": {
+        "role": "neutral",
+        "displayName": "Input Border",
+        "canonical": "#8291a6",
+        "tonalRamp": [
+          "#22262b",
+          "#373e48",
+          "#4c5766",
+          "#607085",
+          "#8391a5",
+          "#aeb6c1",
+          "#d4d8dd",
+          "#f1f2f4"
+        ]
+      },
+      "navigation": {
+        "role": "secondary",
+        "displayName": "Sidebar",
+        "canonical": "#162b49",
+        "tonalRamp": [
+          "#182434",
+          "#253b5a",
+          "#305283",
+          "#3868ae",
+          "#5f8ac9",
+          "#99b2d6",
+          "#cbd6e7",
+          "#eef2f6"
+        ]
+      },
+      "navigation-ink": {
+        "role": "secondary",
+        "displayName": "Sidebar Text",
+        "canonical": "#f1f5fc",
+        "tonalRamp": [
+          "#152237",
+          "#203760",
+          "#274c8b",
+          "#2c5fba",
+          "#5482d4",
+          "#93addd",
+          "#c8d4ea",
+          "#edf1f7"
+        ]
+      },
+      "navigation-active": {
+        "role": "secondary",
+        "displayName": "Sidebar Active",
+        "canonical": "#244675",
+        "tonalRamp": [
+          "#182434",
+          "#263c5a",
+          "#305382",
+          "#3969ad",
+          "#5f8bc9",
+          "#99b3d6",
+          "#cbd7e7",
+          "#eef2f6"
+        ]
+      },
+      "success": {
+        "role": "status",
+        "displayName": "Success Green",
+        "canonical": "#17714d",
+        "tonalRamp": [
+          "#15382a",
+          "#1f6046",
+          "#268c63",
+          "#2abb81",
+          "#52d6a1",
+          "#92ddbf",
+          "#c7eadc",
+          "#edf7f3"
+        ]
+      },
+      "warning": {
+        "role": "status",
+        "displayName": "Warning Amber",
+        "canonical": "#945200",
+        "tonalRamp": [
+          "#40290c",
+          "#71450e",
+          "#a6620c",
+          "#e07f05",
+          "#f79f31",
+          "#f1be7e",
+          "#f3dcbf",
+          "#faf3eb"
+        ]
+      },
+      "destructive": {
+        "role": "status",
+        "displayName": "Danger Red",
+        "canonical": "#b42335",
+        "tonalRamp": [
+          "#381519",
+          "#611e27",
+          "#8d2532",
+          "#bd293b",
+          "#d75162",
+          "#de919b",
+          "#eac7cb",
+          "#f7edee"
+        ]
+      },
+      "school-gold": {
+        "role": "tertiary",
+        "displayName": "School Gold",
         "canonical": "#f2b84b",
         "tonalRamp": [
-          "#1b0400",
-          "#3b1b00",
-          "#5e3600",
-          "#835200",
-          "#a67200",
-          "#c4963f",
-          "#e6bd79",
-          "#ffeab3"
+          "#3d2d10",
+          "#6b4d15",
+          "#9c6e16",
+          "#d29014",
+          "#eaae3e",
+          "#e9c786",
+          "#efe0c2",
+          "#f9f4ec"
         ]
       },
-      "academic-navy-deep": {
-        "role": "secondary",
-        "displayName": "Harbour Navy",
-        "canonical": "#0c2538",
-        "tonalRamp": [
-          "#030c15",
-          "#162633",
-          "#2e4253",
-          "#496175",
-          "#678197",
-          "#8aa2b6",
-          "#b3c7d9",
-          "#e0f1ff"
-        ]
-      },
-      "academic-navy": {
-        "role": "secondary",
-        "displayName": "Harbour Navy (structure)",
-        "canonical": "#19324d",
-        "tonalRamp": [
-          "#030c18",
-          "#152537",
-          "#2d4158",
-          "#47607b",
-          "#65809e",
-          "#89a1bc",
-          "#b2c6de",
-          "#dff1ff"
-        ]
-      },
-      "academic-teal": {
-        "role": "primary",
-        "displayName": "Fieldbook Teal",
-        "canonical": "#168c83",
-        "tonalRamp": [
-          "#082e2d",
-          "#164c49",
-          "#155c58",
-          "#14736d",
-          "#168c83",
-          "#2f918a",
-          "#58aaa3",
-          "#bde0db"
-        ]
-      },
-      "teal-wash": {
-        "role": "primary",
-        "displayName": "Teal Wash",
-        "canonical": "#dcefeb",
-        "tonalRamp": [
-          "#060d0b",
-          "#1d2624",
-          "#364340",
-          "#52615e",
-          "#71817e",
-          "#93a29f",
-          "#bac7c5",
-          "#e7f1ef"
-        ]
-      },
-      "teal-ink": {
-        "role": "primary",
-        "displayName": "Deep Teal Ink",
-        "canonical": "#126a65",
-        "tonalRamp": [
-          "#00100f",
-          "#002c29",
-          "#054a46",
-          "#206a66",
-          "#428c86",
-          "#6eaca6",
-          "#9cd0cb",
-          "#cff8f4"
-        ]
-      },
-      "academic-coral": {
+      "school-coral": {
         "role": "tertiary",
-        "displayName": "Priority Coral",
+        "displayName": "School Coral",
         "canonical": "#e97961",
         "tonalRamp": [
-          "#240000",
-          "#480700",
-          "#702110",
-          "#9a3a27",
-          "#c15a44",
-          "#df816d",
-          "#feac9a",
-          "#ffdccc"
+          "#3a1912",
+          "#65281a",
+          "#94341f",
+          "#c63d20",
+          "#df6349",
+          "#e39c8c",
+          "#edccc5",
+          "#f8efed"
         ]
       },
-      "academic-sky": {
-        "role": "tertiary",
-        "displayName": "Survey Sky",
-        "canonical": "#4e91bd",
-        "tonalRamp": [
-          "#000d1f",
-          "#002740",
-          "#0d4464",
-          "#25648a",
-          "#4584ae",
-          "#6fa6cb",
-          "#9dcbeb",
-          "#cff4ff"
-        ]
-      },
-      "link-blue": {
-        "role": "tertiary",
-        "displayName": "Record Blue",
-        "canonical": "#347da7",
-        "tonalRamp": [
-          "#000d1f",
-          "#002840",
-          "#064563",
-          "#21648a",
-          "#4185ae",
-          "#6ca6cb",
-          "#9bcbeb",
-          "#cdf5ff"
-        ]
-      },
-      "signal-red": {
-        "role": "error",
-        "displayName": "Signal Red",
-        "canonical": "#d65445",
-        "tonalRamp": [
-          "#270000",
-          "#4d0000",
-          "#77140d",
-          "#a32f24",
-          "#ca5041",
-          "#e87a6a",
-          "#ffa798",
-          "#ffd7ca"
-        ]
-      },
-      "spine-navy": {
-        "role": "secondary",
-        "displayName": "Spine Navy",
-        "canonical": "#102b3b",
-        "tonalRamp": [
-          "#020d14",
-          "#152631",
-          "#2e4350",
-          "#486172",
-          "#668194",
-          "#8aa2b3",
-          "#b2c8d6",
-          "#e0f1fd"
-        ]
-      },
-      "spine-active": {
-        "role": "secondary",
-        "displayName": "Spine Teal",
-        "canonical": "#244b56",
-        "tonalRamp": [
-          "#000e13",
-          "#10282f",
-          "#27454d",
-          "#40646e",
-          "#5e8490",
-          "#83a5af",
-          "#adcad3",
-          "#dcf3fb"
-        ]
-      },
-      "spine-active-line": {
-        "role": "secondary",
-        "displayName": "Mint Line",
-        "canonical": "#83d8c1",
-        "tonalRamp": [
-          "#00110a",
-          "#002d22",
-          "#004c3d",
-          "#186d5b",
-          "#3c8e7a",
-          "#6aae9b",
-          "#99d2c2",
-          "#cdfaec"
-        ]
-      },
-      "spine-text": {
-        "role": "secondary",
-        "displayName": "Spine Text",
-        "canonical": "#bdcdd7",
-        "tonalRamp": [
-          "#060c10",
-          "#1d252a",
-          "#374148",
-          "#536068",
-          "#728088",
-          "#94a1a9",
-          "#bbc6cd",
-          "#e7f0f6"
-        ]
-      },
-      "dark-canvas": {
-        "role": "neutral",
-        "displayName": "Night Canvas",
-        "canonical": "#101720",
-        "tonalRamp": [
-          "#080b10",
-          "#1f242b",
-          "#3a4049",
-          "#565e69",
-          "#757e89",
-          "#979fa9",
-          "#bec5ce",
-          "#e9eff6"
-        ]
-      },
-      "dark-sheet": {
-        "role": "neutral",
-        "displayName": "Night Sheet",
-        "canonical": "#18232f",
-        "tonalRamp": [
-          "#070c12",
-          "#1d252d",
-          "#37414b",
-          "#535f6c",
-          "#727f8d",
-          "#94a0ad",
-          "#bbc5d1",
-          "#e7eff9"
-        ]
-      },
-      "dark-raised": {
-        "role": "neutral",
-        "displayName": "Night Raised",
-        "canonical": "#22313f",
-        "tonalRamp": [
-          "#060c12",
-          "#1b252e",
-          "#35414d",
-          "#50606e",
-          "#6f7f8f",
-          "#91a0af",
-          "#b9c6d2",
-          "#e5f0fa"
-        ]
-      },
-      "dark-rule": {
-        "role": "neutral",
-        "displayName": "Night Rule",
-        "canonical": "#304252",
-        "tonalRamp": [
-          "#050c13",
-          "#1a252f",
-          "#33424e",
-          "#4e6070",
-          "#6d8091",
-          "#90a1b0",
-          "#b7c6d4",
-          "#e4f0fc"
-        ]
-      },
-      "dark-ink": {
-        "role": "neutral",
-        "displayName": "Night Ink",
-        "canonical": "#f4f7fa",
-        "tonalRamp": [
-          "#0a0b0c",
-          "#232426",
-          "#3e4042",
-          "#5c5e60",
-          "#7b7d80",
-          "#9c9fa1",
-          "#c2c4c6",
-          "#edeff0"
-        ]
-      },
-      "dark-caption": {
-        "role": "neutral",
-        "displayName": "Night Caption",
-        "canonical": "#a9b7c6",
-        "tonalRamp": [
-          "#070c11",
-          "#1d252d",
-          "#37414b",
-          "#535f6b",
-          "#727f8c",
-          "#94a0ac",
-          "#bbc5d0",
-          "#e7eff8"
-        ]
-      },
-      "dark-gold": {
+      "action-blue-dark": {
         "role": "primary",
-        "displayName": "Lamplight Gold",
-        "canonical": "#f4c86e",
+        "displayName": "Action Blue (dark)",
+        "canonical": "#a7c5ff",
         "tonalRamp": [
-          "#180600",
-          "#361e00",
-          "#573900",
-          "#7b5600",
-          "#9d7617",
-          "#bc9951",
-          "#dec085",
-          "#ffebbc"
+          "#102341",
+          "#1b335f",
+          "#203e7c",
+          "#20499a",
+          "#2457bd",
+          "#4778d3",
+          "#a7c5ff",
+          "#e7efff"
         ]
       },
-      "dark-teal": {
+      "on-action-dark": {
         "role": "primary",
-        "displayName": "Lagoon Teal",
-        "canonical": "#55b7ae",
+        "displayName": "Action Text (dark)",
+        "canonical": "#102341",
         "tonalRamp": [
-          "#00110f",
-          "#002d29",
-          "#004c46",
-          "#006d66",
-          "#2d8e86",
-          "#61aea7",
-          "#93d2cb",
-          "#c8fbf4"
+          "#162336",
+          "#22395e",
+          "#2b4f88",
+          "#3064b5",
+          "#5886d0",
+          "#95b0da",
+          "#c9d5e9",
+          "#eef1f7"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Canvas (dark)",
+        "canonical": "#101722",
+        "tonalRamp": [
+          "#1d2430",
+          "#2e3c52",
+          "#3d5375",
+          "#4b6a9a",
+          "#708cb8",
+          "#a3b3cc",
+          "#cfd7e2",
+          "#f0f2f5"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Surface (dark)",
+        "canonical": "#192332",
+        "tonalRamp": [
+          "#1e252f",
+          "#2f3c50",
+          "#405473",
+          "#4e6b97",
+          "#738db5",
+          "#a5b4cb",
+          "#d0d7e1",
+          "#f0f2f5"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Text (dark)",
+        "canonical": "#edf2fa",
+        "tonalRamp": [
+          "#172335",
+          "#24395c",
+          "#2e4f85",
+          "#3564b1",
+          "#5c87cc",
+          "#97b0d8",
+          "#cad5e8",
+          "#eef1f7"
+        ]
+      },
+      "ink-muted-dark": {
+        "role": "neutral",
+        "displayName": "Muted Text (dark)",
+        "canonical": "#afbdd0",
+        "tonalRamp": [
+          "#1f252d",
+          "#333e4d",
+          "#45566d",
+          "#566e8f",
+          "#7a90ae",
+          "#a9b5c6",
+          "#d2d8e0",
+          "#f0f2f4"
+        ]
+      },
+      "slate-tint-dark": {
+        "role": "secondary",
+        "displayName": "Slate Fill (dark)",
+        "canonical": "#253348",
+        "tonalRamp": [
+          "#1e252f",
+          "#303d50",
+          "#405472",
+          "#506c96",
+          "#748eb4",
+          "#a5b4ca",
+          "#d0d7e1",
+          "#f0f2f5"
+        ]
+      },
+      "selection-dark": {
+        "role": "neutral",
+        "displayName": "Selection (dark)",
+        "canonical": "#223c60",
+        "tonalRamp": [
+          "#1a2433",
+          "#283c57",
+          "#34537e",
+          "#3e6aa7",
+          "#648cc3",
+          "#9cb3d3",
+          "#ccd7e5",
+          "#eff2f6"
+        ]
+      },
+      "border-dark": {
+        "role": "neutral",
+        "displayName": "Border (dark)",
+        "canonical": "#46566d",
+        "tonalRamp": [
+          "#21252c",
+          "#353e4b",
+          "#48566a",
+          "#5b6e8b",
+          "#7e90aa",
+          "#abb5c4",
+          "#d3d8de",
+          "#f1f2f4"
+        ]
+      },
+      "input-outline-dark": {
+        "role": "neutral",
+        "displayName": "Input Border (dark)",
+        "canonical": "#71829b",
+        "tonalRamp": [
+          "#22252b",
+          "#373e48",
+          "#4c5767",
+          "#606f86",
+          "#8391a5",
+          "#aeb6c2",
+          "#d4d8dd",
+          "#f1f2f4"
+        ]
+      },
+      "navigation-dark": {
+        "role": "secondary",
+        "displayName": "Sidebar (dark)",
+        "canonical": "#0d1420",
+        "tonalRamp": [
+          "#1b2331",
+          "#2b3a55",
+          "#39517a",
+          "#4467a1",
+          "#6a89be",
+          "#9fb1d0",
+          "#ced6e4",
+          "#eff1f5"
+        ]
+      },
+      "success-dark": {
+        "role": "status",
+        "displayName": "Success Green (dark)",
+        "canonical": "#8cdbb0",
+        "tonalRamp": [
+          "#193425",
+          "#265a3d",
+          "#318256",
+          "#39ac6e",
+          "#60c88f",
+          "#9ad6b5",
+          "#cbe6d8",
+          "#eef6f2"
+        ]
+      },
+      "warning-dark": {
+        "role": "status",
+        "displayName": "Warning Amber (dark)",
+        "canonical": "#f2c16b",
+        "tonalRamp": [
+          "#3c2c10",
+          "#694b16",
+          "#9a6b19",
+          "#cf8c17",
+          "#e7ab41",
+          "#e8c588",
+          "#efdfc3",
+          "#f9f4ec"
+        ]
+      },
+      "destructive-dark": {
+        "role": "status",
+        "displayName": "Danger Red (dark)",
+        "canonical": "#ffa4ad",
+        "tonalRamp": [
+          "#400c11",
+          "#710e18",
+          "#a60c1b",
+          "#e0051b",
+          "#f73144",
+          "#f17e8a",
+          "#f3bfc4",
+          "#faebec"
         ]
       }
     },
     "typographyMeta": {
-      "display": {
-        "displayName": "Display",
-        "purpose": "Dashboard field-note headline and hero metrics."
-      },
       "headline": {
         "displayName": "Headline",
-        "purpose": "Page titles (h1)."
+        "purpose": "Page titles."
       },
       "title": {
         "displayName": "Title",
-        "purpose": "Section headers over a dark rule."
+        "purpose": "Section and card headings."
       },
       "body": {
         "displayName": "Body",
-        "purpose": "UI text, tables and forms, with tabular numerals."
+        "purpose": "Tables, forms and most text."
       },
       "label": {
         "displayName": "Label",
-        "purpose": "Uppercase tracked 11px labels, column headers and badges; 11px is the text floor."
+        "purpose": "Buttons and field labels."
+      },
+      "caption": {
+        "displayName": "Caption",
+        "purpose": "Metadata and helper text; never below 11px."
+      },
+      "badge": {
+        "displayName": "Badge",
+        "purpose": "Status chips only."
       },
       "myanmar-body": {
-        "displayName": "Myanmar/Mon Body",
-        "purpose": "Active when lang is my or mnw. Opens line height for stacked glyphs."
-      },
-      "myanmar-display": {
-        "displayName": "Myanmar Display",
-        "purpose": "News headlines only."
+        "displayName": "Burmese and Mon body",
+        "purpose": "Body text when the interface language is my or mnw."
       }
     },
-    "shadows": [
-      {
-        "name": "none",
-        "value": "none",
-        "purpose": "School-app surfaces are flat. Shadow utilities are stripped inside .mrlc-app-shell."
-      }
-    ],
+    "shadows": [],
     "motion": [
       {
-        "name": "state-fast",
+        "name": "control-transition",
         "value": "150ms ease",
-        "purpose": "Button, nav and input color/border transitions."
+        "purpose": "Button and input colour and border changes."
       },
       {
-        "name": "press-nudge",
-        "value": "translateY(1px)",
-        "purpose": "Button active state."
-      },
-      {
-        "name": "nav-reveal",
-        "value": "160ms ease-out, opacity + translateY(-3px)",
-        "purpose": "Sidebar child menu reveal; disabled under prefers-reduced-motion."
+        "name": "panel-transition",
+        "value": "200ms ease-out",
+        "purpose": "Opening panels, menus and sheets."
       }
     ],
     "breakpoints": [
@@ -525,14 +559,6 @@
       {
         "name": "xl",
         "value": "1280px"
-      },
-      {
-        "name": "2xl",
-        "value": "1536px"
-      },
-      {
-        "name": "content-max",
-        "value": "1680px"
       }
     ]
   },
@@ -541,123 +567,132 @@
       "name": "Primary Button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The one gold action per view.",
-      "html": "<button class=\"ds-btn-primary\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"/><circle cx=\"9\" cy=\"7\" r=\"4\"/><line x1=\"19\" x2=\"19\" y1=\"8\" y2=\"14\"/><line x1=\"22\" x2=\"16\" y1=\"11\" y2=\"11\"/></svg>New registration</button>",
-      "css": ".ds-btn-primary{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border:1px solid #f2b84b;border-radius:4px;background:#f2b84b;color:#0c2538;font:600 14px/1 'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif;cursor:pointer;transition:background-color .15s,border-color .15s,transform .15s}.ds-btn-primary:hover{background:#e97961;border-color:#e97961}.ds-btn-primary:focus-visible{outline:none;border-color:#168c83;box-shadow:0 0 0 2px rgba(22,140,131,.35)}.ds-btn-primary:active{transform:translateY(1px)}"
+      "description": "The one action that moves the task forward.",
+      "html": "<button class=\"ds-btn-primary\">Save attendance</button>",
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; gap:8px; height:40px; padding:0 14px; border:1px solid var(--primary, #2457bd); border-radius:0.3rem; background:var(--primary, #2457bd); color:var(--primary-foreground, #ffffff); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, border-color .15s; } .ds-btn-primary:hover { background:color-mix(in srgb, var(--primary, #2457bd) 90%, transparent); } .ds-btn-primary:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
     },
     {
       "name": "Outline Button",
       "kind": "button",
       "refersTo": "button-outline",
-      "description": "Secondary actions; inverts to ink on hover.",
-      "html": "<button class=\"ds-btn-outline\">Reports</button>",
-      "css": ".ds-btn-outline{height:40px;padding:0 14px;border:1px solid rgba(16,27,39,.25);border-radius:4px;background:#fff;color:#101b27;font:600 14px/1 'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif;cursor:pointer;transition:background-color .15s,color .15s,border-color .15s}.ds-btn-outline:hover{background:#101b27;border-color:#101b27;color:#f0f1ec}.ds-btn-outline:focus-visible{outline:none;border-color:#168c83;box-shadow:0 0 0 2px rgba(22,140,131,.35)}"
+      "description": "Neutral secondary action; inverts to ink on hover.",
+      "html": "<button class=\"ds-btn-outline\">Export</button>",
+      "css": ".ds-btn-outline { display:inline-flex; align-items:center; height:40px; padding:0 14px; border:1px solid color-mix(in srgb, var(--foreground, #172438) 25%, transparent); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, color .15s, border-color .15s; } .ds-btn-outline:hover { background:var(--foreground, #172438); color:var(--background, #f4f6fa); border-color:var(--foreground, #172438); } .ds-btn-outline:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
     },
     {
-      "name": "Link Button",
+      "name": "Secondary Button",
       "kind": "button",
-      "refersTo": "button-link",
-      "description": "Teal tracked ledger link, e.g. 'View all'.",
-      "html": "<a href=\"#\" class=\"ds-link\">View all</a>",
-      "css": ".ds-link{display:inline-flex;align-items:center;min-height:40px;color:#168c83;font:600 12px/1 'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif;letter-spacing:.08em;text-transform:uppercase;text-decoration:none}.ds-link:hover{color:#101b27}.ds-link:focus-visible{outline:2px solid #168c83;outline-offset:2px}"
+      "refersTo": "button-secondary",
+      "description": "Low-emphasis action on a slate tint.",
+      "html": "<button class=\"ds-btn-secondary\">Filter</button>",
+      "css": ".ds-btn-secondary { display:inline-flex; align-items:center; height:40px; padding:0 14px; border:1px solid transparent; border-radius:0.3rem; background:var(--secondary, #e8edf4); color:var(--secondary-foreground, #283b55); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; } .ds-btn-secondary:hover { background:color-mix(in srgb, var(--secondary, #e8edf4) 80%, transparent); } .ds-btn-secondary:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
     },
     {
       "name": "Text Input",
       "kind": "input",
       "refersTo": "input",
-      "description": "40px flat field with teal focus.",
-      "html": "<input class=\"ds-input\" placeholder=\"Student name\" />",
-      "css": ".ds-input{height:40px;width:260px;padding:4px 12px;border:1px solid #c4cbc8;border-radius:4px;background:#fff;color:#101b27;font:400 14px/1.5 'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif;transition:border-color .15s}.ds-input::placeholder{color:#5d6a72}.ds-input:focus-visible{outline:none;border-color:#168c83;box-shadow:0 0 0 2px rgba(22,140,131,.3)}"
+      "description": "Field with a darker outline than content borders.",
+      "html": "<input class=\"ds-input\" placeholder=\"Search students\">",
+      "css": ".ds-input { height:40px; width:260px; padding:4px 12px; border:1px solid var(--input, #8291a6); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:400 1rem/1.5rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; transition:border-color .15s, box-shadow .15s; } .ds-input::placeholder { color:var(--muted-foreground, #526176); } .ds-input:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 30%, transparent); }"
     },
     {
       "name": "Status Badge",
       "kind": "chip",
       "refersTo": "badge",
-      "description": "Uppercase tinted status tag.",
-      "html": "<span class=\"ds-badge\">Present</span> <span class=\"ds-badge ds-badge-priority\">Follow up</span>",
-      "css": ".ds-badge{display:inline-flex;align-items:center;height:20px;padding:2px 8px;border-radius:4px;background:#dcefeb;color:#126a65;font:600 10px/1 'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif;letter-spacing:.07em;text-transform:uppercase}.ds-badge-priority{background:#fbe4de;color:#9a3a26}"
+      "description": "Uppercase status chip; always paired with words.",
+      "html": "<span class=\"ds-badge\">Published</span> <span class=\"ds-badge ds-badge-outline\">Draft</span>",
+      "css": ".ds-badge { display:inline-flex; align-items:center; height:20px; padding:2px 8px; border:1px solid transparent; border-radius:0.3rem; background:var(--primary, #2457bd); color:var(--primary-foreground, #ffffff); font:600 11px/1 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; letter-spacing:0.07em; text-transform:uppercase; } .ds-badge-outline { background:transparent; border-color:var(--border, #cbd3df); color:var(--foreground, #172438); }"
+    },
+    {
+      "name": "Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Flat white panel separated by a hairline, never a shadow.",
+      "html": "<section class=\"ds-card\"><h3>Class 7A attendance</h3><p>28 present · 2 absent · 1 late</p></section>",
+      "css": ".ds-card { width:300px; padding:16px; border:1px solid var(--border, #cbd3df); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--card-foreground, #172438); font:400 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; font-variant-numeric:tabular-nums; box-shadow:none; } .ds-card h3 { margin:0 0 4px; font-size:1.125rem; line-height:1.75rem; font-weight:700; } .ds-card p { margin:0; color:var(--muted-foreground, #526176); }"
     },
     {
       "name": "Sidebar Navigation",
       "kind": "nav",
-      "refersTo": "nav-row",
-      "description": "The navy spine with mint active line.",
-      "html": "<nav class=\"ds-nav\"><div class=\"ds-nav-head\">School</div><a class=\"ds-nav-row is-active\" href=\"#\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"9\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"5\"/><rect x=\"14\" y=\"12\" width=\"7\" height=\"9\"/><rect x=\"3\" y=\"16\" width=\"7\" height=\"5\"/></svg>Dashboard</a><a class=\"ds-nav-row\" href=\"#\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z\"/><path d=\"M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z\"/></svg>Exams</a></nav>",
-      "css": ".ds-nav{width:240px;padding:16px 10px;background:#102b3b;font-family:'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif}.ds-nav-head{padding:0 8px 10px;color:#91a9b7;font-size:10px;letter-spacing:.09em;text-transform:uppercase}.ds-nav-row{position:relative;display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:6px;color:#bdcdd7;font-size:13px;font-weight:450;text-decoration:none;transition:background .15s,color .15s}.ds-nav-row svg{color:#8fa9ba}.ds-nav-row:hover{background:rgba(255,255,255,.035);color:#fff}.ds-nav-row.is-active{background:#244b56;color:#d6fff4}.ds-nav-row.is-active svg{color:#9de1d0}.ds-nav-row.is-active::before{content:'';position:absolute;left:0;top:9px;bottom:9px;width:2px;border-radius:2px;background:#83d8c1}.ds-nav-row:focus-visible{outline:2px solid #e8bd5e;outline-offset:2px}"
-    },
-    {
-      "name": "Ledger Card",
-      "kind": "card",
-      "refersTo": "card",
-      "description": "Flat sheet with a dark-ruled header and teal micro-label.",
-      "html": "<section class=\"ds-ledger\"><header class=\"ds-ledger-head\"><div><p class=\"ds-kicker\">Today</p><h3>Notice board</h3></div><a href=\"#\">View all</a></header><p class=\"ds-ledger-body\">Grade 10 mock exam moved to Thursday, 9:00.</p></section>",
-      "css": ".ds-ledger{width:360px;border:1px solid #cfd5d2;background:#fff;color:#172033;font-family:'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif}.ds-ledger-head{display:flex;align-items:flex-end;justify-content:space-between;padding:16px 20px 12px;border-bottom:1px solid #101b27}.ds-kicker{margin:0;color:#168c83;font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}.ds-ledger-head h3{margin:4px 0 0;font-size:18px;font-weight:600;letter-spacing:-.02em}.ds-ledger-head a{color:#168c83;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;text-decoration:none}.ds-ledger-head a:hover{color:#101b27}.ds-ledger-body{margin:0;padding:16px 20px;font-size:14px;line-height:1.5}"
-    },
-    {
-      "name": "Field Note with Priority Block",
-      "kind": "custom",
-      "refersTo": "field-note",
-      "description": "Signature dashboard opener: navy-bordered sheet with a coral priority count.",
-      "html": "<div class=\"ds-fieldnote\"><div class=\"ds-fn-main\"><p class=\"ds-fn-kicker\">Tuesday field note</p><h2>Three classes still need attendance.</h2></div><div class=\"ds-fn-priority\"><p class=\"ds-fn-kicker2\">Needs attention</p><strong>07</strong><span>open cases</span></div></div>",
-      "css": ".ds-fieldnote{display:grid;grid-template-columns:minmax(0,1fr) 220px;border:1px solid #0c2538;background:#fff;font-family:'IBM Plex Sans Variable','Geist Variable',system-ui,sans-serif}.ds-fn-main{padding:28px}.ds-fn-kicker,.ds-fn-kicker2{margin:0;font-size:11px;font-weight:600;letter-spacing:.14em;text-transform:uppercase}.ds-fn-kicker{color:#168c83}.ds-fn-main h2{margin:12px 0 0;color:#101b27;font-size:34px;font-weight:600;line-height:.98;letter-spacing:-.04em}.ds-fn-priority{display:flex;flex-direction:column;justify-content:space-between;padding:24px;background:#e97961;color:#0c2538}.ds-fn-priority strong{font-size:64px;font-weight:600;line-height:1;letter-spacing:-.07em;font-variant-numeric:tabular-nums}.ds-fn-priority span{font-size:12px;font-weight:600;letter-spacing:.16em;text-transform:uppercase}"
+      "refersTo": "nav-item",
+      "description": "Slate navy sidebar with a lighter current item.",
+      "html": "<nav class=\"ds-nav\"><a href=\"#\" class=\"ds-nav-item is-active\" aria-current=\"page\">Attendance</a><a href=\"#\" class=\"ds-nav-item\">Gradebook</a><a href=\"#\" class=\"ds-nav-item\">Family Portal</a></nav>",
+      "css": ".ds-nav { display:flex; flex-direction:column; gap:2px; width:220px; padding:8px; background:var(--sidebar, #162b49); } .ds-nav-item { padding:8px; border-radius:0.4rem; color:var(--sidebar-foreground, #f1f5fc); font:400 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; text-decoration:none; } .ds-nav-item:hover, .ds-nav-item.is-active { background:var(--sidebar-accent, #244675); color:var(--sidebar-accent-foreground, #f1f5fc); } .ds-nav-item:focus-visible { outline:none; box-shadow:0 0 0 2px var(--sidebar-ring, #a7c5ff); }"
     }
   ],
   "narrative": {
-    "northStar": "School Operations Fieldbook",
-    "overview": "MRLC LMS is a working school's record book. Each screen should read like a well-kept ledger page: pale paper, white sheets laid on it, hairline rules where a ledger would rule, and one dark navy spine down the side. Depth comes from rules and hierarchy, not from floating cards, glows or gradients. The system was locked on 31 August 2026 ([docs/ui/REFERO-UI-AUDIT.md](docs/ui/REFERO-UI-AUDIT.md)). It replaced a generic grid of rounded, shadowed cards with purple gradients, and that look is the confirmed anti-reference.\n\nThe density is operational. Staff move through attendance, exams, fees and cases all day, so controls are 40px tall, text is compact, and pages are connected strips and tables, not tiles of equal weight. Personality comes from precise details: tight display type with negative tracking, uppercase micro-labels in teal, a coral block that marks what needs attention today, and the gold button that means \"do this\".\n\nBurmese and Mon text uses the same system. The ledger structure stays the same, but line heights open up so stacked Myanmar-script glyphs never clip.",
+    "northStar": "The Shared Staffroom",
+    "overview": "Approved direction: Blue & Slate, 5 November 2026. School operations read as one shared workspace: clear actions, quiet content surfaces, and nothing competing with the work. Teachers, office staff, students and families all pass through the same room, so the interface stays calm and predictable and lets the records, timetables, exams and messages carry the attention. Preserve the school logo, the multilingual typography and the existing workflows.\n\nThe system is built for heavy daily data entry. Controls are crisp and efficient: flat, bordered, softly cornered, sized for quick repeat use, with blue reserved for the one action that moves the task forward. Light mode works on cool white surfaces over a pale slate canvas; dark mode uses layered blue-grey surfaces rather than black.\n\nReferences: Google for Education (Refero style bf4966c6-7f2f-47a2-ac10-8a496c044d5e) informs white content surfaces, blue interactive emphasis and green success. Linear changelog (11d3e58a-87d7-4a9a-bbf5-720f4fd3ffc6) informs layered dark surfaces only. Mobbin Circle and Teachable course dashboards informed restrained shell colour and clear content boundaries. Do not borrow marketing typography, imagery or brand marks from any of them.\n\nScope: this file governs the school LMS. Learning Quest keeps its own scoped system (`.lq-*` in `src/index.css`), games keep their authored artwork, and student exam paper themes stay separate and selectable.",
     "keyCharacteristics": [
-      "Flat paper and sheet surfaces, with 1px rules instead of shadows",
-      "Low, square corners (4px by default, 0 on ruled forms)",
-      "Every color has one job: gold for the primary action, teal for selection and links, coral for priority, navy for structure",
-      "IBM Plex Sans throughout, with tabular numerals",
-      "A navy spine that stays fixed in light and dark themes",
-      "Light theme by default, with a layered blue-grey dark theme (never pure black)"
+      "Blue for actions and links only; everything else is neutral slate.",
+      "Flat surfaces separated by tone and hairline borders, never by shadow.",
+      "40px controls with small, consistent corners for fast, repeatable entry.",
+      "Tabular numerals throughout, because so much of the school runs on numbers.",
+      "Burmese and Mon render at their real line heights."
     ],
     "rules": [
       {
-        "name": "The One Job Rule",
-        "body": "Gold is for the primary action only, teal marks selection and navigation, coral marks priority, navy carries structure. Never swap them, and never use gold as decoration.",
+        "name": "The One Blue Rule",
+        "body": "Primary actions and links are blue; secondary controls are neutral. If two blue buttons sit side by side, one of them is wrong.",
         "section": "colors"
       },
       {
-        "name": "The No-Purple Rule",
-        "body": "Purple and indigo gradients were deliberately removed from the school app. The legacy `aubergine-*` utility names now resolve to teal; don't reintroduce violet.",
+        "name": "The Gold Is Not a Button Rule",
+        "body": "Gold remains a school-brand accent and warning/category colour, never the default action.",
         "section": "colors"
       },
       {
-        "name": "The Tracked Label Rule",
-        "body": "Uppercase with letter-spacing is reserved for 11px labels. Headlines are never uppercase, and body text is never tracked.",
-        "section": "typography"
+        "name": "The Words Not Hue Rule",
+        "body": "Status always includes text or an icon, not colour alone. Charts keep differentiated categories.",
+        "section": "colors"
+      },
+      {
+        "name": "The Accent Fill Rule",
+        "body": "On light surfaces School Gold and School Coral are fills, borders and markers, never text or icon colour: gold on white is 1.8:1 and coral 2.9:1. Put Text (`ink`) on a gold or coral fill (8.7:1 and 5.5:1). Where coral must be text, use the darker workspace value (`#a13d2b` light, `#ffac98` dark). In dark mode both accents read as text on Surface (8.8:1 and 5.6:1). One accent per card; an accent never carries the meaning on its own.",
+        "section": "colors"
+      },
+      {
+        "name": "The Chart Order Rule",
+        "body": "Data series take `--chart-1` to `--chart-5` in order: blue, green, purple, amber, red. Each holds at least 5:1 on Surface in both modes. Five series is the limit; group the rest as \"Other\". Series 2 and 5 share the success and danger values, so reserve them for good and bad outcomes when a chart has them, and keep gold and coral out of data series. Label lines directly or with a legend.",
+        "section": "colors"
+      },
+      {
+        "name": "The Layered Dark Rule",
+        "body": "Dark mode lifts by surface tone (Canvas `#101722` below Surface `#192332`), never by shadow or pure black. Every role switches to its `-dark` value; never reuse a light value on a dark surface. Border (dark) is 2.1:1, so it separates content but must not be the only outline of a control; inputs use Input Border (dark) at 4.0:1.",
+        "section": "colors"
+      },
+      {
+        "name": "The Script Contrast Rule",
+        "body": "Burmese and Mon stack vowel signs and medials above and below the line, and thin strokes vanish first. Running text in these scripts uses Text (`ink`), not Muted Text, below 14px, and is never set below 12px. Never apply uppercase tracking (the badge style) to these scripts: they have no case, and spacing breaks the stacks.",
+        "section": "colors"
       },
       {
         "name": "The Script Room Rule",
-        "body": "When Burmese or Mon is active, headings go to line-height 1.6, running text to 1.9 and controls to 1.7, and tracking resets to normal. Never apply Latin tight leading to Myanmar script.",
+        "body": "When the interface language is Burmese (`my`) or Mon (`mnw`), body text switches to Padauk at a 1.9 line height and headings to 1.6, with normal letter-spacing. Never apply tight Latin leading to Myanmar script; stacked vowels and medials must not clip.",
         "section": "typography"
       },
       {
-        "name": "The Ruled Not Raised Rule",
-        "body": "Separate things with a rule or a surface change, never a shadow. A shadow on a school-app surface is a defect, apart from popovers that must float over content.",
+        "name": "The No Lift Rule",
+        "body": "Surfaces never float. If something needs to stand out, change its tone or border, not its shadow.",
         "section": "elevation"
       }
     ],
     "dos": [
-      "Do keep one gold primary action per view, with navy text on gold.",
-      "Do use teal for whatever is selected, active, linked or focused.",
-      "Do build overviews from connected strips and shared-border grids on Sheet White, separated by 1px rules.",
-      "Do put a teal uppercase micro-label (11px, tracked 0.1 to 0.16em) above section titles.",
-      "Do keep tabular numerals on for marks, fees, counts and dates.",
-      "Do test every new surface in Burmese and Mon and let the script line heights apply.",
-      "Do keep the dark theme blue-grey (Night Canvas #101720 and above)."
+      "**Do** keep primary actions and links blue (`action-blue`) and every secondary control neutral.",
+      "**Do** separate content with 1px hairline borders on solid backgrounds.",
+      "**Do** validate body and button text at 4.5:1 or better, and focus rings and input outlines at 3:1 against adjacent surfaces.",
+      "**Do** preserve keyboard focus, touch targets, reduced-motion behaviour and clear loading and error states.",
+      "**Do** use the semantic tokens from `src/index.css` for shared controls so both themes stay correct.",
+      "**Do** keep printed documents and signatures in their ink colours."
     ],
     "donts": [
-      "Don't set text below 11px, or use generic `slate-*` / `gray-*` colours; use the theme tokens (`text-foreground`, `text-muted-foreground`, `bg-card`, `bg-muted`, `border-border`). `node scripts/codemods/fieldbook-tokens.mjs` converts stragglers.",
-      "Don't ship an icon-only button without an `aria-label`; `tests/unit/iconButtonLabels.test.ts` enforces it.",
-      "Don't use drop shadows, glows, blur or gradient panels in the school app.",
-      "Don't use radii above 8px, or pill-shaped buttons, on school-app surfaces.",
-      "Don't reintroduce purple or indigo gradients, or floating circular assistant buttons.",
-      "Don't fill a dashboard with a grid of equal-weight floating cards.",
-      "Don't use coral for errors or red for priority. They are separate signals.",
-      "Don't bring Learning Quest's Poppins, 45px pill buttons or bright gradients into the school app."
+      "**Don't** use gold or coral as the default action colour.",
+      "**Don't** add shadows to cards or panels inside the app shell.",
+      "**Don't** add decorative ledger stripes.",
+      "**Don't** signal status with colour alone.",
+      "**Don't** apply tight Latin line heights to Burmese or Mon text.",
+      "**Don't** restyle game artwork, Learning Quest or student exam paper themes with these tokens.",
+      "**Don't** borrow marketing typography, imagery or brand marks from the reference products."
     ]
   }
 }
