@@ -9,7 +9,7 @@ const otherId = "22222222-2222-4222-8222-222222222222";
 
 function setup() {
   const routes = new Map<string, Handler[]>();
-  const app = Object.fromEntries(["get", "post", "patch"].map((method) => [method, (path: string, ...handlers: Handler[]) => routes.set(`${method.toUpperCase()} ${path}`, handlers)]));
+  const app = Object.fromEntries(["get", "post", "put", "patch"].map((method) => [method, (path: string, ...handlers: Handler[]) => routes.set(`${method.toUpperCase()} ${path}`, handlers)]));
   const messageQueries: any[] = [];
   const prisma = {
     user: { findUnique: async ({ where }: any) => ({ id: where.id, role: where.id === guardianId ? "GUARDIAN" : "ADMIN", isActive: true }) },
