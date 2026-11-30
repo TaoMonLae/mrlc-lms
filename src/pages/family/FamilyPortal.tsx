@@ -5,7 +5,7 @@ import { apiGet } from "@/src/lib/api";
 import { useAuth } from "@/src/providers/AuthProvider";
 import { useSettings } from "@/src/providers/SettingsProvider";
 import { useI18n } from "@/src/i18n/I18nProvider";
-import { type Learner, type Overview, type ViewKey, views, secondaryButton } from "./familyShared";
+import { type Learner, type Overview, type ViewKey, views, secondaryButton, dateLabel } from "./familyShared";
 import FamilyToday from "./FamilyToday";
 import FamilyProgress from "./FamilyProgress";
 import FamilyAttendance from "./FamilyAttendance";
@@ -23,45 +23,45 @@ function LoadingState() {
   </div>;
 }
 
+function LoadError({ message, onRetry, className }: { message: string; onRetry: () => void; className: string }) {
+  return <div className={className}><p role="alert" className="font-medium text-destructive">{message}</p><button type="button" className={`${secondaryButton} mt-4`} onClick={onRetry}>Try again</button></div>;
+}
+
+/** Load one family endpoint, keep the last good data on failure, and ignore responses from superseded requests. */
+function useFamilyData<T>(url: string | null, timeoutMs: number, revision: number, failure: string, empty: T) {
+  const [data, setData] = useState<T>(empty);
+  const [loading, setLoading] = useState(url !== null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!url) { setData(empty); return; }
+    const controller = new AbortController();
+    setLoading(true);
+    apiGet<T>(url, { signal: controller.signal, timeoutMs })
+      .then((result) => { setData(result); setError(""); })
+      .catch((reason) => { if (!controller.signal.aborted) setError(reason.message || failure); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [url, revision]);
+  return { data, setData, loading, error };
+}
+
 export default function FamilyPortal() {
   const { user, logout } = useAuth();
   const { schoolProfile, brandingSettings } = useSettings();
   const { lang, languages, setLang } = useI18n();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const [learners, setLearners] = useState<Learner[]>([]);
-  const [learnersLoading, setLearnersLoading] = useState(true);
-  const [learnersError, setLearnersError] = useState("");
-  const [overview, setOverview] = useState<Overview | null>(null);
-  const [overviewLoading, setOverviewLoading] = useState(false);
-  const [overviewError, setOverviewError] = useState("");
   const [revision, setRevision] = useState(0);
   const [topic, setTopic] = useState("LEARNING");
+  const { data: learners, setData: setLearners, loading: learnersLoading, error: learnersError } =
+    useFamilyData<Learner[]>("/api/family/students", 20000, revision, "Unable to load your learners", []);
 
   const selectedId = learners.some((learner) => learner.id === params.get("student")) ? params.get("student")! : learners[0]?.id;
   const view: ViewKey = views.find((item) => item.key === params.get("view"))?.key || "today";
   const schoolName = schoolProfile.name || "Mon Refugee Learning Centre";
 
-  useEffect(() => {
-    const controller = new AbortController();
-    setLearnersLoading(true);
-    apiGet<Learner[]>("/api/family/students", { signal: controller.signal, timeoutMs: 20000 })
-      .then((data) => { setLearners(data); setLearnersError(""); })
-      .catch((error) => { if (!controller.signal.aborted) setLearnersError(error.message || "Unable to load your learners"); })
-      .finally(() => { if (!controller.signal.aborted) setLearnersLoading(false); });
-    return () => controller.abort();
-  }, [revision]);
-
-  useEffect(() => {
-    if (!selectedId) { setOverview(null); return; }
-    const controller = new AbortController();
-    setOverviewLoading(true);
-    apiGet<Overview>(`/api/family/students/${selectedId}/overview`, { signal: controller.signal, timeoutMs: 25000 })
-      .then((data) => { setOverview(data); setOverviewError(""); })
-      .catch((error) => { if (!controller.signal.aborted) setOverviewError(error.message || "Unable to load learner information"); })
-      .finally(() => { if (!controller.signal.aborted) setOverviewLoading(false); });
-    return () => controller.abort();
-  }, [selectedId, revision]);
+  const { data: overview, setData: setOverview, loading: overviewLoading, error: overviewError } =
+    useFamilyData<Overview | null>(selectedId ? `/api/family/students/${selectedId}/overview` : null, 25000, revision, "Unable to load learner information", null);
 
   const goTo = useCallback((nextView: ViewKey, studentId = selectedId) => {
     const next = new URLSearchParams();
@@ -108,7 +108,7 @@ export default function FamilyPortal() {
 
     <main id="family-main" className="mx-auto max-w-[1200px] px-4 pb-20 sm:px-6">
       {learnersLoading ? <LoadingState />
-        : learnersError ? <div className="py-16"><p role="alert" className="font-medium text-destructive">{learnersError}</p><button type="button" className={`${secondaryButton} mt-4`} onClick={refresh}>Try again</button></div>
+        : learnersError ? <LoadError className="py-16" message={learnersError} onRetry={refresh} />
         : !learners.length ? <div className="mx-auto max-w-xl py-16">
           <UserRoundSearch className="size-10 text-primary" aria-hidden="true" />
           <h1 className="mt-5 text-2xl font-semibold tracking-[-0.02em]">Welcome, {user?.name?.split(" ")[0] || "family member"}</h1>
@@ -153,14 +153,14 @@ export default function FamilyPortal() {
 
           <div className="pt-6 print:hidden" aria-busy={overviewLoading}>
             {view === "messages" && selected ? <FamilyMessages studentId={selected.id} studentName={selected.name} topic={topic} setTopic={setTopic} onRead={markRead} alerts={shown?.alerts ?? null} onAlertsChange={(alerts) => setOverview((current) => current ? { ...current, alerts } : current)} />
-              : overviewError && !shown ? <div className="py-12"><p role="alert" className="font-medium text-destructive">{overviewError}</p><button type="button" className={`${secondaryButton} mt-4`} onClick={refresh}>Try again</button></div>
+              : overviewError && !shown ? <LoadError className="py-12" message={overviewError} onRetry={refresh} />
               : !shown ? <LoadingState />
               : view === "progress" ? <FamilyProgress overview={shown} goTo={goTo} askAbout={askAbout} />
               : view === "attendance" ? <FamilyAttendance overview={shown} onChanged={refresh} askAbout={askAbout} />
               : view === "schedule" ? <FamilySchedule overview={shown} />
               : view === "fees" ? <FamilyFees overview={shown} askAbout={askAbout} />
               : <FamilyToday overview={shown} goTo={goTo} />}
-            {shown && view !== "messages" && <p className="mt-8 text-xs text-muted-foreground">Information as of {new Intl.DateTimeFormat("en-MY", { timeZone: "Asia/Kuala_Lumpur", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(shown.asOf))}. Something looks wrong? Send the office a message.</p>}
+            {shown && view !== "messages" && <p className="mt-8 text-xs text-muted-foreground">Information as of {dateLabel(shown.asOf, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}. Something looks wrong? Send the office a message.</p>}
           </div>
           {shown && <FamilyPrintSummary overview={shown} schoolName={schoolName} />}
         </>}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { CalendarX2, Check, MessageSquare, Send, ShieldCheck } from "lucide-react";
 import { apiGet, apiSend } from "@/src/lib/api";
+import { absenceTypes, dateLabel, messageTopics, plainDateLabel } from "./familyShared";
 
 type InboxMessage = {
   id: string; topic: string; body: string; reply: string | null; status: string;
@@ -24,12 +25,12 @@ type FamilyLink = {
 };
 const scopeOptions = [{ key: "LEARNING", label: "Learning and results" }, { key: "ATTENDANCE", label: "Attendance" }, { key: "FEES", label: "Fees" }];
 const basisLabel: Record<FamilyLink["basis"], string> = { MINOR: "Under 18 · family sees everything", AGE_UNKNOWN: "Date of birth missing · family sees everything", ADULT_CONSENT: "18+ · learner's choice recorded", ADULT_NO_CONSENT: "18+ · waiting for learner's choice" };
-const topicLabel: Record<string, string> = { LEARNING: "Learning", ATTENDANCE: "Attendance", WELLBEING: "Wellbeing", FEES: "Fees", OTHER: "Other" };
-const typeLabel: Record<string, string> = { ILLNESS: "Illness", MEDICAL: "Medical appointment", FAMILY: "Family matter", TRAVEL: "Travel", HOME_VISIT: "Home visit", OTHER: "Other" };
+const topicLabel: Record<string, string> = Object.fromEntries(messageTopics.map((item) => [item.key, item.label]));
+const typeLabel: Record<string, string> = Object.fromEntries(absenceTypes.map((item) => [item.key, item.label]));
 const personName = (person: { firstName: string; lastName: string } | null | undefined) => [person?.firstName, person?.lastName].filter(Boolean).join(" ");
 const learnerName = (student: { preferredName: string | null; studentCode: string; user: { firstName: string; lastName: string } | null }) => student.preferredName || personName(student.user) || student.studentCode;
-const plainDate = (value: string) => new Intl.DateTimeFormat("en-MY", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(value));
-const stamp = (value: string) => new Intl.DateTimeFormat("en-MY", { timeZone: "Asia/Kuala_Lumpur", dateStyle: "medium" }).format(new Date(value));
+const plainDate = (value: string) => plainDateLabel(value, { weekday: "short", day: "numeric", month: "short" });
+const stamp = (value: string) => dateLabel(value, { dateStyle: "medium" });
 const fieldClass = "mt-1.5 block w-full resize-y rounded-md border border-input bg-card p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
 const primaryButton = "inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
 
