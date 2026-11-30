@@ -180,7 +180,9 @@ test('mobile navigation closes on outside interaction, focus leaving the header 
   const toggle = page.getByRole('button', { name: 'Open navigation', exact: true });
   const navigation = page.getByRole('navigation', { name: 'Mobile navigation', exact: true });
   await toggle.click();
-  await page.locator('.landing-hero-foot').click();
+  // Tap the page below the open menu, which covers most of a phone screen.
+  const menu = (await navigation.boundingBox())!;
+  await page.mouse.click(menu.x + menu.width / 2, menu.y + menu.height + 24);
   await expect(navigation).toBeHidden();
   await toggle.click();
   await page.locator('.landing-hero').getByRole('link', { name: 'Sign in to MRLC', exact: true }).focus();
@@ -203,7 +205,7 @@ test('the menu scrolls in a short viewport and keeps its last control reachable'
   const navigation = page.getByRole('navigation', { name: 'Mobile navigation', exact: true });
   await expect.poll(() => navigation.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
   expect(await navigation.evaluate(element => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(321);
-  for (let index = 0; index < 7; index += 1) await page.keyboard.press('Tab');
+  for (let index = 0; index < 8; index += 1) await page.keyboard.press('Tab');
   const themeToggle = navigation.getByRole('button', { name: 'Use dark theme', exact: true });
   await expect(themeToggle).toBeFocused();
   await expect(themeToggle).toBeInViewport();
