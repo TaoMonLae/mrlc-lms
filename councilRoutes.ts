@@ -89,11 +89,17 @@ export function registerCouncilRoutes(app: Express, ctx: DutyRoutesContext) {
                 id: string;
             }[]).some(m => ids.includes(m.id))))
                 throw new CouncilError(409, 'These students already have a rotation during this period. Choose a non-overlapping period');
-            // Separate plans must use the same seven-day boundary for shared students.
+            // A student belongs to one team at a time, even in weeks where their team has no duty entry,
+            // so compare whole plan periods, not just the entries that were generated.
+            // Separate plans must also use the same seven-day boundary for shared students.
             const plans = await tx.councilPlan.findMany({ select: { config: true } });
             for (const plan of plans) {
                 const old = councilPlanInput.safeParse(plan.config);
-                if (old.success && old.data.groups.some(g => g.studentIds.some(id => ids.includes(id))) && Math.abs(Date.parse(old.data.startDate) - Date.parse(input.startDate)) / 86400000 % 7 !== 0)
+                if (!old.success || !old.data.groups.some(g => g.studentIds.some(id => ids.includes(id))))
+                    continue;
+                if (old.data.startDate <= input.endDate && input.startDate <= old.data.endDate)
+                    throw new CouncilError(409, 'These students already have a rotation during this period. Choose a non-overlapping period');
+                if (Math.abs(Date.parse(old.data.startDate) - Date.parse(input.startDate)) / 86400000 % 7 !== 0)
                     throw new CouncilError(409, 'Keep the same weekly start day as the existing rotation for these students');
             }
             const created = await tx.councilPlan.create({ data: { name: input.name, config: input, createdById: res.locals.council.userId } });
@@ -113,13 +119,17 @@ export function registerCouncilRoutes(app: Express, ctx: DutyRoutesContext) {
         }[]).some(m => m.id === res.locals.council.studentId);
         if (!res.locals.council.canManage && !member)
             throw new CouncilError(403, 'This duty belongs to another team');
-        if (!res.locals.council.canManage && (input.status !== 'COMPLETED' || input.rating !== null || entry.rating !== null))
-            throw new CouncilError(403, 'Team members may mark their work done; council or staff must review it');
-        // A council or staff "Not completed" decision stands until a reviewer changes it.
-        if (!res.locals.council.canManage && entry.status === 'SKIPPED')
+        // Council members review other teams, never their own; staff can review any team.
+        const reviewer = res.locals.council.canManage && (!member || res.locals.council.staff);
+        if (!reviewer && (input.status !== 'COMPLETED' || input.rating !== null || entry.rating !== null))
+            throw new CouncilError(403, member && res.locals.council.canManage
+                ? 'Ask another council member or staff to review your team'
+                : 'Team members may mark their work done; council or staff must review it');
+        // Team members can only check in an open duty, so a reviewer's decision and feedback stand.
+        if (!reviewer && entry.status === 'SKIPPED')
             throw new CouncilError(403, 'A reviewer marked this duty not completed. Ask them to review it again');
-        if (member && !res.locals.council.staff && (input.rating !== null || entry.rating !== null))
-            throw new CouncilError(403, 'Ask another council member or staff to rate your team');
+        if (!reviewer && entry.status !== 'PENDING')
+            throw new CouncilError(409, 'This duty is already marked done. A reviewer can add feedback');
         if (entry.date > malaysiaToday())
             throw new CouncilError(400, 'Future duties cannot be completed or rated');
         await prisma.$transaction(async (tx) => {
