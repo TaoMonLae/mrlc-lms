@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { SchoolProfile, BrandingSettings, SystemSettings } from '../types/settings';
 import { isCursorEffect } from '../lib/cursorEffects';
+import { useTheme } from '../components/theme-provider';
 
 interface SettingsContextType {
   schoolProfile: SchoolProfile;
@@ -122,6 +123,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [schoolProfile, setSchoolProfile] = useState<SchoolProfile>(DEFAULT_SCHOOL);
   const [brandingSettings, setBrandingSettings] = useState<BrandingSettings>(DEFAULT_BRANDING);
   const [systemSettings, setSystemSettings] = useState<SystemSettings>(DEFAULT_SYSTEM);
+  const { setDefaultTheme } = useTheme();
+
+  useEffect(() => {
+    setDefaultTheme(brandingSettings.darkModeDefault ? 'dark' : 'light');
+  }, [brandingSettings.darkModeDefault, setDefaultTheme]);
   const activeLoad = useRef<AbortController | null>(null);
   const settingsToken = useRef<string | null | undefined>(undefined);
 

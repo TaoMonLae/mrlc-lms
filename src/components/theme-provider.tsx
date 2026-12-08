@@ -13,27 +13,30 @@ type ThemeProviderState = {
   theme: Theme;
   resolvedTheme: ResolvedTheme;
   setTheme: (theme: Theme) => void;
+  setDefaultTheme: (theme: Theme) => void;
 };
 
 const initialState: ThemeProviderState = {
   theme: "system",
   resolvedTheme: "light",
   setTheme: () => null,
+  setDefaultTheme: () => null,
 };
 
 const ThemeProviderContext = createContext<ThemeProviderState>(initialState);
 
-function readSavedTheme(storageKey: string, fallback: Theme): Theme {
-  if (typeof window === "undefined") return fallback;
+function readStoredTheme(storageKey: string): Theme | null {
+  if (typeof window === "undefined") return null;
   try {
     const savedTheme = window.localStorage.getItem(storageKey);
-    return savedTheme === "light" || savedTheme === "dark" || savedTheme === "system"
-      ? savedTheme
-      : fallback;
+    return savedTheme === "light" || savedTheme === "dark" || savedTheme === "system" ? savedTheme : null;
   } catch {
-    // Storage can be unavailable in private browsing or restricted embeds.
-    return fallback;
+    return null;
   }
+}
+
+function readSavedTheme(storageKey: string, fallback: Theme): Theme {
+  return readStoredTheme(storageKey) ?? fallback;
 }
 
 function getSystemMediaQuery(): MediaQueryList | null {
@@ -92,11 +95,16 @@ export function ThemeProvider({
     }
   }, [storageKey]);
 
+  const setDefaultTheme = useCallback((nextTheme: Theme) => {
+    if (readStoredTheme(storageKey) === null) setThemeState(nextTheme);
+  }, [storageKey]);
+
   const value = useMemo(() => ({
     theme,
     resolvedTheme,
     setTheme,
-  }), [theme, resolvedTheme, setTheme]);
+    setDefaultTheme,
+  }), [theme, resolvedTheme, setTheme, setDefaultTheme]);
 
   return (
     <ThemeProviderContext.Provider {...props} value={value}>

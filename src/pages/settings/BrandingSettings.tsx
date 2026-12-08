@@ -1,30 +1,116 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { Save, UploadCloud, Image as ImageIcon, CheckCircle2 } from 'lucide-react';
+import { ImageIcon, Loader2, Trash2, UploadCloud } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
+import { authHeaders } from '../../lib/api';
 import { useSettings } from '../../providers/SettingsProvider';
+import { FieldError, SettingsPanelHeader, SettingsSaveBar } from './SettingsPanel';
+
+const HEX_COLOUR = /^#[0-9a-f]{6}$/i;
+const MAX_ASSET_BYTES = 5 * 1024 * 1024;
 
 const brandingSchema = z.object({
-  primaryColor: z.string().min(4),
-  accentColor: z.string().min(4),
+  primaryColor: z.string().regex(HEX_COLOUR, 'Use a six-digit colour code such as #19324D'),
   darkModeDefault: z.boolean(),
   reportHeaderStyle: z.enum(['standard', 'minimal', 'elegant']),
 });
 
 type FormValues = z.infer<typeof brandingSchema>;
+type AssetKind = 'logo' | 'signature' | 'hero';
+
+const ASSET_RULES: Record<AssetKind, { types: Record<string, string>; hint: string }> = {
+  logo: {
+    types: { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' },
+    hint: 'PNG, JPG, WEBP or GIF, up to 5 MB. A square logo on a transparent background prints best.',
+  },
+  signature: {
+    types: { 'image/png': 'png' },
+    hint: 'Transparent PNG, up to 5 MB. Printed above the principal’s line on reports.',
+  },
+  hero: {
+    types: { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' },
+    hint: 'Wide photo such as 1600 × 900. PNG, JPG or WEBP, up to 5 MB.',
+  },
+};
+
+const HEADER_LAYOUTS: Array<{ value: FormValues['reportHeaderStyle']; label: string }> = [
+  { value: 'standard', label: 'Standard: logo beside the school name' },
+  { value: 'minimal', label: 'Minimal: small centred logo and name' },
+  { value: 'elegant', label: 'Centred: large logo above the school name' },
+];
+
+function AssetField({ kind, label, url, uploading, disabled, onPick, onRemove, wide }: {
+  kind: AssetKind;
+  label: string;
+  url: string | null;
+  uploading: boolean;
+  disabled: boolean;
+  onPick: (file: File) => void;
+  onRemove: () => void;
+  wide?: boolean;
+}) {
+  const inputId = useId();
+  const hintId = useId();
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const rules = ASSET_RULES[kind];
+  return (
+    <div className="grid gap-4 py-5 first:pt-0 last:pb-0 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+      <div className="flex min-w-0 items-center gap-4">
+        <div className={`flex shrink-0 items-center justify-center overflow-hidden border border-border bg-muted/50 ${wide ? 'h-16 w-28' : 'size-16'}`}>
+          {url
+            ? <img src={url} alt={`Current ${label.toLowerCase()}`} className={wide ? 'size-full object-cover' : 'max-h-14 max-w-14 object-contain'} />
+            : <ImageIcon className="size-5 text-muted-foreground" aria-hidden="true" />}
+        </div>
+        <div className="min-w-0">
+          <Label htmlFor={inputId} className="text-sm font-semibold text-foreground">{label}</Label>
+          <p id={hintId} className="mt-1 text-xs leading-5 text-muted-foreground">{url ? 'Uploaded. ' : 'Not set. '}{rules.hint}</p>
+        </div>
+      </div>
+      <div className="flex gap-2 sm:justify-end">
+        <input
+          ref={inputRef}
+          id={inputId}
+          type="file"
+          accept={Object.keys(rules.types).join(',')}
+          aria-describedby={hintId}
+          className="sr-only"
+          tabIndex={-1}
+          disabled={disabled}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = '';
+            if (file) onPick(file);
+          }}
+        />
+        <Button type="button" variant="outline" disabled={disabled} onClick={() => inputRef.current?.click()}>
+          {uploading ? <Loader2 className="size-4 animate-spin" aria-hidden="true" /> : <UploadCloud className="size-4" aria-hidden="true" />}
+          {uploading ? 'Uploading…' : url ? 'Replace' : 'Upload'}
+        </Button>
+        {url && (
+          <Button type="button" variant="ghost" disabled={disabled} onClick={onRemove} aria-label={`Remove ${label.toLowerCase()}`}>
+            <Trash2 className="size-4" aria-hidden="true" /> Remove
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function BrandingSettings() {
   const { schoolProfile, brandingSettings, updateBranding } = useSettings();
-  const [logoPreview, setLogoPreview] = useState<string | null>(brandingSettings.logoUrl);
-  const [signaturePreview, setSignaturePreview] = useState<string | null>(brandingSettings.signatureUrl);
-  const [heroPreview, setHeroPreview] = useState<string | null>(brandingSettings.loginHeroUrl);
-  const [uploadingAsset, setUploadingAsset] = useState<'logo' | 'signature' | 'hero' | null>(null);
+  const [assets, setAssets] = useState<Record<AssetKind, string | null>>({
+    logo: brandingSettings.logoUrl,
+    signature: brandingSettings.signatureUrl,
+    hero: brandingSettings.loginHeroUrl,
+  });
+  const [uploadingAsset, setUploadingAsset] = useState<AssetKind | null>(null);
 
   const {
     register,
@@ -32,318 +118,161 @@ export default function BrandingSettings() {
     setValue,
     watch,
     reset,
-    formState: { isSubmitting, isDirty }
+    formState: { isSubmitting, isDirty, errors },
   } = useForm<FormValues>({
     resolver: zodResolver(brandingSchema),
     defaultValues: {
       primaryColor: brandingSettings.primaryColor,
-      accentColor: brandingSettings.accentColor,
       darkModeDefault: brandingSettings.darkModeDefault,
       reportHeaderStyle: brandingSettings.reportHeaderStyle,
-    }
+    },
   });
 
-  // Re-sync once persisted branding loads from the server.
   useEffect(() => {
     reset({
       primaryColor: brandingSettings.primaryColor,
-      accentColor: brandingSettings.accentColor,
       darkModeDefault: brandingSettings.darkModeDefault,
       reportHeaderStyle: brandingSettings.reportHeaderStyle,
     });
-    setLogoPreview(brandingSettings.logoUrl);
-    setSignaturePreview(brandingSettings.signatureUrl);
-    setHeroPreview(brandingSettings.loginHeroUrl);
+    setAssets({ logo: brandingSettings.logoUrl, signature: brandingSettings.signatureUrl, hero: brandingSettings.loginHeroUrl });
   }, [brandingSettings, reset]);
+
+  const assetsDirty = assets.logo !== brandingSettings.logoUrl
+    || assets.signature !== brandingSettings.signatureUrl
+    || assets.hero !== brandingSettings.loginHeroUrl;
 
   const onSubmit = async (data: FormValues) => {
     try {
-      await updateBranding({ ...data, logoUrl: logoPreview, signatureUrl: signaturePreview, loginHeroUrl: heroPreview });
-      toast.success('Branding settings updated successfully');
+      await updateBranding({ ...data, logoUrl: assets.logo, signatureUrl: assets.signature, loginHeroUrl: assets.hero });
+      toast.success('Branding saved');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to update branding settings');
+      toast.error(error.message || 'Branding could not be saved. Try again.');
     }
   };
 
-  const handleFileUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>,
-    setter: (val: string) => void,
-    assetType: 'logo' | 'signature' | 'hero',
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    // Validate file size
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('File size must be 5MB or smaller');
-      e.target.value = '';
+  const uploadAsset = async (kind: AssetKind, file: File) => {
+    const rules = ASSET_RULES[kind];
+    const extension = file.name.toLowerCase().split('.').pop() || '';
+    const expected = rules.types[file.type];
+    if (!expected || !(extension === expected || (expected === 'jpg' && extension === 'jpeg'))) {
+      toast.error(kind === 'signature' ? 'The signature must be a PNG file.' : 'Choose a PNG, JPG, WEBP or GIF image.');
       return;
     }
-
-    // Validate file type for signature (PNG only for transparency)
-    const allowedTypes = assetType === 'signature'
-      ? ['image/png']
-      : ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/svg+xml'];
-
-    if (!allowedTypes.includes(file.type)) {
-      const typeMsg = assetType === 'signature'
-        ? 'Signature must be a PNG file for transparency support'
-        : 'File must be an image (PNG, JPG, WEBP, GIF, or SVG)';
-      toast.error(typeMsg);
-      e.target.value = '';
+    if (file.size > MAX_ASSET_BYTES) {
+      toast.error('The image must be 5 MB or smaller.');
       return;
     }
-
-    // Validate file extension matches type
-    const ext = file.name.toLowerCase().split('.').pop();
-    const allowedExtensions = assetType === 'signature'
-      ? ['png']
-      : ['png', 'jpg', 'jpeg', 'webp', 'gif', 'svg'];
-
-    if (!ext || !allowedExtensions.includes(ext)) {
-      const extMsg = assetType === 'signature'
-        ? 'Signature file must have .png extension'
-        : 'Image file must have valid extension (.png, .jpg, .jpeg, .webp, .gif, or .svg)';
-      toast.error(extMsg);
-      e.target.value = '';
-      return;
-    }
-
-    const token = sessionStorage.getItem('auth_token');
-    if (!token) {
-      toast.error('You must be logged in to upload files');
-      return;
-    }
-
     const body = new FormData();
     body.append('file', file);
-    setUploadingAsset(assetType);
-
+    setUploadingAsset(kind);
     try {
-      const res = await fetch('/api/settings/assets', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body,
-      });
-
+      const res = await fetch('/api/settings/assets', { method: 'POST', headers: authHeaders(), body });
       const payload = await res.json().catch(() => ({}));
-
-      if (!res.ok) {
-        if (res.status === 401 || res.status === 403) {
-          throw new Error('You do not have permission to upload files. Admin access required.');
-        }
-        throw new Error(payload.error || 'Failed to upload image');
-      }
-
-      if (!payload.url) {
-        throw new Error('Upload succeeded but no file URL was returned from server');
-      }
-
-      setter(payload.url);
-      toast.success('Image uploaded successfully. Save branding to apply changes.');
+      if (!res.ok) throw new Error(payload.error || 'The image could not be uploaded.');
+      if (!payload.url) throw new Error('The server did not return the uploaded image.');
+      setAssets((current) => ({ ...current, [kind]: payload.url }));
+      toast.success('Image uploaded. Save branding to use it.');
     } catch (error: any) {
-      console.error('Upload error:', error);
-      toast.error(error.message || 'Failed to upload image. Please try again.');
+      toast.error(error.message || 'The image could not be uploaded. Try again.');
     } finally {
       setUploadingAsset(null);
-      e.target.value = '';
     }
   };
 
-  const currentPrimaryColor = watch('primaryColor');
+  const primaryColor = watch('primaryColor');
+  const headerStyle = watch('reportHeaderStyle');
+  const previewColour = HEX_COLOUR.test(primaryColor || '') ? primaryColor : brandingSettings.primaryColor;
+  const busy = uploadingAsset !== null || isSubmitting;
 
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-8">
-      <div>
-        <h2 className="text-xl font-semibold text-foreground">Branding & Output</h2>
-        <p className="text-sm text-muted-foreground mt-1">Configure how the LMS and generated documents look.</p>
-      </div>
+    <form onSubmit={handleSubmit(onSubmit)} noValidate className="relative">
+      <SettingsPanelHeader title="Branding" description="The logo, signature and colour used on printed reports and certificates, and the picture behind the sign-in page." />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        
-        {/* Logos & Assets */}
-        <div className="space-y-6">
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider">Logos & Assets</h3>
-          
-          <div className="space-y-3">
-            <Label>School Logo (Display & PDF)</Label>
-            <div className="border-2 border-dashed border-border rounded-sm p-4 flex flex-col items-center justify-center text-center max-w-sm">
-              {logoPreview ? (
-                <div className="relative group">
-                  <img src={logoPreview} alt="Logo preview" className="h-20 object-contain" />
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded">
-                    <Button type="button" variant="secondary" size="sm" onClick={() => setLogoPreview(null)}>Remove</Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="h-12 w-12 rounded-full bg-muted flex items-center justify-center mb-3">
-                    <ImageIcon className="h-6 w-6 text-muted-foreground" />
-                  </div>
-                  <p className="text-sm text-muted-foreground mb-4">PNG, JPG, WEBP, GIF, or SVG max 5MB.</p>
-                  <Label htmlFor="logo-upload" className="cursor-pointer">
-                    <div className="bg-card border border-border px-4 py-2 rounded-md text-sm font-medium hover:bg-muted/50 transition-colors flex items-center">
-                      <UploadCloud className="h-4 w-4 mr-2" /> {uploadingAsset === 'logo' ? 'Uploading...' : 'Browse File'}
-                    </div>
-                  </Label>
-                  <input id="logo-upload" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" className="hidden" onChange={(e) => handleFileUpload(e, setLogoPreview, 'logo')} disabled={uploadingAsset !== null} />
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <Label>Official Stamp / Signature (For Reports)</Label>
-            <div className="border-2 border-dashed border-border rounded-sm p-4 flex flex-col items-center justify-center text-center max-w-sm bg-muted/50">
-              {signaturePreview ? (
-                <div className="relative group">
-                  <img src={signaturePreview} alt="Signature preview" className="h-16 object-contain" />
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded">
-                    <Button type="button" variant="secondary" size="sm" onClick={() => setSignaturePreview(null)}>Remove</Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <Label htmlFor="sig-upload" className="cursor-pointer inline-flex items-center text-sm font-medium text-muted-foreground hover:text-foreground transition-colors">
-                    <UploadCloud className="h-4 w-4 mr-2" /> {uploadingAsset === 'signature' ? 'Uploading...' : 'Upload transparent PNG signature'}
-                  </Label>
-                  <input
-                    id="sig-upload"
-                    type="file"
-                    accept="image/png"
-                    className="hidden"
-                    onChange={(e) => handleFileUpload(e, setSignaturePreview, 'signature')}
-                    disabled={uploadingAsset !== null}
-                  />
-                  <p className="text-xs text-muted-foreground mt-2">PNG format required for transparency support</p>
-                </>
-              )}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            <Label>Login Page Background</Label>
-            <div className="border-2 border-dashed border-border rounded-sm p-4 flex flex-col items-center justify-center text-center max-w-sm">
-              {heroPreview ? (
-                <div className="relative group w-full">
-                  <img src={heroPreview} alt="Login background preview" className="h-28 w-full object-cover rounded-lg" />
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity rounded-lg">
-                    <Button type="button" variant="secondary" size="sm" onClick={() => setHeroPreview(null)}>Remove</Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="h-12 w-12 rounded-full bg-muted flex items-center justify-center mb-3">
-                    <ImageIcon className="h-6 w-6 text-muted-foreground" />
-                  </div>
-                  <p className="text-sm text-muted-foreground mb-1">Shown behind the login screen.</p>
-                  <p className="text-xs text-muted-foreground mb-4">Use a wide photo (e.g. 1600×900). PNG, JPG or WEBP, max 5MB.</p>
-                  <Label htmlFor="hero-upload" className="cursor-pointer">
-                    <div className="bg-card border border-border px-4 py-2 rounded-md text-sm font-medium hover:bg-muted/50 transition-colors flex items-center">
-                      <UploadCloud className="h-4 w-4 mr-2" /> {uploadingAsset === 'hero' ? 'Uploading...' : 'Browse File'}
-                    </div>
-                  </Label>
-                  <input id="hero-upload" type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={(e) => handleFileUpload(e, setHeroPreview, 'hero')} disabled={uploadingAsset !== null} />
-                </>
-              )}
-            </div>
-          </div>
+      <section aria-labelledby="branding-images" className="border-b border-border px-5 py-6 sm:px-7">
+        <h3 id="branding-images" className="text-base font-semibold text-foreground">Images</h3>
+        <div className="mt-5 divide-y divide-border">
+          <AssetField kind="logo" label="School logo" url={assets.logo} uploading={uploadingAsset === 'logo'} disabled={busy}
+            onPick={(file) => uploadAsset('logo', file)} onRemove={() => setAssets((current) => ({ ...current, logo: null }))} />
+          <AssetField kind="signature" label="Stamp or signature" url={assets.signature} uploading={uploadingAsset === 'signature'} disabled={busy}
+            onPick={(file) => uploadAsset('signature', file)} onRemove={() => setAssets((current) => ({ ...current, signature: null }))} />
+          <AssetField kind="hero" label="Sign-in page picture" url={assets.hero} uploading={uploadingAsset === 'hero'} disabled={busy} wide
+            onPick={(file) => uploadAsset('hero', file)} onRemove={() => setAssets((current) => ({ ...current, hero: null }))} />
         </div>
+      </section>
 
-        {/* Colors & Styling */}
-        <div className="space-y-6">
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider">Colors & Appearance</h3>
-          
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <Label>Primary Color</Label>
-              <div className="flex items-center gap-2">
-                <input 
-                  type="color" 
-                  {...register('primaryColor')}
-                  className="h-10 w-10 p-1 rounded border border-border bg-card cursor-pointer"
-                />
-                <code className="text-xs text-muted-foreground uppercase">{currentPrimaryColor}</code>
-              </div>
+      <section aria-labelledby="branding-reports" className="grid gap-6 border-b border-border px-5 py-6 sm:px-7 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+        <div className="space-y-5">
+          <h3 id="branding-reports" className="text-base font-semibold text-foreground">Printed reports</h3>
+          <div className="space-y-2">
+            <Label htmlFor="report-colour">Report colour</Label>
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                aria-label="Pick report colour"
+                value={previewColour}
+                onChange={(event) => setValue('primaryColor', event.target.value, { shouldDirty: true, shouldValidate: true })}
+                className="h-10 w-12 shrink-0 cursor-pointer border border-border bg-card p-1"
+              />
+              <Input
+                id="report-colour"
+                {...register('primaryColor')}
+                maxLength={7}
+                spellCheck={false}
+                className="max-w-36 font-mono uppercase"
+                aria-invalid={errors.primaryColor ? true : undefined}
+                aria-describedby={errors.primaryColor ? 'report-colour-error' : 'report-colour-hint'}
+              />
             </div>
-            <div className="space-y-2">
-              <Label>Accent Color</Label>
-              <div className="flex items-center gap-2">
-                <input 
-                  type="color" 
-                  {...register('accentColor')}
-                  className="h-10 w-10 p-1 rounded border border-border bg-card cursor-pointer"
-                />
-                <code className="text-xs text-muted-foreground uppercase">{watch('accentColor')}</code>
-              </div>
-            </div>
+            <p id="report-colour-hint" className="text-xs text-muted-foreground">Used for the school name and ruled lines on reports. It does not change the app’s colours.</p>
+            <FieldError id="report-colour-error" message={errors.primaryColor?.message} />
           </div>
-
-          <div className="space-y-2 pt-2">
-            <Label>Report Header Style</Label>
-            <Select value={watch('reportHeaderStyle')} onValueChange={(v: any) => setValue('reportHeaderStyle', v)}>
-              <SelectTrigger>
-                <SelectValue />
+          <div className="space-y-2">
+            <Label htmlFor="report-header-style">Header layout</Label>
+            <Select value={headerStyle} onValueChange={(value) => setValue('reportHeaderStyle', value as FormValues['reportHeaderStyle'], { shouldDirty: true })}>
+              <SelectTrigger id="report-header-style" className="w-full max-w-sm">
+                <SelectValue>{HEADER_LAYOUTS.find((item) => item.value === headerStyle)?.label}</SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="standard">Standard (Logo left, text right)</SelectItem>
-                <SelectItem value="minimal">Minimal (Logo center, small text)</SelectItem>
-                <SelectItem value="elegant">Elegant (Logo above text, centered)</SelectItem>
+                {HEADER_LAYOUTS.map((item) => <SelectItem key={item.value} value={item.value}>{item.label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
+        </div>
 
-          <div className="pt-2">
-            <div className="flex items-center justify-between border border-border rounded-sm p-4">
-              <div>
-                <Label className="text-base">Dark Mode Default</Label>
-                <p className="text-xs text-muted-foreground mt-0.5">Enable dark mode by default for new users</p>
-              </div>
-              <Switch 
-                checked={watch('darkModeDefault')} 
-                onCheckedChange={(checked) => setValue('darkModeDefault', checked, { shouldDirty: true })} 
-              />
+        <figure className="min-w-0 border border-border bg-white p-6 text-slate-900">
+          <figcaption className="sr-only">Preview of the report header</figcaption>
+          <div className={headerStyle === 'standard' ? 'flex items-center gap-5' : `flex flex-col items-center text-center ${headerStyle === 'minimal' ? 'gap-2' : 'gap-4'}`}>
+            {assets.logo
+              ? <img src={assets.logo} alt="" className={`object-contain ${headerStyle === 'minimal' ? 'size-10' : headerStyle === 'elegant' ? 'size-20' : 'size-16'}`} />
+              : <div className={`flex items-center justify-center font-bold text-white ${headerStyle === 'minimal' ? 'size-10 text-lg' : headerStyle === 'elegant' ? 'size-20 text-3xl' : 'size-16 text-2xl'}`} style={{ background: previewColour }}>{schoolProfile.name.charAt(0)}</div>}
+            <div className="min-w-0">
+              <p className={`font-bold uppercase tracking-wide ${headerStyle === 'minimal' ? 'text-base' : 'text-xl'}`} style={{ color: previewColour }}>{schoolProfile.name}</p>
+              {schoolProfile.address && <p className="mt-1 truncate text-xs text-slate-600">{schoolProfile.address}</p>}
             </div>
           </div>
-        </div>
+          <div className="mt-5 border-t-2" style={{ borderColor: previewColour }} />
+        </figure>
+      </section>
 
-      </div>
+      <section aria-labelledby="branding-appearance" className="px-5 py-6 sm:px-7">
+        <h3 id="branding-appearance" className="text-base font-semibold text-foreground">Appearance</h3>
+        <label htmlFor="dark-mode-default" className="mt-4 flex min-h-16 max-w-2xl cursor-pointer items-center justify-between gap-5 border border-border px-4 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-foreground">Start in dark mode</span>
+            <span className="mt-1 block text-xs leading-5 text-muted-foreground">For people who have not chosen light or dark themselves. Their own choice always wins.</span>
+          </span>
+          <Switch id="dark-mode-default" checked={watch('darkModeDefault')} onCheckedChange={(checked) => setValue('darkModeDefault', checked, { shouldDirty: true })} />
+        </label>
+      </section>
 
-      {/* Preview Card */}
-      <div className="pt-6 border-t border-border">
-        <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider mb-4">Header Preview</h3>
-        <div className="bg-card rounded-sm border border-border shadow-sm p-8 overflow-hidden max-w-2xl">
-           <div className={`flex ${
-             watch('reportHeaderStyle') === 'standard' ? 'flex-row items-center gap-6' : 
-             watch('reportHeaderStyle') === 'minimal' ? 'flex-col items-center text-center gap-4' : 
-             'flex-col items-center text-center gap-6'
-           }`}>
-              {logoPreview ? (
-                <img src={logoPreview} alt="Logo" className="h-16 object-contain" />
-              ) : (
-                <div className="h-16 w-16 bg-muted rounded-md flex items-center justify-center">
-                   <ImageIcon className="h-6 w-6 text-slate-300" />
-                </div>
-              )}
-              <div className={`${watch('reportHeaderStyle') !== 'standard' ? 'items-center' : ''}`}>
-                 <h4 className="text-xl font-bold font-serif" style={{ color: currentPrimaryColor }}>{schoolProfile.name}</h4>
-                 <p className="text-xs text-muted-foreground mt-1 uppercase tracking-widest font-medium">{schoolProfile.description || schoolProfile.shortName}</p>
-              </div>
-           </div>
-           <div className="mt-6 border-t-2 opacity-20" style={{ borderColor: currentPrimaryColor }}></div>
-        </div>
-      </div>
-
-      <div className="pt-6 border-t border-border flex justify-end">
-        <Button type="submit" className="bg-primary hover:bg-primary/90 text-primary-foreground" disabled={isSubmitting}>
-          {isSubmitting ? 'Saving...' : (
-            <>
-              <Save className="mr-2 h-4 w-4" />
-              Save Branding
-            </>
-          )}
-        </Button>
-      </div>
+      <SettingsSaveBar
+        dirty={isDirty || assetsDirty}
+        saving={isSubmitting}
+        dirtyText={assetsDirty ? 'Uploaded or removed images are not saved yet.' : 'You have unsaved changes.'}
+        cleanText="Branding is saved."
+        label="Save branding"
+        error={errors.primaryColor ? 'Fix the report colour to save.' : null}
+      />
     </form>
   );
 }

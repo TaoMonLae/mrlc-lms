@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Rss, Plus, Trash2, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Plus, Trash2, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { apiGet, apiSend } from '@/src/lib/api';
 import { toast } from 'sonner';
+import { SettingsPanelHeader } from './SettingsPanel';
 
 interface NewsSource {
   id: string;
@@ -96,18 +97,10 @@ export default function NewsSources() {
   };
 
   return (
-    <div className="p-6 max-w-4xl mx-auto space-y-8">
-      <div>
-        <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-          <Rss className="h-5 w-5" /> News Sources
-        </h2>
-        <p className="text-sm text-muted-foreground mt-1">
-          Manage the RSS feeds used by News. Articles include a headline, summary, and source link.
-          Students can read the full article here when the publisher includes it in the feed.
-        </p>
-      </div>
-
-      <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-muted/50 p-4 rounded-sm border border-border">
+    <div>
+      <SettingsPanelHeader title="News sources" description="RSS feeds shown on the News page. Each article shows a headline, summary and link; students read the full story here when the publisher includes it." />
+      <div className="space-y-6 px-5 py-6 sm:px-7">
+      <form onSubmit={handleAdd} className="grid grid-cols-1 gap-3 border border-border bg-muted/40 p-4 md:grid-cols-3">
         <div className="space-y-1.5">
           <Label htmlFor="src-name">Name</Label>
           <Input id="src-name" required placeholder="e.g. BBC World News" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} />
@@ -128,11 +121,11 @@ export default function NewsSources() {
       </form>
 
       {loadError && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
-        <p>News sources could not be loaded.</p>
+        <p className="text-destructive">News sources could not be loaded. Check the connection and try again.</p>
         <Button variant="outline" onClick={load}>Retry loading sources</Button>
       </div>}
 
-      <div className="border border-border rounded-sm overflow-hidden">
+      <div className="overflow-hidden border border-border">
         <div className="overflow-x-auto">
           <table className="w-full text-sm text-left">
             <caption className="sr-only">News sources and feed status</caption>
@@ -141,7 +134,7 @@ export default function NewsSources() {
                 <th className="px-4 py-3 font-semibold">Source</th>
                 <th className="px-4 py-3 font-semibold">Category</th>
                 <th className="px-4 py-3 font-semibold">Articles</th>
-                <th className="px-4 py-3 font-semibold">Last Fetched</th>
+                <th className="px-4 py-3 font-semibold">Last fetched</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
                 <th className="px-4 py-3 font-semibold text-right">Actions</th>
               </tr>
@@ -149,7 +142,7 @@ export default function NewsSources() {
             <tbody>
               {loading && <tr><td colSpan={6} className="px-4 py-8 text-center" role="status">Loading news sources…</td></tr>}
               {!loading && !loadError && sources.length === 0 && (
-                <tr><td colSpan={6} className="px-4 py-8 text-center text-muted-foreground text-sm italic">No sources yet — add one above.</td></tr>
+                <tr><td colSpan={6} className="px-4 py-8 text-center text-sm text-muted-foreground">No feeds yet. Add an RSS feed above and its articles appear on the News page.</td></tr>
               )}
               {sources.map((s) => (
                 <tr key={s.id} className="border-b border-border hover:bg-muted/50">
@@ -160,16 +153,17 @@ export default function NewsSources() {
                   <td className="px-4 py-3 text-muted-foreground">{s.category || '—'}</td>
                   <td className="px-4 py-3 text-muted-foreground">{s._count.articles}</td>
                   <td className="px-4 py-3 text-muted-foreground">
-                    {s.lastFetchedAt ? formatDistanceToNow(new Date(s.lastFetchedAt), { addSuffix: true }) : 'never'}
+                    {s.lastFetchedAt ? formatDistanceToNow(new Date(s.lastFetchedAt), { addSuffix: true }) : 'Never'}
                   </td>
                   <td className="px-4 py-3">
-                    {!s.enabled ? <span className="text-muted-foreground">Disabled</span> : s.lastError ? (
-                      <div className="flex items-center gap-1.5 text-red-600 dark:text-red-400" title={s.lastError}>
-                        <AlertCircle className="h-3.5 w-3.5" /> Error
+                    {!s.enabled ? <span className="text-muted-foreground">Turned off</span> : s.lastError ? (
+                      <div className="max-w-[260px] text-destructive">
+                        <span className="flex items-center gap-1.5 font-medium"><AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Last fetch failed</span>
+                        <span className="mt-0.5 block break-words text-xs">{s.lastError}</span>
                       </div>
                     ) : (
-                      <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" /> {s.enabled ? 'OK' : 'Disabled'}
+                      <div className="flex items-center gap-1.5 text-success">
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Working
                       </div>
                     )}
                   </td>
@@ -178,10 +172,10 @@ export default function NewsSources() {
                       <Button variant="ghost" size="sm" className="h-11 min-w-11" aria-label={`Refresh ${s.name}`} onClick={() => handleRefresh(s)} disabled={refreshingId !== null}>
                         <RefreshCw className={`h-3.5 w-3.5 ${refreshingId === s.id ? 'animate-spin' : ''}`} />
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-11 text-sm" aria-label={`${s.enabled ? 'Disable' : 'Enable'} ${s.name}`} onClick={() => handleToggle(s)}>
-                        {s.enabled ? 'Disable' : 'Enable'}
+                      <Button variant="ghost" size="sm" className="h-11 text-sm" aria-label={`${s.enabled ? 'Turn off' : 'Turn on'} ${s.name}`} onClick={() => handleToggle(s)}>
+                        {s.enabled ? 'Turn off' : 'Turn on'}
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-11 min-w-11 text-red-600 hover:text-red-700" aria-label={`Remove ${s.name}`} onClick={() => handleDelete(s)}>
+                      <Button variant="ghost" size="sm" className="h-11 min-w-11 text-destructive hover:text-destructive" aria-label={`Remove ${s.name}`} onClick={() => handleDelete(s)}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>
@@ -191,6 +185,7 @@ export default function NewsSources() {
             </tbody>
           </table>
         </div>
+      </div>
       </div>
     </div>
   );
