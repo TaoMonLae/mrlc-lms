@@ -34,6 +34,7 @@ type SheetRow = {
 type Rubric = Record<ParticipationCriterion, RubricEntry>;
 
 const LEVELS = [5, 4, 3, 2, 1] as const;
+const scoreSelectClass = 'h-9 w-auto min-w-16 max-w-full border border-input bg-background pl-2 pr-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 const selectClass = 'h-9 w-full min-w-0 border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 const draftFrom = (row: SheetRow): Draft => ({
@@ -63,7 +64,7 @@ const needsReason = (draft: Draft) => (draft.cookingOverride !== null || draft.c
 function ScoreSelect({ id, label, value, onChange }: { id: string; label: string; value: number | null; onChange: (value: number | null) => void }) {
   return (
     <div className="min-w-0">
-      <select id={id} aria-label={label} aria-describedby={`${id}-level`} className={selectClass} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
+      <select id={id} aria-label={label} aria-describedby={`${id}-level`} className={scoreSelectClass} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">—</option>
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
@@ -76,7 +77,7 @@ function DutySelect({ id, label, duty, value, onChange }: { id: string; label: s
   const counts = duty.counted ? `${duty.counted} rated${duty.missed ? `, ${duty.missed} missed` : ''}` : 'No rated duties';
   return (
     <div className="min-w-0">
-      <select id={id} aria-label={label} aria-describedby={`${id}-note`} className={`${selectClass} ${value !== null ? 'border-warning' : ''}`} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
+      <select id={id} aria-label={label} aria-describedby={`${id}-note`} className={`${scoreSelectClass} min-w-24 ${value !== null ? 'border-warning' : ''}`} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">{duty.value === null ? 'Auto —' : `Auto ${formatScore(duty.value)}`}</option>
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
