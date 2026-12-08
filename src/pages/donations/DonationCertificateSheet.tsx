@@ -58,7 +58,7 @@ export default function DonationCertificateSheet({
   const eyebrow = payload.period.kind === 'ANNUAL' ? `Annual giving · ${payload.period.year}` : 'With thanks for your gift';
 
   return (
-    <div className="donation-certificate-frame">
+    <div className="donation-certificate-frame report-print">
       <article className={`donation-certificate ${name.length > 60 ? 'donation-certificate-long-name' : ''}`} aria-label={`${draft ? 'Draft ' : ''}${DONATION_CERTIFICATE_TYPE_LABELS[type]}`}>
         {invalid && <div className="donation-certificate-watermark" aria-hidden="true">{status}</div>}
         {pending && <div className="donation-certificate-watermark donation-certificate-watermark-pending" aria-hidden="true">AWAITING SIGNATURES</div>}
