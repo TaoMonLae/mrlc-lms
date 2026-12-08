@@ -380,8 +380,6 @@ export default function App() {
               <Route path="/documents/:id/id-card" element={<StudentIdCardPrint />} />
               <Route element={<ProtectedRoute strictRoles={['ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT', 'LIBRARIAN', 'CASE_WORKER']} />}>
                 <Route path="/documents/volunteer/:id/print" element={<VolunteerDocumentPrint />} />
-              </Route>
-              <Route element={<ProtectedRoute strictRoles={['ADMIN', 'ACCOUNTANT', 'STAFF']} />}>
                 <Route path="/donations/certificates/:id/print" element={<DonationCertificatePrint />} />
               </Route>
               <Route path="/payroll/payslips/:id/print" element={<PayslipPrint />} />
@@ -625,6 +623,7 @@ export default function App() {
 
                 <Route element={<ProtectedRoute strictRoles={['ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT', 'LIBRARIAN', 'CASE_WORKER']} />}>
                   <Route path="/documents/volunteers" element={<VolunteerDocuments />} />
+                  <Route path="/documents/donation-certificates" element={<DonationCertificates />} />
                 </Route>
                 <Route element={<ProtectedRoute requiredPermission="manage_all" />}>
                   <Route path="/operations" element={<SchoolOperations />} />

@@ -5,11 +5,14 @@ import { ArrowLeft, Link2, Loader2, Printer, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { apiGet } from '../../lib/api';
-import { DONATION_CERTIFICATE_TYPE_LABELS, type DonationCertificateRecord } from '@/shared/donationCertificates';
+import { DONATION_CERTIFICATE_TYPE_LABELS, donationCertificatesPath, type DonationCertificateRecord } from '@/shared/donationCertificates';
+import { usePermissions } from '../../lib/permissions';
 import DonationCertificateSheet from './DonationCertificateSheet';
 
 export default function DonationCertificatePrint() {
   const { id } = useParams();
+  const { user } = usePermissions();
+  const backPath = donationCertificatesPath(user?.role);
   const [certificate, setCertificate] = useState<DonationCertificateRecord | null>(null);
   const [qr, setQr] = useState('');
   const [error, setError] = useState('');
@@ -76,14 +79,14 @@ export default function DonationCertificatePrint() {
     <div className="mx-auto max-w-lg space-y-4 px-6 py-24 text-center">
       <h1 className="text-xl font-semibold">Certificate unavailable</h1>
       <p className="text-sm text-muted-foreground" role="alert">{error || 'This certificate could not be found.'}</p>
-      <div className="flex justify-center gap-3"><Button variant="outline" onClick={() => setAttempt(n => n + 1)}><RefreshCw className="size-4" />Retry</Button><Link className={buttonVariants()} to="/donations/certificates">Back to certificates</Link></div>
+      <div className="flex justify-center gap-3"><Button variant="outline" onClick={() => setAttempt(n => n + 1)}><RefreshCw className="size-4" />Retry</Button><Link className={buttonVariants()} to={backPath}>Back to certificates</Link></div>
     </div>
   );
 
   return (
     <main className="donation-print-page" ref={pageRef}>
       <div className="donation-print-toolbar">
-        <Link className={buttonVariants({ variant: 'ghost' })} to="/donations/certificates"><ArrowLeft className="size-4" />Donation certificates</Link>
+        <Link className={buttonVariants({ variant: 'ghost' })} to={backPath}><ArrowLeft className="size-4" />Donation certificates</Link>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm text-slate-600">A4 · Landscape</span>
           <Button variant="outline" onClick={() => void copyLink()}><Link2 className="size-4" />Copy verification link</Button>

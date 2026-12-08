@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  buildDonationCertificatePayload, buildDonationGifts, defaultRecipientName, DONATION_TAX_NOTICE,
+  buildDonationCertificatePayload, buildDonationGifts, defaultRecipientName, DONATION_TAX_NOTICE, donationCertificatesPath,
+  isDonationIssuerRole, isDonationSignerRole,
   totalDonationGifts, validateDonationCertificateInput, type DonationSourceRecord,
 } from '../../shared/donationCertificates';
 import { donationContentHash, donationSigningStatus } from '../../shared/donationCertificateSigning';
@@ -90,4 +91,14 @@ test('a signature only counts while the signed content is unchanged', () => {
   assert.equal(donationSigningStatus({ ...certificate, signatures: [{ slot: 'SCHOOL', signerUserId: 'u1', contentHash: hash }] }), 'SIGNED');
   assert.equal(donationSigningStatus({ ...certificate, recipientName: 'Someone else', signatures: [{ slot: 'SCHOOL', signerUserId: 'u1', contentHash: hash }] }), 'PENDING');
   assert.equal(donationSigningStatus({ ...certificate, signatures: [{ slot: 'SCHOOL', signerUserId: 'u2', contentHash: hash }] }), 'PENDING');
+});
+
+test('teachers and other staff can sign but only admins and accountants can issue', () => {
+  for (const role of ['ADMIN', 'ACCOUNTANT', 'STAFF', 'TEACHER', 'LIBRARIAN', 'CASE_WORKER']) assert.equal(isDonationSignerRole(role), true, role);
+  for (const role of ['STUDENT', 'GUARDIAN', undefined]) assert.equal(isDonationSignerRole(role), false, String(role));
+  assert.equal(isDonationIssuerRole('TEACHER'), false);
+  assert.equal(isDonationIssuerRole('STAFF'), false);
+  assert.equal(donationCertificatesPath('ACCOUNTANT'), '/donations/certificates');
+  assert.equal(donationCertificatesPath('STAFF'), '/donations/certificates');
+  assert.equal(donationCertificatesPath('TEACHER'), '/documents/donation-certificates');
 });

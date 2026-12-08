@@ -12,7 +12,7 @@ import { apiGet, apiSend } from '../../lib/api';
 import { usePermissions } from '../../lib/permissions';
 import {
   buildDonationCertificatePayload, defaultRecipientName, DONATION_CERTIFICATE_TYPE_LABELS, DONATION_DEFAULT_MESSAGE,
-  DONATION_DESCRIPTION_LIMIT, DONATION_MESSAGE_LIMIT, DONATION_TAX_NOTICE, donationGiftDate, formatDonationDate,
+  DONATION_DESCRIPTION_LIMIT, DONATION_MESSAGE_LIMIT, DONATION_SIGNER_ROLE_LABELS, DONATION_SIGNER_ROLES, DONATION_TAX_NOTICE, donationGiftDate, formatDonationDate,
   formatDonationMoney, formatDonationPeriod, isDonationIssuerRole, isDonationSignerRole, validateDonationCertificateInput,
   type DonationCertificatePayload, type DonationCertificateRecord, type DonationCertificateSource, type DonationCertificateType,
   type DonationSignatureSlot,
@@ -52,6 +52,7 @@ export default function DonationCertificates() {
   const [params] = useSearchParams();
   const canIssue = Boolean(user && isDonationIssuerRole(user.role));
   const canAccess = Boolean(user && isDonationSignerRole(user.role));
+  const financeView = canIssue || user?.role === 'STAFF';
 
   const [type, setType] = useState<DonationCertificateType>(params.get('donorId') ? 'ANNUAL' : 'DONATION');
   const [donationId, setDonationId] = useState(params.get('donationId') || '');
@@ -253,7 +254,7 @@ export default function DonationCertificates() {
     });
   }, [records, query, statusFilter]);
 
-  if (!canAccess) return <div className="rounded-sm border border-border bg-card p-6"><h1 className="text-lg font-semibold">Staff access required</h1><p className="mt-2 text-sm text-muted-foreground">Only finance and administration staff can open donation certificates.</p></div>;
+  if (!canAccess) return <div className="rounded-sm border border-border bg-card p-6"><h1 className="text-lg font-semibold">Staff access required</h1><p className="mt-2 text-sm text-muted-foreground">Only school staff accounts can open donation certificates.</p></div>;
 
   const blocked = Boolean(source?.activeCertificate);
   const giftSummary = source ? summarizeSource(source) : '';
@@ -261,7 +262,7 @@ export default function DonationCertificates() {
   return (
     <div className="mx-auto max-w-[1600px] space-y-6">
       <header>
-        <Link to="/donations" className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />Donations</Link>
+        <Link to={financeView ? '/donations' : '/dashboard'} className="mb-4 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" />{financeView ? 'Donations' : 'Dashboard'}</Link>
         <h1 className="text-2xl font-bold tracking-tight text-foreground">Donation certificates</h1>
         <p className="mt-2 max-w-3xl text-sm text-muted-foreground">{canIssue ? 'Thank donors with a signed certificate. Each one has a QR code and link that anyone can use to check it is genuine.' : 'Review and sign the certificates assigned to your account.'}</p>
       </header>
@@ -313,7 +314,7 @@ export default function DonationCertificates() {
 
               <div className="space-y-4 border-t border-border pt-5">
                 <h2 className="text-base font-semibold">2. Wording</h2>
-                <Field id="certificate-name" label="Name on the certificate *"><Input id="certificate-name" value={recipientName} maxLength={160} onChange={event => { setRecipientName(event.target.value); touch(); }} placeholder="e.g. Daw Mi Mi Than or Lim Family" /></Field>
+                <Field id="certificate-name" label="Name on the certificate *"><Input id="certificate-name" className="donation-mon-script" value={recipientName} maxLength={160} onChange={event => { setRecipientName(event.target.value); touch(); }} placeholder="e.g. Daw Mi Mi Than or Lim Family" /></Field>
                 {singleInKind && <Field id="certificate-items" label="Items given *"><Input id="certificate-items" value={inKindDescription} maxLength={DONATION_DESCRIPTION_LIMIT} onChange={event => { setInKindDescription(event.target.value); touch(); }} placeholder="e.g. 20 bags of rice and cooking oil" /></Field>}
                 <Field id="certificate-message" label="Thank-you message">
                   <Textarea id="certificate-message" rows={3} value={message} maxLength={DONATION_MESSAGE_LIMIT} onChange={event => { setMessage(event.target.value); touch(); }} />
@@ -328,7 +329,7 @@ export default function DonationCertificates() {
                   <Field id="certificate-signatory" label="MRLC signatory *">
                     <select id="certificate-signatory" className={selectStyle} value={signatoryUserId} onChange={event => { setSignatoryUserId(event.target.value); touch(); }}>
                       <option value="">Choose a staff account</option>
-                      {signatories.map(person => <option key={person.id} value={person.id}>{person.name} · {person.role.toLowerCase()}</option>)}
+                      <SignatoryOptions people={signatories} />
                     </select>
                   </Field>
                   <Field id="certificate-signatory-title" label="Position *"><Input id="certificate-signatory-title" value={signatoryTitle} maxLength={120} onChange={event => { setSignatoryTitle(event.target.value); touch(); }} placeholder="e.g. School Director" /></Field>
@@ -341,7 +342,7 @@ export default function DonationCertificates() {
                   </select>
                 </Field>
                 {mroMode === 'ACCOUNT' && <div className="grid gap-3 sm:grid-cols-2">
-                  <Field id="certificate-mro-user" label="MRO signatory *"><select id="certificate-mro-user" className={selectStyle} value={mroUserId} onChange={event => { setMroUserId(event.target.value); touch(); }}><option value="">Choose an account</option>{signatories.filter(person => person.id !== signatoryUserId).map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</select></Field>
+                  <Field id="certificate-mro-user" label="MRO signatory *"><select id="certificate-mro-user" className={selectStyle} value={mroUserId} onChange={event => { setMroUserId(event.target.value); touch(); }}><option value="">Choose an account</option><SignatoryOptions people={signatories.filter(person => person.id !== signatoryUserId)} /></select></Field>
                   <Field id="certificate-mro-title" label="Position *"><Input id="certificate-mro-title" value={mroTitle} maxLength={120} onChange={event => { setMroTitle(event.target.value); touch(); }} placeholder="e.g. Secretary, MRO" /></Field>
                 </div>}
                 {mroMode === 'UPLOAD' && <div className="space-y-3">
@@ -392,7 +393,7 @@ export default function DonationCertificates() {
           : <div className="overflow-x-auto"><table className="w-full text-left text-sm">
             <thead className="bg-muted/40 text-xs text-muted-foreground"><tr><th className="px-5 py-3 font-medium">Donor / certificate</th><th className="px-4 py-3 font-medium">Gift</th><th className="px-4 py-3 font-medium">Issued</th><th className="px-4 py-3 font-medium">Status</th><th className="px-5 py-3 text-right font-medium">Actions</th></tr></thead>
             <tbody className="divide-y divide-border">{filtered.map(record => <tr key={record.id}>
-              <td className="min-w-52 px-5 py-4"><p className="font-semibold">{record.recipientName}</p><p className="mt-1 text-xs text-muted-foreground">{DONATION_CERTIFICATE_TYPE_LABELS[record.type]}</p><p className="mt-1 text-[11px] tabular-nums text-muted-foreground">{record.certificateNumber}</p></td>
+              <td className="min-w-52 px-5 py-4"><p className="donation-mon-script font-semibold">{record.recipientName}</p><p className="mt-1 text-xs text-muted-foreground">{DONATION_CERTIFICATE_TYPE_LABELS[record.type]}</p><p className="mt-1 text-[11px] tabular-nums text-muted-foreground">{record.certificateNumber}</p></td>
               <td className="min-w-40 px-4 py-4 text-xs leading-5">{formatDonationPeriod(record.payload.period)}{record.type === 'ANNUAL' && <><br /><span className="text-muted-foreground">{record.payload.gifts.length} {record.payload.gifts.length === 1 ? 'gift' : 'gifts'}</span></>}</td>
               <td className="whitespace-nowrap px-4 py-4 text-xs">{formatVolunteerIssueDate(record.issueDate)}</td>
               <td className="px-4 py-4"><Badge variant={record.status === 'ACTIVE' ? 'outline' : 'destructive'} className={record.status === 'ACTIVE' ? (record.signingStatus === 'SIGNED' ? 'border-academic-teal/40 text-academic-teal' : 'border-amber-400 text-amber-700 dark:text-amber-300') : ''}>{statusLabel(record)}</Badge></td>
@@ -455,6 +456,13 @@ function summarizeSource(source: DonationCertificateSource): string {
     ...[...money.entries()].map(([currency, amount]) => formatDonationMoney(amount, currency))];
   if (inKind) parts.push(`${inKind} in kind`);
   return parts.join(' · ');
+}
+
+function SignatoryOptions({ people }: { people: Signatory[] }) {
+  return <>{DONATION_SIGNER_ROLES.map(role => {
+    const group = people.filter(person => person.role === role);
+    return group.length ? <optgroup key={role} label={DONATION_SIGNER_ROLE_LABELS[role]}>{group.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}</optgroup> : null;
+  })}</>;
 }
 
 function Field({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {

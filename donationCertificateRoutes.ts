@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import type { JwtPayload, authMiddleware, createAuditLog, logger } from './server';
 import {
   buildDonationCertificatePayload, DONATION_ANNUAL_GIFT_LIMIT, DONATION_CERTIFIABLE_STATUSES, DONATION_PROGRAM_NAME,
-  DONATION_SCHOOL_NAME, DONATION_SIGNER_ROLES, donationCertificateLabel, isCertifiableDonationStatus,
+  DONATION_SCHOOL_NAME, DONATION_SIGNER_ROLES, donationCertificateLabel, donationCertificatesPath, isCertifiableDonationStatus,
   isDonationIssuerRole, isDonationSignerRole, validateDonationCertificateInput,
   type DonationCertificatePayload, type DonationCertificateType, type DonationSourceDonor, type DonationSourceRecord,
 } from './shared/donationCertificates';
@@ -166,7 +166,7 @@ export function registerDonationCertificateRoutes(app: Express, ctx: DonationCer
       const ids = [input.signatoryUserId, input.organizationSignatoryUserId].filter((id): id is string => Boolean(id));
       const [school, staff, issuer] = await Promise.all([
         schoolDetails(),
-        prisma.user.findMany({ where: { id: { in: ids }, isActive: true, isExternalLearner: false, role: { in: [...DONATION_SIGNER_ROLES] } }, select: { id: true, firstName: true, lastName: true } }),
+        prisma.user.findMany({ where: { id: { in: ids }, isActive: true, isExternalLearner: false, role: { in: [...DONATION_SIGNER_ROLES] } }, select: { id: true, firstName: true, lastName: true, role: true } }),
         prisma.user.findUnique({ where: { id: user.userId }, select: { firstName: true, lastName: true } }),
       ]);
       const nameOf = (id: string) => {
@@ -205,6 +205,19 @@ export function registerDonationCertificateRoutes(app: Express, ctx: DonationCer
         include: signatureInclude,
       });
       await audit(req, user, 'GENERATE', certificate);
+      const signers = staff.filter(person => person.id !== user.userId);
+      if (signers.length) {
+        try {
+          await prisma.notification.createMany({
+            data: signers.map(person => ({
+              userId: person.id, type: 'DONATION_CERTIFICATE_SIGNATURE', title: 'Certificate to sign',
+              message: `${certificate.recipientName}: ${donationCertificateLabel(certificate.type).toLowerCase()} ${certificate.certificateNumber} is waiting for your signature.`,
+              href: donationCertificatesPath(person.role), sourceId: `donation-certificate:${certificate.id}:${person.id}`,
+            })),
+            skipDuplicates: true,
+          });
+        } catch (error) { logger.error(`Unable to notify signatories of certificate ${certificate.id}:`, error); }
+      }
       res.status(201).json(response(certificate));
     } catch (error) { handleError(res, error, 'issuing'); }
   });
