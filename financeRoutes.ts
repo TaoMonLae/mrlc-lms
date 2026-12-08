@@ -1280,7 +1280,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const donation = await prisma.donation.findUnique({
         where: { id: req.params.id },
-        include: { receipt: true },
+        include: { receipt: true, _count: { select: { certificates: true } } },
       });
 
       if (!donation) {
@@ -1288,7 +1288,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         return;
       }
 
-      if (donation.receipt || !['PENDING', 'CANCELLED'].includes(donation.status)) {
+      if (donation.receipt || donation._count.certificates > 0 || !['PENDING', 'CANCELLED'].includes(donation.status)) {
         throw new FinanceControlError('Only unreceived pledges can be deleted. Preserve received donations and receipts for audit.');
       }
       await financeTransaction(prisma, async tx => {

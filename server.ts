@@ -60,6 +60,7 @@ import { registerVideoLearningRoutes, canReadVideo } from "./videoLearningRoutes
 import { registerFinanceRoutes } from "./financeRoutes";
 import { registerDocumentRoutes } from "./documentRoutes";
 import { registerVolunteerDocumentRoutes } from "./volunteerDocumentRoutes";
+import { registerDonationCertificateRoutes } from "./donationCertificateRoutes";
 import { registerCourseRoutes } from "./courseRoutes";
 import { importedMediaNeedsCourseReview } from "./lib/courseMediaReview";
 import { registerReportRoutes } from "./reportRoutes";
@@ -12271,6 +12272,7 @@ async function startServer() {
 
   registerDocumentRoutes(app, { PROFILE_PHOTO_DIR, WARNING_THRESHOLD, authMiddleware, buildStudentProgress, canAccessTeacherClass, createAuditLog, fullName, getStudentForReq, getTeacherClassIds, logger, prisma, reportRole, requirePermission, round1, studentOnly });
   registerVolunteerDocumentRoutes(app, { prisma, authMiddleware, createAuditLog, logger, APP_URL });
+  registerDonationCertificateRoutes(app, { prisma, authMiddleware, createAuditLog, logger, APP_URL });
 
   // ── Vite / Static serving ───────────────────────────────────────────────────
   // ── Scheduled daily backup (runs only when enabled in Settings) ───────────────

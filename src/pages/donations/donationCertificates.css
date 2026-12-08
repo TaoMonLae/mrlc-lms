@@ -1,0 +1,79 @@
+.donation-certificate-frame {
+  container-type: inline-size;
+  width: 100%;
+  max-width: 1123px;
+  margin-inline: auto;
+}
+.donation-certificate {
+  --dc-ink: #0c2538;
+  --dc-muted: #56656f;
+  --dc-rule: #b48a3c;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 70.70707cqw;
+  padding: 4.2cqw 5.6cqw 3cqw;
+  overflow: hidden;
+  isolation: isolate;
+  color: var(--dc-ink);
+  background: #fff;
+  border: .18cqw solid var(--dc-ink);
+  outline: .08cqw solid var(--dc-rule);
+  outline-offset: -1.3cqw;
+  font-family: 'IBM Plex Sans Variable', Arial, sans-serif;
+  font-size: 1.3cqw;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.donation-certificate p, .donation-certificate h1, .donation-certificate h2 { margin: 0; }
+.donation-certificate-header { display: flex; align-items: center; justify-content: center; gap: 1.6cqw; text-align: center; }
+.donation-certificate-logo { width: 6cqw; height: 6cqw; object-fit: contain; flex: none; }
+.donation-certificate-org { font-size: 1.15cqw; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; }
+.donation-certificate-school { font-size: 1.75cqw; font-weight: 700; }
+.donation-certificate-program { font-size: 1.05cqw; letter-spacing: .16em; text-transform: uppercase; color: var(--dc-muted); }
+.donation-certificate-body { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 0; }
+.donation-certificate-eyebrow { font-size: 1cqw; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--dc-rule); }
+.donation-certificate .donation-certificate-title { margin-top: .5cqw; font: 400 3.6cqw/1.1 Georgia, 'Times New Roman', serif; }
+.donation-certificate .donation-certificate-presented { margin-top: 1.9cqw; font-size: 1cqw; letter-spacing: .2em; text-transform: uppercase; color: var(--dc-muted); }
+.donation-certificate .donation-certificate-name { max-width: 92%; margin: .4cqw auto 1.2cqw; padding-bottom: .6cqw; border-bottom: .08cqw solid var(--dc-rule); font: 400 4cqw/1.12 Georgia, 'Times New Roman', serif; text-wrap: balance; }
+.donation-certificate-long-name .donation-certificate-name { font-size: 3cqw; }
+.donation-certificate .donation-certificate-copy { max-width: 80%; font-size: 1.3cqw; line-height: 1.65; text-wrap: pretty; }
+.donation-certificate .donation-certificate-message { max-width: 72%; margin-top: .9cqw; font: italic 1.2cqw/1.55 Georgia, 'Times New Roman', serif; color: #33444f; white-space: pre-line; text-wrap: pretty; }
+.donation-certificate-signatures { display: flex; justify-content: space-between; gap: 6cqw; margin-top: 1cqw; }
+.donation-certificate-signatures-single { justify-content: center; }
+.donation-certificate-signature { width: 34%; font-size: 1.02cqw; line-height: 1.4; text-align: left; }
+.donation-certificate-signature-mark { height: 6cqw; display: flex; align-items: flex-end; padding-bottom: .3cqw; }
+.donation-certificate-signature-mark img { width: 100%; height: 5.6cqw; object-fit: contain; object-position: left bottom; }
+.donation-certificate-signature-line { border-top: .08cqw solid var(--dc-ink); margin-bottom: .6cqw; }
+.donation-certificate .donation-certificate-signature-name { font-size: 1.15cqw; font-weight: 700; }
+.donation-certificate-signature-org { color: var(--dc-muted); }
+.donation-certificate .donation-certificate-signature-audit { margin-top: .35cqw; font-size: .82cqw; color: #345a54; }
+.donation-certificate-footer { display: flex; justify-content: space-between; align-items: flex-end; gap: 3cqw; margin-top: 1.5cqw; padding-top: 1.3cqw; border-top: .08cqw solid #d5dbe0; font-size: .82cqw; line-height: 1.45; }
+.donation-certificate-record { max-width: 58%; }
+.donation-certificate .donation-certificate-number { font-weight: 600; font-size: .9cqw; font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.donation-certificate .donation-certificate-notice { margin-top: .5cqw; color: var(--dc-muted); }
+.donation-certificate .donation-certificate-alert { font-weight: 700; color: #9b1c1c; }
+.donation-certificate-verify { display: flex; align-items: center; gap: 1.1cqw; max-width: 40%; text-align: left; }
+.donation-certificate-qr { width: 7.4cqw; height: 7.4cqw; flex: none; image-rendering: pixelated; }
+.donation-certificate-qr-placeholder { display: grid; place-items: center; border: .1cqw dashed #9aa7b0; color: #9aa7b0; font-weight: 700; }
+.donation-certificate .donation-certificate-verify-title { font-weight: 700; font-size: .95cqw; }
+.donation-certificate-verify-url { display: block; margin-top: .2cqw; color: var(--dc-ink); word-break: break-all; text-decoration: none; }
+.donation-certificate-watermark { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; pointer-events: none; transform: rotate(-18deg); font-size: 9cqw; font-weight: 800; letter-spacing: .08em; color: rgba(155, 28, 28, .14); }
+.donation-certificate-watermark-pending { font-size: 5.4cqw; color: rgba(12, 37, 56, .1); }
+.donation-certificate-draft { position: absolute; top: 1.9cqw; right: 2.2cqw; padding: .25cqw .8cqw; border: .08cqw solid #9aa7b0; font-size: .85cqw; font-weight: 700; letter-spacing: .12em; color: var(--dc-muted); }
+
+.donation-print-page { min-height: 100vh; padding: 24px 16px 48px; background: #eef1f3; }
+.donation-print-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; max-width: 1123px; margin: 0 auto 16px; }
+.donation-print-notice { max-width: 1123px; margin: 0 auto 12px; padding: 10px 14px; border: 1px solid #e2c48a; background: #fff8eb; color: #5c4210; font-size: 14px; }
+.donation-print-help { max-width: 1123px; margin: 14px auto 0; color: #56656f; font-size: 13px; }
+.donation-print-page .donation-certificate-frame { box-shadow: 0 1px 3px rgba(12, 37, 56, .12); }
+
+@media print {
+  @page donationCertificate { size: A4 landscape; margin: 0; }
+  .donation-print-page { padding: 0 !important; background: #fff !important; min-height: 0; }
+  .donation-print-toolbar, .donation-print-notice, .donation-print-help { display: none !important; }
+  .donation-print-page .donation-certificate-frame { width: 297mm; max-width: none; margin: 0; box-shadow: none; page: donationCertificate; }
+  .donation-print-page .donation-certificate { -webkit-print-color-adjust: exact; print-color-adjust: exact; break-inside: avoid; }
+}

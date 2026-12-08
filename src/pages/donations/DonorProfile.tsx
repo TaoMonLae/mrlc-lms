@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ArrowLeft, Mail, Phone, MapPin, Building2, User, Edit, Calendar, TrendingUp, Trash2, RotateCcw } from "lucide-react";
+import { ArrowLeft, Mail, Phone, MapPin, Building2, User, Edit, Calendar, TrendingUp, Trash2, RotateCcw, Award } from "lucide-react";
+import { schoolDateKey } from "@/shared/schoolTime";
 import { toast } from "sonner";
 
 interface Donation {
@@ -216,6 +217,10 @@ export default function DonorProfile() {
               <Button onClick={handleCreateDonation} variant="outline">
                 <TrendingUp className="w-4 h-4 mr-2" />
                 New Donation
+              </Button>
+              <Button onClick={() => navigate(`/donations/certificates?donorId=${encodeURIComponent(id || "")}&year=${schoolDateKey().slice(0, 4)}`)} variant="outline">
+                <Award className="w-4 h-4 mr-2" />
+                Annual Certificate
               </Button>
               <Button onClick={handleEdit}>
                 <Edit className="w-4 h-4 mr-2" />
