@@ -131,6 +131,9 @@ const DonorEdit = lazy(() => import("./pages/donations/DonorEdit"));
 const DonationNew = lazy(() => import("./pages/donations/DonationNew"));
 const DonationEdit = lazy(() => import("./pages/donations/DonationEdit"));
 const CampaignNew = lazy(() => import("./pages/donations/CampaignNew"));
+const DonationCertificates = lazy(() => import("./pages/donations/DonationCertificates"));
+const DonationCertificatePrint = lazy(() => import("./pages/donations/DonationCertificatePrint"));
+const VerifyDonationCertificate = lazy(() => import("./pages/donations/VerifyDonationCertificate"));
 
 const DutiesDashboard = lazy(() => import("./pages/duties/DutiesDashboard"));
 const DutyDefinitionsPage = lazy(() => import("./pages/duties/DutyDefinitionsPage"));
@@ -362,6 +365,7 @@ export default function App() {
             <Route path="/verify/payment/:id" element={<VerifyPaymentReceipt />} />
             <Route path="/verify/personnel/:token" element={<VerifyPersonnelCard />} />
             <Route path="/verify/volunteer/:token" element={<VerifyVolunteerDocument />} />
+            <Route path="/verify/donation/:token" element={<VerifyDonationCertificate />} />
             <Route path="/verify/:token" element={<VerifyDocument />} />
 
             {/* Dictionary — public, no sign-in required (also linked from inside the app) */}
@@ -376,6 +380,9 @@ export default function App() {
               <Route path="/documents/:id/id-card" element={<StudentIdCardPrint />} />
               <Route element={<ProtectedRoute strictRoles={['ADMIN', 'TEACHER', 'STAFF', 'ACCOUNTANT', 'LIBRARIAN', 'CASE_WORKER']} />}>
                 <Route path="/documents/volunteer/:id/print" element={<VolunteerDocumentPrint />} />
+              </Route>
+              <Route element={<ProtectedRoute strictRoles={['ADMIN', 'ACCOUNTANT', 'STAFF']} />}>
+                <Route path="/donations/certificates/:id/print" element={<DonationCertificatePrint />} />
               </Route>
               <Route path="/payroll/payslips/:id/print" element={<PayslipPrint />} />
               <Route path="/payroll/runs/:id/print" element={<PayrollRunPrint />} />
@@ -798,6 +805,7 @@ export default function App() {
                 <Route element={<ProtectedRoute requiredPermission="view_donations" />}>
                   <Route element={<FinanceWorkspace />}>
                   <Route path="/donations" element={<DonationsDashboard />} />
+                  <Route path="/donations/certificates" element={<DonationCertificates />} />
                   <Route path="/donations/campaigns" element={<CampaignsPage />} />
                   <Route path="/donations/campaigns/new" element={<CampaignNew />} />
                   <Route path="/donations/new" element={<DonationNew />} />

@@ -13,7 +13,6 @@ import {
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
 import { localToday } from '../../lib/dates';
 
@@ -249,17 +248,6 @@ export default function DonationNew() {
                   placeholder="Transaction / check number"
                 />
               </div>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border p-3">
-              <div>
-                <Label htmlFor="isTaxDeductible">Tax Deductible</Label>
-                <p className="text-xs text-muted-foreground">Enable only after confirming the organisation’s approval and this gift’s eligibility.</p>
-              </div>
-              <Switch
-                id="isTaxDeductible"
-                checked={formData.isTaxDeductible}
-                onCheckedChange={(checked) => setFormData({ ...formData, isTaxDeductible: checked })}
-              />
             </div>
           </CardContent>
         </Card>

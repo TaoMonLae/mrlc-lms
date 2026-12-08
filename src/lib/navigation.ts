@@ -1,5 +1,6 @@
 import {
   Sprout,
+  Award,
   Bell,
   LayoutDashboard,
   Users,
@@ -199,8 +200,16 @@ export const ADMIN_NAV: AdminNavEntry[] = [
       { title: "Expenses", url: "/expenses", icon: Wallet },
       { title: "Budgets", url: "/budgets", icon: BarChart3 },
       { title: "Vendors", url: "/vendors", icon: UserSquare2 },
+    ],
+  },
+  {
+    label: "Fundraising",
+    icon: Heart,
+    section: OFFICE_SECTION,
+    items: [
       { title: "Donations", url: "/donations", icon: Heart },
-      { title: "Donors", url: "/donors", icon: Heart },
+      { title: "Donors", url: "/donors", icon: Users },
+      { title: "Certificates", url: "/donations/certificates", icon: Award },
     ],
   },
   {
@@ -665,6 +674,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     title: "Donors",
     url: "/donors",
     icon: Heart,
+    roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
+  },
+  {
+    title: "Donation Certificates",
+    url: "/donations/certificates",
+    icon: Award,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {

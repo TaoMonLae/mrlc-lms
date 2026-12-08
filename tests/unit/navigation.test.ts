@@ -95,7 +95,8 @@ test('admin navigation separates teaching, students and school office work', () 
   assert.equal(label('/focus-monitor'), 'Attendance');
   assert.equal(label('/participation'), 'Student Life');
   assert.equal(label('/payroll'), 'Staff & HR');
-  assert.equal(label('/donations'), 'Finance');
+  assert.equal(label('/donations'), 'Fundraising');
+  assert.equal(label('/donations/certificates'), 'Fundraising');
   assert.equal(label('/users'), 'Administration');
   assert.equal(label('/profile'), 'My Account');
 });
