@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
+import { localToday } from '../../lib/dates';
 
 interface Donor {
   id: string;
@@ -49,7 +50,7 @@ export default function DonationEdit() {
     campaignId: '',
     paymentMethod: '',
     paymentReference: '',
-    donationDate: new Date().toISOString().split('T')[0],
+    donationDate: localToday(),
     isTaxDeductible: true,
     notes: '',
   });
@@ -80,7 +81,7 @@ export default function DonationEdit() {
           campaignId: donation.campaignId || '',
           paymentMethod: donation.paymentMethod || '',
           paymentReference: donation.paymentReference || '',
-          donationDate: donation.donationDate ? donation.donationDate.split('T')[0] : new Date().toISOString().split('T')[0],
+          donationDate: donation.donationDate ? donation.donationDate.split('T')[0] : localToday(),
           isTaxDeductible: !!donation.isTaxDeductible,
           notes: donation.notes || '',
         });

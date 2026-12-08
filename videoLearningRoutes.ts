@@ -2,6 +2,7 @@ import type { Express, Request, RequestHandler, Response } from 'express';
 import type { PrismaClient, VideoLesson } from '@prisma/client';
 import { z } from 'zod';
 import { videoLearningSchema, quizPassed } from './shared/videoLearning';
+import { schoolDateKey } from './shared/schoolTime';
 import { studentCanSeeClassworkExam } from './shared/classwork';
 import { homeworkTeacherScope } from './shared/homeworkAccess';
 import { notificationService } from './lib/notifications';
@@ -192,7 +193,7 @@ export function registerVideoLearningRoutes({ app, prisma, authMiddleware, canMa
       if (!homework || homework.classId !== video.classId || homework.status !== 'OPEN') throw new VideoError(400, 'The homework must be open before sending reminders.');
     }
     const rows = (await reportFor(video, actor(req))).filter(r => target === 'watch' ? !r.watched : target === 'quiz' ? !['passed', 'not_assigned'].includes(r.quiz) : ['not_submitted', 'REDO'].includes(r.homework));
-    const day = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur' }).format(new Date());
+    const day = schoolDateKey();
     const sent = await prisma.$transaction(async tx => {
       const recipients = await tx.user.findMany({ where: { id: { in: rows.map(r => r.userId) }, isActive: true, isExternalLearner: false }, select: { id: true, notificationPreference: true } });
       const service = notificationService(tx, appUrl);

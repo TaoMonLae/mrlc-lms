@@ -15,6 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
+import { localToday } from '../../lib/dates';
 
 export default function FeeStructureNew() {
   const navigate = useNavigate();
@@ -26,7 +27,7 @@ export default function FeeStructureNew() {
     academicYear: new Date().getFullYear(),
     term: '',
     currency: 'MYR',
-    effectiveFromDate: new Date().toISOString().split('T')[0],
+    effectiveFromDate: localToday(),
     effectiveToDate: '',
     applyToClasses: false,
     applyToBoarders: false,

@@ -1,5 +1,7 @@
 /** Pure Family Portal rules: dates, adult-learner access and overview shaping. No database access. */
 
+import { schoolDateKey } from "../shared/schoolTime";
+
 export type Scope = "LEARNING" | "ATTENDANCE" | "FEES";
 export type AccessBasis = "MINOR" | "AGE_UNKNOWN" | "ADULT_CONSENT" | "ADULT_NO_CONSENT";
 
@@ -8,13 +10,11 @@ export const ADULT_AGE = 18;
 export const ALL_SCOPES: Scope[] = ["LEARNING", "ATTENDANCE", "FEES"];
 
 const HOUR_MS = 60 * 60 * 1000;
-const KL_TIME_ZONE = "Asia/Kuala_Lumpur";
 
 // ── Dates ────────────────────────────────────────────────────────────────
 
 /** Calendar day (YYYY-MM-DD) in Kuala Lumpur, where the school runs. */
-export const klDayKey = (date: Date) =>
-  new Intl.DateTimeFormat("en-CA", { timeZone: KL_TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+export const klDayKey = (date: Date) => schoolDateKey(date);
 
 /** Parse YYYY-MM-DD to UTC midnight, rejecting impossible dates such as 2026-02-30. */
 export const utcDay = (value: string) => {

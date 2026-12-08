@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { apiGet, apiSend, authHeaders } from '../../lib/api';
+import { apiGet, apiSend, authHeaders, downloadAuthenticatedFile } from '../../lib/api';
 import { localToday } from '../../lib/dates';
 import { TemporaryCredentialsDialog, type TemporaryCredential } from '@/src/components/auth/TemporaryCredentialsDialog';
 
@@ -168,6 +168,18 @@ export default function AdmissionDetail() {
     }
   };
 
+  const openDocument = async (document: AdmissionDocument) => {
+    if (!id) return;
+    setBusy(`file-${document.id}`);
+    try {
+      await downloadAuthenticatedFile(`/api/admissions/${id}/documents/${document.id}/file`, document.fileName || document.title);
+    } catch (error: any) {
+      toast.error(error.message || 'Could not download document');
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const updateDocumentStatus = async (document: AdmissionDocument, checklistStatus: string) => {
     if (!id) return;
     try {
@@ -277,7 +289,7 @@ export default function AdmissionDetail() {
                     <div>
                       <div className="font-medium text-foreground">{document.title}</div>
                       <div className="mt-1 text-sm text-muted-foreground">{document.documentType.replaceAll('_', ' ')} - {document.fileName || 'No file uploaded'}</div>
-                      {document.fileUrl && <a href={document.fileUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-sm font-medium text-aubergine-600">Open document</a>}
+                      {document.fileUrl && <button type="button" onClick={() => openDocument(document)} disabled={busy === `file-${document.id}`} className="mt-1 inline-block text-sm font-medium text-aubergine-600 hover:underline disabled:opacity-60">{busy === `file-${document.id}` ? 'Downloading…' : 'Download document'}</button>}
                     </div>
                     <select value={document.checklistStatus} onChange={(event) => updateDocumentStatus(document, event.target.value)} className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:bg-surface-raised">
                       {checklistStatuses.map((status) => <option key={status} value={status}>{status.replaceAll('_', ' ')}</option>)}

@@ -1,3 +1,5 @@
+import { schoolDateKey } from './schoolTime';
+
 export const DUTY_EXPENSE_CATEGORIES = [
   'FOOD_CATERING',
   'ACADEMIC',
@@ -8,11 +10,7 @@ export const DUTY_EXPENSE_CATEGORIES = [
 export type DutyExpenseCategory = typeof DUTY_EXPENSE_CATEGORIES[number];
 
 export function dutyExpenseToday(value: Date = new Date()): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(value);
-  const part = (type: string) => parts.find((item) => item.type === type)!.value;
-  return `${part('year')}-${part('month')}-${part('day')}`;
+  return schoolDateKey(value);
 }
 
 function validDateKey(value: string): boolean {
