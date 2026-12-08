@@ -14,7 +14,13 @@ export const DONATION_ORGANIZATION_NAME = 'Mon Refugee Organization';
 export const DONATION_SCHOOL_NAME = 'Mon Refugee Learning Centre';
 export const DONATION_PROGRAM_NAME = 'GED Program';
 export const DONATION_ISSUER_ROLES = ['ADMIN', 'ACCOUNTANT'] as const;
-export const DONATION_SIGNER_ROLES = ['ADMIN', 'ACCOUNTANT', 'STAFF'] as const;
+export const DONATION_SIGNER_ROLES = ['ADMIN', 'ACCOUNTANT', 'STAFF', 'TEACHER', 'LIBRARIAN', 'CASE_WORKER'] as const;
+export const DONATION_SIGNER_ROLE_LABELS: Record<string, string> = {
+  ADMIN: 'Administrators', ACCOUNTANT: 'Accountants', STAFF: 'Staff', TEACHER: 'Teachers', LIBRARIAN: 'Librarians', CASE_WORKER: 'Case workers',
+};
+export function donationCertificatesPath(role: unknown): string {
+  return isDonationIssuerRole(role) || role === 'STAFF' ? '/donations/certificates' : '/documents/donation-certificates';
+}
 export const DONATION_CERTIFIABLE_STATUSES = ['RECEIVED', 'PROCESSED'] as const;
 export const DONATION_TAX_NOTICE = 'This certificate acknowledges a gift. It is not an official receipt for tax deduction under subsection 44(6) of the Income Tax Act 1967.';
 export const DONATION_DEFAULT_MESSAGE = 'Your generosity helps refugee young people continue their education and prepare for the GED.';

@@ -4,6 +4,7 @@ import { Loader2, RefreshCw, ShieldAlert, ShieldCheck, ShieldX } from 'lucide-re
 import { Button } from '@/components/ui/button';
 import { formatDonationPeriod, type DonationCertificateVerification } from '@/shared/donationCertificates';
 import { formatVolunteerIssueDate, formatVolunteerSignedAt } from '@/shared/volunteerDocumentDates';
+import './donationCertificates.css';
 
 export default function VerifyDonationCertificate() {
   const { token } = useParams();
@@ -42,7 +43,7 @@ export default function VerifyDonationCertificate() {
     : result?.giftWithdrawn ? 'Gift withdrawn' : awaiting ? 'Awaiting signatures' : 'Not verified';
 
   return (
-    <main className="min-h-screen bg-background px-4 py-10 sm:py-16">
+    <main className="donation-mon-script min-h-screen bg-background px-4 py-10 sm:py-16">
       <section className="mx-auto max-w-xl overflow-hidden rounded-sm border border-border bg-card">
         <header className="bg-[#0c2538] px-6 py-6 text-white sm:px-8">
           <p className="text-xs font-semibold uppercase tracking-[0.12em]">{result?.organization.name || 'Mon Refugee Organization'}</p>

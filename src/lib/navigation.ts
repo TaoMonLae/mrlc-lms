@@ -311,6 +311,7 @@ export const TEACHER_NAV: AdminNavEntry[] = [
       { title: "My Profile", url: "/teacher/profile", icon: UserSquare2 },
       { title: "My Payroll", url: "/my-payroll", icon: Wallet },
       { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
+      { title: "Donation Certificates", url: "/documents/donation-certificates", icon: Award },
       { title: "Account & Security", url: "/profile", icon: ShieldCheck },
       { title: "Notifications", url: "/notifications/settings", icon: Bell },
       { title: "About", url: "/about", icon: Info },
@@ -681,6 +682,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     url: "/donations/certificates",
     icon: Award,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
+  },
+  {
+    title: "Donation Certificates",
+    url: "/documents/donation-certificates",
+    icon: Award,
+    roles: ["TEACHER", "LIBRARIAN", "CASE_WORKER"],
   },
   {
     title: "Student Duties",
