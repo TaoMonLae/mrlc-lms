@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ParticipationSummaryData } from "../../components/participation/ParticipationSummary";
 
 export type Learner = { id: string; name: string; className: string | null; level: string | null; profilePhotoUrl: string | null; unreadReplies: number };
 export type AttendanceRecord = { id: string; date: string; status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED"; remarks: string | null };
@@ -23,6 +24,7 @@ export type Overview = {
   attendance: AttendanceRecord[]; homework: Homework[]; grades: Grade[]; readiness: Readiness[]; examResults: ExamResult[];
   timetable: TimetableSlot[]; events: SchoolEvent[]; teachers: Teacher[]; studyDays: StudyDay[]; absences: AbsenceNotice[];
   fees: Fee[]; announcements: Announcement[]; unreadReplies: number;
+  participation?: ParticipationSummaryData | null;
 };
 
 export type GedSubject = "RLA" | "MATH" | "SCIENCE" | "SOCIAL_STUDIES";

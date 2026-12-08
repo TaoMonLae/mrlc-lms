@@ -7,6 +7,8 @@ import { toast } from 'sonner';
 import { apiGet, apiSend } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import './documentPrint.css';
+import { CRITERION_LABELS, PARTICIPATION_CRITERIA, monthLabel } from '../../../shared/participation';
+import { formatScore, totalLabel } from '../../components/participation/ParticipationSummary';
 
 const TYPE_TITLES: Record<string, string> = {
   REPORT_CARD: 'Term Report Card',
@@ -259,6 +261,37 @@ export default function DocumentPrint() {
                 </section>
               )}
             </div>
+
+            {doc.type === 'REPORT_CARD' && p.participation && (
+              <section className="mt-5 od-keep">
+                <div className="flex items-baseline justify-between mb-1.5">
+                  <h3 className="text-[11px] font-bold uppercase tracking-widest text-slate-600">Out-of-Class Participation</h3>
+                  <p className="text-xs text-slate-600">{monthLabel(p.participation.from)}{p.participation.from !== p.participation.to ? ` – ${monthLabel(p.participation.to)}` : ''} · average out of 5</p>
+                </div>
+                {p.participation.months?.length ? (
+                  <table className="w-full text-sm border-collapse table-fixed">
+                    <thead>
+                      <tr className="border-y border-slate-300 text-[10px] uppercase tracking-wider text-slate-600">
+                        {PARTICIPATION_CRITERIA.map((criterion) => <th key={criterion} className="py-1.5 px-1 text-center font-semibold">{CRITERION_LABELS[criterion]}</th>)}
+                        <th className="py-1.5 pl-1 text-center font-semibold w-24">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr className="border-b-2 border-slate-800">
+                        {PARTICIPATION_CRITERIA.map((criterion) => <td key={criterion} className="py-2 px-1 text-center tabular-nums">{formatScore(p.participation.averages?.[criterion] ?? null)}</td>)}
+                        <td className="py-2 pl-1 text-center font-bold tabular-nums">{totalLabel(p.participation.total)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                ) : (
+                  <p className="border-y border-slate-300 py-2 text-sm text-slate-500">No participation scores were recorded for these months.</p>
+                )}
+                {p.participation.latestComment && (
+                  <p className="mt-1.5 text-[13px] leading-snug text-slate-700 line-clamp-2"><span className="font-semibold text-slate-900">Comment:</span> {p.participation.latestComment.text}</p>
+                )}
+                <p className="mt-1 text-[11px] text-slate-500">Scored monthly by staff on duties, English use, presence on campus, activities and respect. Not included in the term average.</p>
+              </section>
+            )}
 
             {/* Comments */}
             {comments.length > 0 && (

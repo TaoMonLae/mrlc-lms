@@ -10,6 +10,8 @@ import fs from "fs";
 import sharp from "sharp";
 import QRCode from "qrcode";
 import { renderStudentCardPdf } from "./studentCardPdf";
+import { buildStudentParticipation } from "./lib/participation";
+import { participationRange, publicParticipation } from "./participationRoutes";
 import type { JwtPayload, PROFILE_PHOTO_DIR, authMiddleware, createAuditLog, logger, requirePermission } from "./server";
 
 export type DocumentRoutesContext = {
@@ -73,7 +75,11 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
   };
 
   // Builds an immutable snapshot for a document at issue time.
-  const buildDocumentSnapshot = async (type: string, studentId: string, term?: string, issuedAt = new Date()) => {
+  type ParticipationWindow = { from: string; to: string };
+  const participationWindowFrom = (input: { participationFrom?: unknown; participationTo?: unknown } | null | undefined): ParticipationWindow =>
+    participationRange({ from: input?.participationFrom, to: input?.participationTo }, 3);
+
+  const buildDocumentSnapshot = async (type: string, studentId: string, term?: string, issuedAt = new Date(), participationWindow: ParticipationWindow = participationWindowFrom(null)) => {
     const student = await prisma.student.findUnique({ where: { id: studentId }, include: { user: true, class: true } });
     if (!student) return null;
     const profile = await prisma.schoolProfile.findFirst();
@@ -121,9 +127,12 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
         letter: progress?.letter ?? null,
       };
     }
-    // REPORT_CARD / PROGRESS_REPORT / TRANSCRIPT
+    const participation = type === "REPORT_CARD"
+      ? publicParticipation(await buildStudentParticipation(prisma, studentId, participationWindow.from, participationWindow.to))
+      : undefined;
     return {
       ...base,
+      ...(participation ? { participation: { ...participation, detail: undefined } } : {}),
       subjects: progress?.subjects || [],
       termAverage: progress?.termAverage ?? null,
       letter: progress?.letter ?? null,
@@ -153,6 +162,7 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
     const jwtUser = (req as any).user as JwtPayload;
     if (!canIssueDocs(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
     const { type, studentId, term } = req.body || {};
+    const participationWindow = participationWindowFrom(req.body);
     if (!type || !studentId) { res.status(400).json({ error: "type and studentId are required" }); return; }
     if (!DOC_TYPES.includes(type)) { res.status(400).json({ error: "Invalid document type" }); return; }
     const normalizedTerm = normalizeDocumentTerm(term);
@@ -165,7 +175,7 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
         return;
       }
       const issuedAt = new Date();
-      const snapshot = await buildDocumentSnapshot(type, studentId, normalizedTerm, issuedAt);
+      const snapshot = await buildDocumentSnapshot(type, studentId, normalizedTerm, issuedAt, participationWindow);
       if (!snapshot) { res.status(404).json({ error: "Student not found" }); return; }
       const existing = await prisma.generatedDocument.findFirst({
         where: { studentId, type, status: "ACTIVE", term: snapshot.term ?? null },
@@ -237,6 +247,7 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
     const jwtUser = (req as any).user as JwtPayload;
     if (!canIssueDocs(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
     const { type, classId, term } = req.body || {};
+    const participationWindow = participationWindowFrom(req.body);
     if (!type || !classId) { res.status(400).json({ error: "type and classId are required" }); return; }
     if (!DOC_TYPES.includes(type)) { res.status(400).json({ error: "Invalid document type" }); return; }
     const normalizedTerm = normalizeDocumentTerm(term);
@@ -295,7 +306,7 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
             }
 
             const issuedAt = new Date();
-            const snapshot = await buildDocumentSnapshot(type, s.id, normalizedTerm, issuedAt);
+            const snapshot = await buildDocumentSnapshot(type, s.id, normalizedTerm, issuedAt, participationWindow);
             if (!snapshot) { errors.push({ studentId: s.id, message: "Student data unavailable" }); continue; }
 
             const documentNumber = await makeDocumentNumber(type);
@@ -588,7 +599,9 @@ export function registerDocumentRoutes(app: Express, ctx: DocumentRoutesContext)
       const old = await prisma.generatedDocument.findUnique({ where: { id: req.params.id } });
       if (!old) { res.status(404).json({ error: "Document not found" }); return; }
       const issuedAt = new Date();
-      const snapshot = await buildDocumentSnapshot(old.type, old.studentId, old.term || undefined, issuedAt);
+      const previousWindow = (old.payload as any)?.participation;
+      const snapshot = await buildDocumentSnapshot(old.type, old.studentId, old.term || undefined, issuedAt,
+        participationWindowFrom(previousWindow ? { participationFrom: previousWindow.from, participationTo: previousWindow.to } : null));
       if (!snapshot) { res.status(404).json({ error: "Student not found" }); return; }
       const documentNumber = await makeDocumentNumber(old.type);
       const verifyToken = crypto.randomBytes(16).toString("hex");

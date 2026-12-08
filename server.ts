@@ -67,6 +67,7 @@ import { registerElibraryRoutes } from "./elibraryRoutes";
 import { registerHrRoutes } from "./hrRoutes";
 import { registerFinancialReportRoutes } from "./financialReportRoutes";
 import { registerDutyRoutes } from "./dutyRoutes";
+import { registerParticipationRoutes } from "./participationRoutes";
 import { registerCouncilRoutes } from "./councilRoutes";
 import { registerPlacementRoutes } from "./placementRoutes";
 import { registerFamilyRoutes, notifyFamiliesOfAbsences } from "./familyRoutes";
@@ -8753,6 +8754,7 @@ async function startServer() {
 
   registerCouncilRoutes(app, { authMiddleware, createAuditLog, logger, prisma, schemas, validate });
   registerDutyRoutes(app, { authMiddleware, createAuditLog, logger, prisma, schemas, validate });
+  registerParticipationRoutes(app, { authMiddleware, createAuditLog, logger, prisma, getTeacherClassIds });
 
   const { payrollCanManage } = registerHrRoutes(app, { APP_URL, authMiddleware, createAuditLog, logger, prisma, schemas, validate });
 
