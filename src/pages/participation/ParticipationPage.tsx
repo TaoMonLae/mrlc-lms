@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { ChevronLeft, ChevronRight, Info, Loader2, MessageSquareText, Pencil, Save, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Info, Loader2, MessageSquareText, Pencil, Save, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
@@ -34,7 +34,7 @@ type SheetRow = {
 type Rubric = Record<ParticipationCriterion, RubricEntry>;
 
 const LEVELS = [5, 4, 3, 2, 1] as const;
-const scoreSelectClass = 'h-9 w-auto min-w-16 max-w-full border border-input bg-background pl-2 pr-1 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+const scoreSelectClass = 'h-9 w-full min-w-0 appearance-none border border-input bg-background pl-2 pr-10 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 const selectClass = 'h-9 w-full min-w-0 border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 const draftFrom = (row: SheetRow): Draft => ({
@@ -61,13 +61,18 @@ const draftScores = (draft: Draft, duty: Record<DutyCriterion, DutyAverage>): Mo
 
 const needsReason = (draft: Draft) => (draft.cookingOverride !== null || draft.cleaningOverride !== null) && !draft.overrideReason.trim();
 
+function SelectArrow() {
+  return <ChevronDown className="pointer-events-none absolute right-5 top-[18px] size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />;
+}
+
 function ScoreSelect({ id, label, value, onChange }: { id: string; label: string; value: number | null; onChange: (value: number | null) => void }) {
   return (
-    <div className="min-w-0">
+    <div className="relative min-w-0">
       <select id={id} aria-label={label} aria-describedby={`${id}-level`} className={scoreSelectClass} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">—</option>
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
+      <SelectArrow />
       <p id={`${id}-level`} className="mt-1 truncate text-[11px] leading-4 text-muted-foreground">{value === null ? 'Not rated' : LEVEL_LABELS[value]}</p>
     </div>
   );
@@ -76,11 +81,12 @@ function ScoreSelect({ id, label, value, onChange }: { id: string; label: string
 function DutySelect({ id, label, duty, value, onChange }: { id: string; label: string; duty: DutyAverage; value: number | null; onChange: (value: number | null) => void }) {
   const counts = duty.counted ? `${duty.counted} rated${duty.missed ? `, ${duty.missed} missed` : ''}` : 'No rated duties';
   return (
-    <div className="min-w-0">
-      <select id={id} aria-label={label} aria-describedby={`${id}-note`} className={`${scoreSelectClass} min-w-24 ${value !== null ? 'border-warning' : ''}`} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
+    <div className="relative min-w-0">
+      <select id={id} aria-label={label} aria-describedby={`${id}-note`} className={`${scoreSelectClass} ${value !== null ? 'border-warning' : ''}`} value={value ?? ''} onChange={(event) => onChange(event.target.value ? Number(event.target.value) : null)}>
         <option value="">{duty.value === null ? 'Auto —' : `Auto ${formatScore(duty.value)}`}</option>
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
+      <SelectArrow />
       <p id={`${id}-note`} className={`mt-1 truncate text-[11px] leading-4 ${value !== null ? 'font-medium text-warning' : 'text-muted-foreground'}`} title={counts}>
         {value !== null ? `Changed from ${duty.value === null ? 'none' : formatScore(duty.value)}` : counts}
       </p>
