@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/sidebar";
 import { NAVIGATION_ITEMS, ROLE_NAV, isNavGroup } from "@/src/lib/navigation";
 import { LogOut, User, ChevronDown, PanelLeftClose, ChevronsUpDown } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, DropdownMenuGroup } from "@/components/ui/dropdown-menu";
@@ -141,7 +141,9 @@ export function AppSidebar() {
             <SidebarMenu className="space-y-0.5">
               {groupedNav ? (
                 // ── Grouped navigation (admin / teacher / student) ────────
-                groupedNav.map((entry) => {
+                groupedNav.map((entry, index) => {
+                  const showSection = Boolean(entry.section) && entry.section !== groupedNav[index - 1]?.section && !(sidebarState === 'collapsed' && !isMobile);
+                  const node = (() => {
                   if (!isNavGroup(entry)) {
                     return (
                       <SidebarMenuItem key={entry.title}>
@@ -226,6 +228,11 @@ export function AppSidebar() {
                       )}
                     </SidebarMenuItem>
                   );
+                  })();
+                  return <Fragment key={isNavGroup(entry) ? entry.label : entry.title}>
+                    {showSection && <li role="presentation" className="school-nav-section">{entry.section}</li>}
+                    {node}
+                  </Fragment>;
                 })
               ) : (
                 // ── Flat navigation (other staff roles, or icon-collapsed sidebar) ──

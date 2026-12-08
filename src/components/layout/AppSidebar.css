@@ -9,6 +9,7 @@
 .school-nav-heading [data-slot="sidebar-group-label"] { padding:0; height:auto; color:#91a9b7; font-size:10px; letter-spacing:.09em; text-transform:uppercase; }
 .school-nav-heading button { color:#91a9b7; padding:5px; border-radius:4px; }
 .school-nav-heading button:hover { background:#ffffff0d; color:white; }
+.school-nav-section { list-style:none; padding:16px 8px 6px; color:#91a9b7; font-size:10px; font-weight:600; letter-spacing:.09em; text-transform:uppercase; line-height:1; }
 .school-sidebar .school-nav-row { position:relative; height:36px; border:0; border-radius:6px; padding:0 10px; gap:10px; color:#bdcdd7; background:transparent; transition:background .15s,color .15s; }
 .school-sidebar .school-nav-row>span { font-size:13px; font-weight:450; }
 .school-sidebar .school-nav-row>svg:first-child { width:17px; height:17px; color:#8fa9ba; opacity:1; stroke-width:1.6; }
