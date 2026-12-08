@@ -24,3 +24,19 @@ export function isAfterSchoolToday(input: string | Date, now: Date = new Date())
   const date = input instanceof Date ? input : new Date(input);
   return date.getTime() > now.getTime();
 }
+
+function zoneOffsetMs(at: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(at);
+  const part = (type: string) => Number(parts.find((item) => item.type === type)!.value);
+  const asUtc = Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'));
+  return asUtc - Math.floor(at.getTime() / 1000) * 1000;
+}
+
+export function schoolDayStart(key: string, timeZone: string = SCHOOL_TIME_ZONE): Date | null {
+  if (!isDateOnlyKey(key)) return null;
+  const midnightUtc = Date.parse(`${key}T00:00:00.000Z`);
+  const firstGuess = midnightUtc - zoneOffsetMs(new Date(midnightUtc), timeZone);
+  return new Date(midnightUtc - zoneOffsetMs(new Date(firstGuess), timeZone));
+}

@@ -87,7 +87,7 @@ test('administrator can see every role from the shared registry', async ({ page 
 test('system health presents live dependency checks', async ({ page }) => {
   await signIn(page);
   await page.goto('/settings/health');
-  await expect(page.getByRole('heading', { name: 'System Health' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'System health' })).toBeVisible();
   await expect(page.getByText('Database', { exact: true })).toBeVisible();
   await expect(page.getByText('Local backup storage', { exact: true })).toBeVisible();
 });

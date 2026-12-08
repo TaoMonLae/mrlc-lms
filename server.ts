@@ -134,6 +134,8 @@ import { checkWritableDirectory, probeCommand, summarizeHealth, type HealthCheck
 import { extractRarEntry, listRarImageEntries } from "./lib/portableRar";
 import { cleanEbookTitle, findDuplicateEbookSeriesVolume, findDuplicateEbookTitle, normalizedTitleForColumn } from "./lib/ebookTitles";
 import { resolveStoredUpload } from "./lib/storedUploads";
+import { AUDIT_EXPORT_LIMIT, parseAuditLogQuery } from "./lib/auditLogQuery";
+import { schoolDateKey } from "./shared/schoolTime";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { buildMonthlyFinanceRows } from "./shared/monthlyFinance";
 import {
@@ -840,6 +842,13 @@ async function verifyTokenSession(token: string): Promise<JwtPayload> {
   if (account.mustChangePassword) throw new Error("Password change required");
   await assertActiveSession(payload);
   return payload;
+}
+
+function nextLocalHour(hour: number, now = new Date()): Date {
+  const next = new Date(now);
+  next.setHours(hour, 0, 0, 0);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return next;
 }
 
 function hashSecurityToken(value: string): string {
@@ -3184,12 +3193,40 @@ async function startServer() {
   // ── Audit logs API ─────────────────────────────────────────────────────────
   app.get("/api/audit-logs", authMiddleware, requirePermission("view_audit_logs"), async (req, res) => {
     try {
-      const logs = await prisma.auditLog.findMany({
-        orderBy: { createdAt: "desc" }
+      const { page, pageSize, where } = parseAuditLogQuery(req.query as Record<string, unknown>);
+      const [items, total, actions, entityTypes] = await Promise.all([
+        prisma.auditLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], skip: (page - 1) * pageSize, take: pageSize }),
+        prisma.auditLog.count({ where }),
+        prisma.auditLog.findMany({ distinct: ["action"], select: { action: true }, orderBy: { action: "asc" } }),
+        prisma.auditLog.findMany({ distinct: ["entityType"], select: { entityType: true }, orderBy: { entityType: "asc" } }),
+      ]);
+      res.json({
+        items, total, page, pageSize,
+        facets: { actions: actions.map((row) => row.action), entityTypes: entityTypes.map((row) => row.entityType) },
       });
-      res.json(logs);
     } catch (err) {
       logger.error("Error fetching audit logs:", err);
+      res.status(500).json({ error: "Internal Server Error" });
+    }
+  });
+
+  app.get("/api/audit-logs/export", authMiddleware, requirePermission("view_audit_logs"), async (req, res) => {
+    const jwtUser = (req as any).user as JwtPayload;
+    try {
+      const { where } = parseAuditLogQuery(req.query as Record<string, unknown>);
+      const rows = await prisma.auditLog.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: AUDIT_EXPORT_LIMIT });
+      await createAuditLog(jwtUser.userId, jwtUser.email, "EXPORT", "AUDIT_LOG", null,
+        `Exported ${rows.length} audit log entries as CSV.`, req.ip, req.headers["user-agent"] || null, "WARNING");
+      res.setHeader("Content-Type", "text/csv; charset=utf-8");
+      res.setHeader("Content-Disposition", `attachment; filename="audit-log-${schoolDateKey()}.csv"`);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.send(toCsv(rows.map((row) => ({
+        createdAt: row.createdAt, userName: row.userName, userId: row.userId, action: row.action,
+        entityType: row.entityType, entityId: row.entityId, severity: row.severity,
+        description: row.description, ipAddress: row.ipAddress, userAgent: row.userAgent,
+      }))));
+    } catch (err) {
+      logger.error("Error exporting audit logs:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
@@ -10267,8 +10304,9 @@ async function startServer() {
     }, new Set<string>()));
     const escape = (val: any) => {
       if (val === null || val === undefined) return "";
-      const s = val instanceof Date ? val.toISOString() : String(val);
-      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      const raw = val instanceof Date ? val.toISOString() : String(val);
+      const s = typeof val === "string" && /^[=+\-@\t\r]/.test(val) ? `'${raw}` : raw;
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const lines = [headers.join(",")];
     for (const row of rows) lines.push(headers.map(h => escape(row[h])).join(","));
@@ -10370,7 +10408,7 @@ async function startServer() {
       await createAuditLog(jwtUser.userId, jwtUser.email, "EXPORT", "DATA", moduleId,
         `Exported ${moduleId} (${rows.length} rows) as ${format.toUpperCase()}.`,
         req.ip, req.headers["user-agent"] || null, "SUCCESS");
-      const stamp = new Date().toISOString().slice(0, 10);
+      const stamp = schoolDateKey();
       if (format === "json") {
         res.setHeader("Content-Type", "application/json");
         res.setHeader("Content-Disposition", `attachment; filename="${moduleId}-${stamp}.json"`);
@@ -10396,6 +10434,7 @@ async function startServer() {
       retention: BACKUP_RETENTION,
       enabled: settings?.backupEnabled ?? false,
       backupHour: Number(process.env.BACKUP_HOUR || 2),
+      nextRunAt: nextLocalHour(Number(process.env.BACKUP_HOUR || 2)).toISOString(),
       offsiteConfigured: Boolean(OFFSITE_BACKUP_DIR),
     });
   }));
@@ -12264,9 +12303,7 @@ async function startServer() {
     // Re-arm for the next HOUR:00 after each run so we never drift off the clock.
     const scheduleNext = () => {
       const now = new Date();
-      const next = new Date(now);
-      next.setHours(HOUR, 0, 0, 0);
-      if (next <= now) next.setDate(next.getDate() + 1);
+      const next = nextLocalHour(HOUR, now);
       const delay = next.getTime() - now.getTime();
       setTimeout(async () => {
         await runIfEnabled("Scheduled", false);

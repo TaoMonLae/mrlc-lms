@@ -1,10 +1,10 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
+import { Link } from 'react-router';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { Save, HardDrive, Shield, MonitorCheck, MousePointerClick, AlertTriangle, Eye } from 'lucide-react';
+import { AlertTriangle, Eye } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
-import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
@@ -16,12 +16,12 @@ import { useSettings } from '../../providers/SettingsProvider';
 import { LANGUAGES } from '../../i18n/catalog';
 import { useI18n } from '../../i18n/I18nProvider';
 import { useAuth } from '../../providers/AuthProvider';
-import { CURSOR_EFFECT_LABELS, cursorEffectForSchoolSave, previewCursorEffect } from '../../lib/cursorEffects';
+import { CURSOR_EFFECTS, CURSOR_EFFECT_LABELS, cursorEffectForSchoolSave, previewCursorEffect } from '../../lib/cursorEffects';
+import { FieldError, SettingsPanelHeader, SettingsSaveBar } from './SettingsPanel';
 
 const systemSchema = z.object({
   currency: z.string(),
   defaultLanguage: z.string(),
-  fileUploadLimitMb: z.number().min(1).max(100),
   backupEnabled: z.boolean(),
   lockdownBrowserEnabled: z.boolean(),
   lockdownRequireFullscreen: z.boolean(),
@@ -29,12 +29,45 @@ const systemSchema = z.object({
   lockdownBlockContextMenu: z.boolean(),
   lockdownBlockShortcuts: z.boolean(),
   lockdownAutoSubmitOnViolation: z.boolean(),
-  lockdownMaxWarnings: z.number().min(1).max(10),
-  lockdownInstructions: z.string(),
+  lockdownMaxWarnings: z.number({ error: 'Enter a whole number from 1 to 10' }).int('Enter a whole number from 1 to 10').min(1, 'Enter a whole number from 1 to 10').max(10, 'Enter a whole number from 1 to 10'),
+  lockdownInstructions: z.string().max(2000, 'Keep instructions under 2,000 characters'),
   cursorEffect: z.enum(['NONE', 'RAINBOW_TRAIL', 'SPLASH_CURSOR', 'RIBBONS', 'GHOST_CURSOR', 'CLICK_SPARK', 'TARGET_CURSOR']),
 });
 
 type FormValues = z.infer<typeof systemSchema>;
+type ToggleField = 'backupEnabled' | 'lockdownBrowserEnabled' | 'lockdownRequireFullscreen' | 'lockdownBlockClipboard' | 'lockdownBlockContextMenu' | 'lockdownBlockShortcuts' | 'lockdownAutoSubmitOnViolation';
+
+const LOCKDOWN_RULES: Array<{ name: ToggleField; title: string; detail: string }> = [
+  { name: 'lockdownRequireFullscreen', title: 'Require full screen', detail: 'Record a warning when a student leaves full screen.' },
+  { name: 'lockdownBlockClipboard', title: 'Block copy and paste', detail: 'Block copy, cut, paste and drag.' },
+  { name: 'lockdownBlockContextMenu', title: 'Block right-click', detail: 'Turn off the browser’s right-click menu.' },
+  { name: 'lockdownBlockShortcuts', title: 'Block shortcuts', detail: 'Block print, save, find, view source and developer shortcuts.' },
+  { name: 'lockdownAutoSubmitOnViolation', title: 'Submit at the warning limit', detail: 'Hand in the attempt when the student reaches the warning limit.' },
+];
+
+function Section({ id, title, description, children }: { id: string; title: string; description?: ReactNode; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id} className="grid gap-5 border-b border-border px-5 py-6 sm:px-7 lg:grid-cols-[minmax(180px,0.7fr)_minmax(0,1.3fr)] lg:gap-8">
+      <div>
+        <h3 id={id} className="text-base font-semibold text-foreground">{title}</h3>
+        {description && <p className="mt-2 text-xs leading-5 text-muted-foreground">{description}</p>}
+      </div>
+      <div className="min-w-0 space-y-4">{children}</div>
+    </section>
+  );
+}
+
+function ToggleRow({ id, title, detail, checked, disabled, onChange }: { id: string; title: string; detail: string; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void }) {
+  return (
+    <label htmlFor={id} className={`flex min-h-16 items-center justify-between gap-5 border border-border px-4 py-3 ${disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'}`}>
+      <span>
+        <span className="block text-sm font-semibold text-foreground">{title}</span>
+        <span className="mt-1 block text-xs leading-5 text-muted-foreground">{detail}</span>
+      </span>
+      <Switch id={id} checked={checked} disabled={disabled} onCheckedChange={onChange} />
+    </label>
+  );
+}
 
 export default function SystemSettings() {
   const currencies = useMemo(() => getCurrencies(), []);
@@ -49,23 +82,21 @@ export default function SystemSettings() {
     setValue,
     watch,
     reset,
-    formState: { isSubmitting, isDirty, dirtyFields }
+    formState: { isSubmitting, isDirty, dirtyFields, errors },
   } = useForm<FormValues>({
     resolver: zodResolver(systemSchema),
     defaultValues: systemSettings,
   });
 
-  // Re-sync the form once the persisted settings load from the server.
   useEffect(() => {
     reset(systemSettings);
   }, [systemSettings, reset]);
 
   const selectedCursorEffect = watch('cursorEffect');
   const cursorWasChanged = dirtyFields.cursorEffect === true;
+  const lockdownOn = watch('lockdownBrowserEnabled');
+  const toggle = (name: ToggleField) => (checked: boolean) => setValue(name, checked, { shouldDirty: true });
 
-  // Preview only after this control changes. On initial page load the global
-  // cursor keeps rendering the user's real effective preference, rather than
-  // temporarily masking an existing personal override.
   useEffect(() => {
     if (!cursorWasChanged) {
       previewCursorEffect(null);
@@ -79,305 +110,130 @@ export default function SystemSettings() {
     try {
       const savedCursorEffect = cursorEffectForSchoolSave(data.cursorEffect, cursorWasChanged);
       await updateSystem({ ...data, cursorEffect: savedCursorEffect });
-      if (savedCursorEffect !== undefined) {
-        // The API clears the saving user's old personal override in the same
-        // transaction, so leaving this page keeps the cursor just selected.
-        updateUser({ cursorEffect: null });
-      }
+      if (savedCursorEffect !== undefined) updateUser({ cursorEffect: null });
       reset(data);
-      toast.success(savedCursorEffect === undefined
-        ? 'System settings updated successfully'
-        : 'Cursor effect saved and applied to your account');
+      toast.success(savedCursorEffect === undefined ? 'System preferences saved' : 'Saved. Your account now uses this cursor effect too.');
     } catch (error: any) {
-      toast.error(error.message || 'Failed to update system settings');
+      toast.error(error.message || 'System preferences could not be saved. Try again.');
     }
   };
 
+  const personalEffect = user?.cursorEffect ? CURSOR_EFFECT_LABELS[user.cursorEffect as keyof typeof CURSOR_EFFECT_LABELS] || user.cursorEffect : null;
+
   return (
-    <form onSubmit={handleSubmit(onSubmit)} className="p-6 space-y-8">
-      <div>
-        <h2 className="text-xl font-semibold text-foreground">System Configuration</h2>
-        <p className="text-sm text-muted-foreground mt-1">Localization, storage, and automated system behaviors.</p>
-      </div>
+    <form onSubmit={handleSubmit(onSubmit, () => toast.error('Fix the highlighted fields to save.'))} noValidate className="relative">
+      <SettingsPanelHeader title="System preferences" description="Language, currency, nightly backups, the pointer effect and the rules students follow while taking exams." />
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-        
-        {/* Language and currency */}
-        <div className="space-y-6">
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider flex items-center gap-2">
-             Language & currency
-          </h3>
-          
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-               <div className="space-y-2">
-                 <Label>Currency</Label>
-                 <Select value={watch('currency')} onValueChange={(v: any) => setValue('currency', v, { shouldDirty: true })}>
-                   <SelectTrigger className="w-full">
-                     <SelectValue />
-                   </SelectTrigger>
-                   <SelectContent className="max-h-72 min-w-[20rem]">
-                     {currencies.map((c) => (
-                       <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
-                     ))}
-                   </SelectContent>
-                 </Select>
-               </div>
-               <div className="space-y-2">
-                 <Label>Language</Label>
-                 <Select
-                   value={watch('defaultLanguage')}
-                   onValueChange={(v: any) => {
-                     setValue('defaultLanguage', v, { shouldDirty: true });
-                     // Apply immediately so the choice is visible right away.
-                     setLang(v);
-                   }}
-                 >
-                   <SelectTrigger className="w-full">
-                     <SelectValue placeholder="Select language">
-                       {LANGUAGES.find((l) => l.code === watch('defaultLanguage'))?.label
-                         ?? watch('defaultLanguage')}
-                     </SelectValue>
-                   </SelectTrigger>
-                   <SelectContent data-no-i18n>
-                     {LANGUAGES.map((l) => (
-                       <SelectItem key={l.code} value={l.code}>{l.label}</SelectItem>
-                     ))}
-                   </SelectContent>
-                 </Select>
-               </div>
-            </div>
+      <Section id="system-locale" title="Language and currency" description="The default language for new accounts and the currency used for fees and finance.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="system-currency">Currency</Label>
+            <Select value={watch('currency')} onValueChange={(value) => setValue('currency', String(value), { shouldDirty: true })}>
+              <SelectTrigger id="system-currency" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent className="max-h-72 min-w-[20rem]">
+                {currencies.map((currency) => <SelectItem key={currency.value} value={currency.value}>{currency.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="system-language">Language</Label>
+            <Select
+              value={watch('defaultLanguage')}
+              onValueChange={(value) => {
+                setValue('defaultLanguage', String(value), { shouldDirty: true });
+                setLang(value as any);
+              }}
+            >
+              <SelectTrigger id="system-language" className="w-full">
+                <SelectValue placeholder="Select language">
+                  {LANGUAGES.find((language) => language.code === watch('defaultLanguage'))?.label ?? watch('defaultLanguage')}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent data-no-i18n>
+                {LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Your own screen switches now so you can check it.</p>
           </div>
         </div>
+      </Section>
 
-        {/* Storage & Maintenance */}
-        <div className="space-y-6">
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider flex items-center gap-2">
-            Storage & Maintenance
-          </h3>
-          
-          <div className="space-y-6">
-            <div className="space-y-2">
-              <Label>Max File Upload Size (MB)</Label>
-              <Input 
-                type="number" 
-                {...register('fileUploadLimitMb', { valueAsNumber: true })} 
-                min={1} 
-                max={100}
-                className="max-w-[200px]"
-              />
-              <p className="text-xs text-muted-foreground">Maximum allowed size for student assignments and resources.</p>
-            </div>
+      <Section id="system-backups" title="Nightly backups" description={<>Create, verify and download backups on <Link to="/settings/backup" className="font-medium text-primary underline underline-offset-4">Backup &amp; restore</Link>, which also shows the next run time.</>}>
+        <ToggleRow id="backup-toggle" title="Back up the database every night" detail="Keeps a dated copy of the school database on the server." checked={watch('backupEnabled')} onChange={toggle('backupEnabled')} />
+      </Section>
 
-            <div className="flex items-center justify-between border border-border rounded-sm p-4">
-              <div className="flex gap-3">
-                 <div className="p-2 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 rounded-lg h-fit">
-                    <HardDrive className="h-5 w-5" />
-                 </div>
-                 <div>
-                   <Label className="text-base cursor-pointer" htmlFor="backup-toggle">Automated Daily Backups</Label>
-                   <p className="text-xs text-muted-foreground">Create a database snapshot every night at 2:00 AM.</p>
-                 </div>
-              </div>
-              <Switch 
-                id="backup-toggle"
-                checked={watch('backupEnabled')} 
-                onCheckedChange={(checked) => setValue('backupEnabled', checked, { shouldDirty: true })} 
-              />
-            </div>
-
-            <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800/30 rounded-sm p-4 flex gap-3">
-               <Shield className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
-               <div className="text-sm text-amber-800 dark:text-amber-400/90">
-                 <p className="font-semibold mb-1">System Security</p>
-                 <p>Make sure to regularly review role permissions and limit file upload sizes to prevent abuse.</p>
-               </div>
-            </div>
-          </div>
-        </div>
-
-      </div>
-
-      <div className="space-y-4 border-t border-border pt-8">
-        <div>
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider flex items-center gap-2">
-            <MousePointerClick className="h-4 w-4" /> Cursor Effects
-          </h3>
-          <p className="text-sm text-muted-foreground mt-1">
-            Official React Bits effects adapted to follow the pointer across the whole app.
-          </p>
-        </div>
-
+      <Section id="system-cursor" title="Pointer effect" description="An animated effect that follows the mouse for everyone who uses the school default.">
         <div className="max-w-sm space-y-2">
-          <Label>Effect</Label>
-          <Select value={selectedCursorEffect} onValueChange={(v: any) => setValue('cursorEffect', v, { shouldDirty: true })}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
+          <Label htmlFor="cursor-effect">Effect</Label>
+          <Select value={selectedCursorEffect} onValueChange={(value) => setValue('cursorEffect', value as FormValues['cursorEffect'], { shouldDirty: true })}>
+            <SelectTrigger id="cursor-effect" className="w-full"><SelectValue>{CURSOR_EFFECT_LABELS[selectedCursorEffect]}</SelectValue></SelectTrigger>
             <SelectContent>
-              <SelectItem value="NONE">None</SelectItem>
-              <SelectItem value="RAINBOW_TRAIL">Blob Cursor</SelectItem>
-              <SelectItem value="SPLASH_CURSOR">Splash Cursor (fluid)</SelectItem>
-              <SelectItem value="RIBBONS">Ribbons</SelectItem>
-              <SelectItem value="GHOST_CURSOR">Ghost Cursor (smoke trail)</SelectItem>
-              <SelectItem value="CLICK_SPARK">Click Spark</SelectItem>
-              <SelectItem value="TARGET_CURSOR">Target Cursor (reticle)</SelectItem>
+              {CURSOR_EFFECTS.map((effect) => <SelectItem key={effect} value={effect}>{CURSOR_EFFECT_LABELS[effect]}</SelectItem>)}
             </SelectContent>
           </Select>
-          <p className="text-xs text-muted-foreground">
-            Applies for users who follow the school default. Saving a changed effect also makes your account follow it, so it stays active when you leave this page.
-          </p>
         </div>
-
-        {reduceMotion ? (
-          <div className="max-w-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200" role="status">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-              <p><span className="font-semibold">Preview paused by Reduce Motion.</span> Your cursor choice is saved correctly, but continuous pointer animation stays off while Reduce Motion is enabled in your device settings.</p>
-            </div>
-          </div>
-        ) : (
-          <div className="max-w-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-950 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-200" role="status">
-            <div className="flex items-start gap-3">
-              <Eye className="mt-0.5 size-4 shrink-0" />
-              {cursorWasChanged ? (
-                <p>
-                  <span className="font-semibold">Previewing {CURSOR_EFFECT_LABELS[selectedCursorEffect]} now.</span>
-                  {user?.cursorEffect
-                    ? ` Saving will replace your personal “${CURSOR_EFFECT_LABELS[user.cursorEffect as keyof typeof CURSOR_EFFECT_LABELS] || user.cursorEffect}” override so this effect remains active after navigation.`
-                    : ' Your account follows the school default, so this is also what you will use after saving.'}
-                </p>
-              ) : (
-                <p>
-                  <span className="font-semibold">Using {user?.cursorEffect
-                    ? CURSOR_EFFECT_LABELS[user.cursorEffect as keyof typeof CURSOR_EFFECT_LABELS] || user.cursorEffect
-                    : CURSOR_EFFECT_LABELS[selectedCursorEffect]}.</span>
-                  {user?.cursorEffect
-                    ? ' This is your personal preference. Change the school effect above to preview and apply a new default.'
-                    : ' Your account is following the saved school default.'}
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="space-y-6 border-t border-border pt-8">
-        <div>
-          <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider flex items-center gap-2">
-            <MonitorCheck className="h-4 w-4" /> Lockdown Browser Policy
-          </h3>
-          <p className="text-sm text-muted-foreground mt-1">
-            Controls applied when students open an exam-taking session.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-enabled">Enable Lockdown Policy</Label>
-              <p className="text-xs text-muted-foreground">Require students to start exams in monitored mode.</p>
-            </div>
-            <Switch
-              id="lockdown-enabled"
-              checked={watch('lockdownBrowserEnabled')}
-              onCheckedChange={(checked) => setValue('lockdownBrowserEnabled', checked, { shouldDirty: true })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-fullscreen">Require Fullscreen</Label>
-              <p className="text-xs text-muted-foreground">Record a warning if fullscreen is exited.</p>
-            </div>
-            <Switch
-              id="lockdown-fullscreen"
-              checked={watch('lockdownRequireFullscreen')}
-              onCheckedChange={(checked) => setValue('lockdownRequireFullscreen', checked, { shouldDirty: true })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-clipboard">Block Clipboard</Label>
-              <p className="text-xs text-muted-foreground">Block copy, cut, paste, and drag actions.</p>
-            </div>
-            <Switch
-              id="lockdown-clipboard"
-              checked={watch('lockdownBlockClipboard')}
-              onCheckedChange={(checked) => setValue('lockdownBlockClipboard', checked, { shouldDirty: true })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-context">Block Right Click</Label>
-              <p className="text-xs text-muted-foreground">Disable the browser context menu during exams.</p>
-            </div>
-            <Switch
-              id="lockdown-context"
-              checked={watch('lockdownBlockContextMenu')}
-              onCheckedChange={(checked) => setValue('lockdownBlockContextMenu', checked, { shouldDirty: true })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-shortcuts">Block Shortcuts</Label>
-              <p className="text-xs text-muted-foreground">Block print, save, find, view source, and developer shortcuts.</p>
-            </div>
-            <Switch
-              id="lockdown-shortcuts"
-              checked={watch('lockdownBlockShortcuts')}
-              onCheckedChange={(checked) => setValue('lockdownBlockShortcuts', checked, { shouldDirty: true })}
-            />
-          </div>
-
-          <div className="flex items-center justify-between border border-border rounded-sm p-4">
-            <div>
-              <Label className="text-base cursor-pointer" htmlFor="lockdown-autosubmit">Auto-submit Violations</Label>
-              <p className="text-xs text-muted-foreground">Submit the attempt when the warning limit is reached.</p>
-            </div>
-            <Switch
-              id="lockdown-autosubmit"
-              checked={watch('lockdownAutoSubmitOnViolation')}
-              onCheckedChange={(checked) => setValue('lockdownAutoSubmitOnViolation', checked, { shouldDirty: true })}
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-[220px_1fr] gap-4">
-          <div className="space-y-2">
-            <Label>Warning Limit</Label>
-            <Input
-              type="number"
-              min={1}
-              max={10}
-              {...register('lockdownMaxWarnings', { valueAsNumber: true })}
-            />
-            <p className="text-xs text-muted-foreground">Recommended: 3 warnings.</p>
-          </div>
-          <div className="space-y-2">
-            <Label>Student Instructions</Label>
-            <Textarea
-              {...register('lockdownInstructions')}
-              className="min-h-24"
-              placeholder="Example: Use one device only. Do not leave fullscreen, switch tabs, copy, paste, print, or search during the exam."
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="pt-6 border-t border-border flex justify-end">
-        <Button type="submit" className="bg-primary hover:bg-primary/90 text-primary-foreground" disabled={isSubmitting}>
-          {isSubmitting ? 'Saving...' : (
-            <>
-              <Save className="mr-2 h-4 w-4" />
-              Save Settings
-            </>
+        <div className="flex max-w-2xl items-start gap-3 border border-border bg-muted/40 p-4 text-sm text-foreground" role="status">
+          {reduceMotion ? <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" /> : <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />}
+          {reduceMotion ? (
+            <p><span className="font-semibold">Preview is off because Reduce Motion is on.</span> The choice still saves; your device keeps pointer animation off.</p>
+          ) : cursorWasChanged ? (
+            <p><span className="font-semibold">Previewing {CURSOR_EFFECT_LABELS[selectedCursorEffect]}.</span>{personalEffect ? ` Saving replaces your personal “${personalEffect}” choice so you see the school default.` : ' You follow the school default, so you keep this after saving.'}</p>
+          ) : (
+            <p><span className="font-semibold">You are using {personalEffect || CURSOR_EFFECT_LABELS[selectedCursorEffect]}.</span>{personalEffect ? ' This is your personal choice. Pick a school effect above to preview it.' : ' This is the saved school default.'}</p>
           )}
-        </Button>
-      </div>
+        </div>
+      </Section>
+
+      <Section id="system-lockdown" title="Exam lockdown" description="Rules that apply while a student is taking an exam in the browser.">
+        <ToggleRow id="lockdown-enabled" title="Use lockdown rules for exams" detail="Students start exams in monitored mode with the rules below." checked={lockdownOn} onChange={toggle('lockdownBrowserEnabled')} />
+        <fieldset disabled={!lockdownOn} className="space-y-4" aria-describedby={lockdownOn ? undefined : 'lockdown-off-note'}>
+          <legend className="sr-only">Lockdown rules</legend>
+          {!lockdownOn && <p id="lockdown-off-note" className="text-xs text-muted-foreground">Turn on lockdown rules to change these.</p>}
+          <div className="grid gap-3 xl:grid-cols-2">
+            {LOCKDOWN_RULES.map((rule) => (
+              <ToggleRow key={rule.name} id={`lockdown-${rule.name}`} title={rule.title} detail={rule.detail} checked={watch(rule.name)} disabled={!lockdownOn} onChange={toggle(rule.name)} />
+            ))}
+          </div>
+          <div className="grid gap-4 md:grid-cols-[200px_minmax(0,1fr)]">
+            <div className="space-y-2">
+              <Label htmlFor="lockdown-warnings">Warning limit</Label>
+              <Input
+                id="lockdown-warnings"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={10}
+                {...register('lockdownMaxWarnings', { valueAsNumber: true })}
+                aria-invalid={errors.lockdownMaxWarnings ? true : undefined}
+                aria-describedby={errors.lockdownMaxWarnings ? 'lockdown-warnings-error' : 'lockdown-warnings-hint'}
+              />
+              <p id="lockdown-warnings-hint" className="text-xs text-muted-foreground">1 to 10. Most schools use 3.</p>
+              <FieldError id="lockdown-warnings-error" message={errors.lockdownMaxWarnings?.message} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="lockdown-instructions">Instructions shown to students</Label>
+              <Textarea
+                id="lockdown-instructions"
+                {...register('lockdownInstructions')}
+                className="min-h-24"
+                placeholder="Example: Use one device only. Do not leave full screen, switch tabs, copy, paste, print or search during the exam."
+                aria-invalid={errors.lockdownInstructions ? true : undefined}
+                aria-describedby={errors.lockdownInstructions ? 'lockdown-instructions-error' : undefined}
+              />
+              <FieldError id="lockdown-instructions-error" message={errors.lockdownInstructions?.message} />
+            </div>
+          </div>
+        </fieldset>
+      </Section>
+
+      <SettingsSaveBar
+        dirty={isDirty}
+        saving={isSubmitting}
+        dirtyText="You have unsaved changes."
+        cleanText="System preferences are saved."
+        label="Save preferences"
+        error={Object.keys(errors).length ? 'Fix the highlighted fields to save.' : null}
+      />
     </form>
   );
 }

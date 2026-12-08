@@ -16,35 +16,37 @@ export function PrintLayout({ children, title, filters, preparedBy, className = 
 
   const accent = brandingSettings.primaryColor || '#7a3dff';
   const logo = brandingSettings.pdfLogoUrl || brandingSettings.logoUrl;
+  const headerStyle = brandingSettings.reportHeaderStyle || 'standard';
+  const centeredHeader = headerStyle !== 'standard';
+  const logoSize = headerStyle === 'minimal' ? 'h-12 w-12' : 'h-20 w-20';
 
   return (
     <div
       className={`report-print bg-white text-black p-8 mx-auto rounded-xl border border-slate-200 shadow-sm print:rounded-none print:border-0 print:shadow-none ${className}`}
       style={{ ['--report-accent' as string]: accent }}
     >
-      {/* Header */}
-      <div className="report-header flex items-start justify-between pb-5 mb-6">
-        <div className="flex items-center gap-4">
+      <div className={`report-header pb-5 mb-6 ${centeredHeader ? 'flex flex-col items-center gap-4 text-center' : 'flex items-start justify-between'}`}>
+        <div className={centeredHeader ? `flex flex-col items-center ${headerStyle === 'minimal' ? 'gap-2' : 'gap-3'}` : 'flex items-center gap-4'}>
           {logo ? (
-            <img src={logo} alt={schoolProfile.name} className="h-20 w-20 object-contain" />
+            <img src={logo} alt={schoolProfile.name} className={`${logoSize} object-contain`} />
           ) : (
             <div
-              className="h-20 w-20 flex items-center justify-center rounded-xl font-bold text-3xl text-white"
+              className={`${logoSize} flex items-center justify-center rounded-xl font-bold ${headerStyle === 'minimal' ? 'text-xl' : 'text-3xl'} text-white`}
               style={{ background: 'var(--report-accent)' }}
             >
               {schoolProfile.name.charAt(0)}
             </div>
           )}
           <div>
-            <h1 className="report-school text-2xl font-bold uppercase tracking-wide">{schoolProfile.name}</h1>
+            <h1 className={`report-school font-bold uppercase tracking-wide ${headerStyle === 'minimal' ? 'text-lg' : 'text-2xl'}`}>{schoolProfile.name}</h1>
             <p className="text-sm text-slate-600 whitespace-pre-wrap">{schoolProfile.address}</p>
-            <div className="text-sm text-slate-600 mt-1 flex gap-4">
+            <div className={`text-sm text-slate-600 mt-1 flex gap-4 ${centeredHeader ? 'justify-center' : ''}`}>
               {schoolProfile.phone && <span>Tel: {schoolProfile.phone}</span>}
               {schoolProfile.email && <span>Email: {schoolProfile.email}</span>}
             </div>
           </div>
         </div>
-        <div className="text-right">
+        <div className={centeredHeader ? '' : 'text-right'}>
           <span className="report-title-badge">{title}</span>
           <p className="text-sm text-slate-600 mt-2">Generated: {format(new Date(), 'dd MMM yyyy, HH:mm')}</p>
           <p className="text-sm text-slate-600">A.Y. {schoolProfile.academicYear}</p>
