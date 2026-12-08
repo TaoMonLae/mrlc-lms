@@ -133,6 +133,7 @@ import {
 import { checkWritableDirectory, probeCommand, summarizeHealth, type HealthCheckResult } from "./lib/systemHealth";
 import { extractRarEntry, listRarImageEntries } from "./lib/portableRar";
 import { cleanEbookTitle, findDuplicateEbookSeriesVolume, findDuplicateEbookTitle, normalizedTitleForColumn } from "./lib/ebookTitles";
+import { resolveStoredUpload } from "./lib/storedUploads";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { buildMonthlyFinanceRows } from "./shared/monthlyFinance";
 import {
@@ -194,6 +195,7 @@ const ADMISSION_FILE_DIR = process.env.ADMISSION_FILE_DIR || path.join(process.c
 fs.mkdirSync(ADMISSION_FILE_DIR, { recursive: true });
 const STUDENT_DOC_DIR = process.env.STUDENT_DOC_DIR || path.join(process.cwd(), "data", "student-docs");
 fs.mkdirSync(STUDENT_DOC_DIR, { recursive: true });
+const STUDENT_DOCUMENT_FILE_ROOTS = { "/uploads/student-docs/": STUDENT_DOC_DIR, "/uploads/admissions/": ADMISSION_FILE_DIR };
 const EXAM_MEDIA_DIR = process.env.EXAM_MEDIA_DIR || path.join(process.cwd(), "data", "exam-media");
 fs.mkdirSync(EXAM_MEDIA_DIR, { recursive: true });
 const CHAT_MEDIA_DIR = process.env.CHAT_MEDIA_DIR || path.join(process.cwd(), "data", "chat-media");
@@ -961,6 +963,21 @@ export async function authMiddleware(
     logger.error("Session validation is unavailable:", error);
     res.status(503).json({ error: "Authentication is temporarily unavailable. Please try again." });
   }
+}
+
+export function requireRoles(...roles: string[]) {
+  return (
+    req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ): void => {
+    const user = (req as any).user as JwtPayload | undefined;
+    if (!user || !roles.includes(user.role)) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    next();
+  };
 }
 
 export function requirePermission(permission: Permission) {
@@ -2049,6 +2066,7 @@ async function startServer() {
   app.use("/uploads/chat-media", express.static(CHAT_MEDIA_DIR, {
     maxAge: isProduction ? "30d" : 0,
     immutable: isProduction,
+    setHeaders: setPassiveUploadHeaders,
   }));
   app.use("/uploads/stickers", express.static(STICKER_UPLOAD_DIR, {
     maxAge: isProduction ? "30d" : 0,
@@ -2161,6 +2179,7 @@ async function startServer() {
   }, express.static(LIBRARY_FILE_DIR, {
     maxAge: isProduction ? "30d" : 0,
     immutable: isProduction,
+    setHeaders: response => response.setHeader("X-Content-Type-Options", "nosniff"),
   }));
   // Uploaded lesson media is not public static content. Native <video> and
   // <track> requests cannot attach an Authorization header, so they authenticate
@@ -2209,10 +2228,9 @@ async function startServer() {
       if (filePath.endsWith(".vtt")) res.setHeader("Content-Type", "text/vtt; charset=utf-8");
     },
   }));
-  app.use("/uploads/admissions", express.static(ADMISSION_FILE_DIR, {
-    maxAge: isProduction ? "30d" : 0,
-    immutable: isProduction,
-  }));
+  app.use("/uploads/admissions", (_req, res) => {
+    res.status(404).json({ error: "Admission documents are downloaded from the application page" });
+  });
   app.use("/uploads/student-docs", authMiddleware, (req, res, next) => {
     const actor = (req as any).user as JwtPayload;
     if (!['ADMIN', 'TEACHER'].includes(actor.role)) { res.status(403).json({ error: 'Forbidden' }); return; }
@@ -2224,6 +2242,7 @@ async function startServer() {
   app.use("/uploads/ebook-covers", express.static(EBOOK_COVER_DIR, {
     maxAge: isProduction ? "30d" : 0,
     immutable: isProduction,
+    setHeaders: setPassiveUploadHeaders,
   }));
 
   // ── Rate limiting ───────────────────────────────────────────────────────────
@@ -2418,14 +2437,24 @@ async function startServer() {
         return;
       }
       const passwordHash = await bcrypt.hash(newPassword, 10);
-      await prisma.$transaction([
-        prisma.user.update({
+      const claimed = await prisma.$transaction(async (tx) => {
+        const now = new Date();
+        const claim = await tx.passwordResetToken.updateMany({
+          where: { id: resetToken.id, usedAt: null, expiresAt: { gt: now } },
+          data: { usedAt: now },
+        });
+        if (claim.count !== 1) return false;
+        await tx.user.update({
           where: { id: resetToken.userId },
           data: { passwordHash, mustChangePassword: false },
-        }),
-        prisma.passwordResetToken.update({ where: { id: resetToken.id }, data: { usedAt: new Date() } }),
-        prisma.authSession.updateMany({ where: { userId: resetToken.userId, revokedAt: null }, data: { revokedAt: new Date() } }),
-      ]);
+        });
+        await tx.authSession.updateMany({ where: { userId: resetToken.userId, revokedAt: null }, data: { revokedAt: now } });
+        return true;
+      });
+      if (!claimed) {
+        res.status(400).json({ error: "This password reset link is invalid or has expired." });
+        return;
+      }
       await createAuditLog(resetToken.userId, resetToken.user.email, "UPDATE", "PASSWORD", resetToken.userId,
         "Password reset completed; all existing sessions were revoked.", req.ip || null, req.headers["user-agent"] || null, "WARNING");
       res.json({ success: true });
@@ -5525,7 +5554,8 @@ async function startServer() {
   };
 
   // ── Admissions & Enrollment API ────────────────────────────────────────────
-  const canManageAdmissions = (role: string) => role === "ADMIN" || role === "STAFF";
+  const ADMISSION_MANAGER_ROLES = ["ADMIN", "STAFF"];
+  const canManageAdmissions = (role: string) => ADMISSION_MANAGER_ROLES.includes(role);
   const admissionDb = prisma as any;
   const requiredAdmissionDocuments = [
     { title: "Identity / UNHCR / PPN / CCN", documentType: "IDENTITY" },
@@ -5891,12 +5921,31 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions/:id/documents", authMiddleware, uploadAdmissionFile, validate(schemas.admissionDocument), async (req, res) => {
+  app.get("/api/admissions/:id/documents/:documentId/file", authMiddleware, requireRoles(...ADMISSION_MANAGER_ROLES), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
+    try {
+      const document = await admissionDb.admissionDocument.findFirst({
+        where: { id: req.params.documentId, applicationId: req.params.id },
+        select: { id: true, title: true, fileUrl: true, fileName: true },
+      });
+      const filePath = resolveStoredUpload(document?.fileUrl, { "/uploads/admissions/": ADMISSION_FILE_DIR });
+      if (!document || !filePath || !fs.existsSync(filePath)) {
+        res.status(404).json({ error: "Document file not found" });
+        return;
+      }
+      await createAuditLog(jwtUser.userId, jwtUser.email, "DOWNLOAD", "ADMISSION_DOCUMENT", document.id,
+        `Downloaded admission document: ${document.title}`, req.ip, req.headers["user-agent"] || null);
+      res.setHeader("Cache-Control", "private, no-store");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.download(filePath, document.fileName || path.basename(filePath));
+    } catch (err) {
+      logger.error("Error downloading admission document:", err);
+      if (!res.headersSent) res.status(500).json({ error: "Could not download document" });
     }
+  });
+
+  app.post("/api/admissions/:id/documents", authMiddleware, requireRoles(...ADMISSION_MANAGER_ROLES), uploadAdmissionFile, validate(schemas.admissionDocument), async (req, res) => {
+    const jwtUser = (req as any).user as JwtPayload;
     const file = (req as any).file as Express.Multer.File | undefined;
     try {
       const document = await admissionDb.admissionDocument.create({
@@ -5927,6 +5976,7 @@ async function startServer() {
       await createAuditLog(jwtUser.userId, jwtUser.email, "CREATE", "ADMISSION_DOCUMENT", document.id, `Admission document '${document.title}' added.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.status(201).json(document);
     } catch (err: any) {
+      if (file) fs.promises.unlink(file.path).catch(() => {});
       logger.error("Error creating admission document:", err);
       if (err.code === "P2003") {
         res.status(404).json({ error: "Admission application not found" });
@@ -5943,8 +5993,16 @@ async function startServer() {
       return;
     }
     try {
+      const existingDocument = await admissionDb.admissionDocument.findFirst({
+        where: { id: req.params.documentId, applicationId: req.params.id },
+        select: { id: true },
+      });
+      if (!existingDocument) {
+        res.status(404).json({ error: "Admission document not found" });
+        return;
+      }
       const document = await admissionDb.admissionDocument.update({
-        where: { id: req.params.documentId },
+        where: { id: existingDocument.id },
         data: {
           title: req.body.title,
           documentType: req.body.documentType || "OTHER",
@@ -6130,12 +6188,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/library/files", authMiddleware, uploadLibraryFile, asyncHandler(async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
+  app.post("/api/library/files", authMiddleware, requireRoles("ADMIN", "TEACHER"), uploadLibraryFile, asyncHandler(async (req, res) => {
     const file = (req as any).file as Express.Multer.File | undefined;
     if (!file) {
       res.status(400).json({ error: "File is required" });
@@ -6283,18 +6336,16 @@ async function startServer() {
   // the new file, swaps externalUrl + size + mime, and unlinks the old file on
   // disk. Previously there was no way to swap a file after creation — only
   // metadata could be edited.
-  app.put("/api/library/:id/file", authMiddleware, uploadLibraryFile, async (req, res) => {
+  app.put("/api/library/:id/file", authMiddleware, requireRoles("ADMIN", "TEACHER"), uploadLibraryFile, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     const file = (req as any).file as Express.Multer.File | undefined;
     if (!file) { res.status(400).json({ error: "File is required" }); return; }
+    const discardUpload = () => fs.promises.unlink(path.join(LIBRARY_FILE_DIR, file.filename)).catch(() => {});
     try {
       const existing = await prisma.libraryResource.findUnique({ where: { id: req.params.id } });
-      if (!existing) { res.status(404).json({ error: "Resource not found" }); return; }
+      if (!existing) { discardUpload(); res.status(404).json({ error: "Resource not found" }); return; }
       if (jwtUser.role === "TEACHER" && existing.uploadedById !== jwtUser.userId) {
+        discardUpload();
         res.status(403).json({ error: "You can only edit resources you uploaded" });
         return;
       }
@@ -6323,8 +6374,7 @@ async function startServer() {
         mimeType: file.mimetype,
       });
     } catch (err) {
-      // Roll back the new upload if the DB update failed, so we don't orphan it.
-      fs.promises.unlink(path.join(LIBRARY_FILE_DIR, file.filename)).catch(() => {});
+      discardUpload();
       logger.error("Error replacing library file:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -7911,13 +7961,12 @@ async function startServer() {
     if (!['ADMIN', 'TEACHER'].includes(actor.role)) { res.status(403).json({ error: 'Forbidden' }); return; }
     try {
       const document = await prisma.studentDocument.findFirst({ where: { id: req.params.id, studentId: req.params.studentId } });
-      if (!document || !document.fileUrl.startsWith('/uploads/student-docs/')) { res.status(404).json({ error: 'Document file not found' }); return; }
-      const fileName = path.basename(document.fileUrl);
-      const filePath = path.join(STUDENT_DOC_DIR, fileName);
-      if (!fileName || !fs.existsSync(filePath)) { res.status(404).json({ error: 'Document file not found' }); return; }
+      const filePath = resolveStoredUpload(document?.fileUrl, STUDENT_DOCUMENT_FILE_ROOTS);
+      if (!document || !filePath || !fs.existsSync(filePath)) { res.status(404).json({ error: 'Document file not found' }); return; }
       await createAuditLog(actor.userId, actor.email, 'DOWNLOAD', 'STUDENT_DOCUMENT', document.id,
         `Downloaded document: ${document.title}`, req.ip, req.headers['user-agent'] || null);
       res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.download(filePath, document.fileName);
     } catch (error) { logger.error('Error downloading student document:', error); if (!res.headersSent) res.status(500).json({ error: 'Could not download document' }); }
   });

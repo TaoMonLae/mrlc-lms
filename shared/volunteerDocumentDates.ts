@@ -1,4 +1,5 @@
-const SCHOOL_TIME_ZONE = 'Asia/Kuala_Lumpur';
+import { SCHOOL_TIME_ZONE } from './schoolTime';
+
 const DATE_UNAVAILABLE = 'Date unavailable';
 
 const dateOptions: Intl.DateTimeFormatOptions = {

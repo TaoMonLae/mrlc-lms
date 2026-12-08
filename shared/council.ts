@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isStudentCouncilRole } from './studentCouncil';
+import { schoolDateKey } from './schoolTime';
 export const councilCategories = ['School life', 'Duty swaps', 'Ideas & feedback', 'Study together'] as const;
 export const dateKey = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value => {
     const d = new Date(`${value}T00:00:00Z`);
@@ -51,7 +52,7 @@ export const forumTopicInput = z.object({ title: z.string().trim().min(3).max(16
 export const forumReplyInput = z.object({ body: z.string().trim().min(1).max(4000) });
 export const forumReportInput = z.object({ reason: z.string().trim().min(3).max(1000), replyId: z.string().optional() });
 export function malaysiaToday(now = new Date()) {
-    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kuala_Lumpur', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+    return schoolDateKey(now);
 }
 export function termEnd(start: string) {
     dateKey.parse(start);

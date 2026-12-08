@@ -23,6 +23,7 @@ import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
 import { apiGet, apiSend } from '../../lib/api';
 import { toast } from 'sonner';
+import { localToday } from '../../lib/dates';
 
 type StudentOption = { id: string; name: string; code: string };
 
@@ -535,7 +536,7 @@ function AddDiscountDialog({ structureId, onCreated }: { structureId: string; on
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [form, setForm] = useState({
-    name: '', discountType: 'PERCENTAGE', value: '', validFrom: new Date().toISOString().split('T')[0], validTo: '',
+    name: '', discountType: 'PERCENTAGE', value: '', validFrom: localToday(), validTo: '',
   });
 
   const submit = async () => {
@@ -556,7 +557,7 @@ function AddDiscountDialog({ structureId, onCreated }: { structureId: string; on
       });
       toast.success('Discount added');
       setOpen(false);
-      setForm({ name: '', discountType: 'PERCENTAGE', value: '', validFrom: new Date().toISOString().split('T')[0], validTo: '' });
+      setForm({ name: '', discountType: 'PERCENTAGE', value: '', validFrom: localToday(), validTo: '' });
       await onCreated();
     } catch (e: any) {
       toast.error(e.message || 'Failed to add discount');

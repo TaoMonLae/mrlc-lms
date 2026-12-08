@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useSettings } from '../../providers/SettingsProvider';
 import { toast } from 'sonner';
 import { apiGet } from '../../lib/api';
+import { localToday } from '../../lib/dates';
 
 export default function ExpenseNew() {
   const navigate = useNavigate();
@@ -32,7 +33,7 @@ export default function ExpenseNew() {
     category: 'OPERATIONAL',
     amount: '',
     taxAmount: '0',
-    expenseDate: new Date().toISOString().split('T')[0],
+    expenseDate: localToday(),
     dueDate: '',
     vendorId: '',
     vendorInvoiceNo: '',

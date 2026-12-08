@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { useSettings } from '../../providers/SettingsProvider';
 import { toast } from 'sonner';
 import { usePermissions } from '../../lib/permissions';
+import { localToday } from '../../lib/dates';
 
 export default function ExpenseEdit() {
   const { id } = useParams<{ id: string }>();
@@ -38,7 +39,7 @@ export default function ExpenseEdit() {
     category: 'OPERATIONAL',
     amount: '',
     taxAmount: '0',
-    expenseDate: new Date().toISOString().split('T')[0],
+    expenseDate: localToday(),
     dueDate: '',
     vendorId: '',
     vendorInvoiceNo: '',

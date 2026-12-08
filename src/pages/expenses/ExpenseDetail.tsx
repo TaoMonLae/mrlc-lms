@@ -11,6 +11,7 @@ import { useUser, usePermissions } from '../../lib/permissions';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
 import { toast } from 'sonner';
+import { localToday } from '../../lib/dates';
 
 export default function ExpenseDetail() {
   const { id } = useParams<{ id: string }>();
@@ -26,7 +27,7 @@ export default function ExpenseDetail() {
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [reason, setReason] = useState('');
-  const [paymentForm, setPaymentForm] = useState({ amount: '', paymentMethod: 'BANK_TRANSFER', paymentDate: new Date().toISOString().slice(0, 10), paymentReference: '', bankAccount: '', notes: '' });
+  const [paymentForm, setPaymentForm] = useState({ amount: '', paymentMethod: 'BANK_TRANSFER', paymentDate: localToday(), paymentReference: '', bankAccount: '', notes: '' });
   const paid = expense?.payments?.reduce((sum: number, p: any) => sum + p.amount, 0) || 0;
   const outstanding = expense ? Math.max(0, Math.round((expense.amount + (expense.taxAmount || 0) - paid) * 100) / 100) : 0;
   const ownSubmission = expense?.submittedById === user?.id;
@@ -240,7 +241,7 @@ export default function ExpenseDetail() {
         <div><h2 className="text-lg font-semibold">Record a payment</h2><p className="mt-1 text-sm text-muted-foreground">Record money already paid. You can pay part of the outstanding {formatMoney(outstanding, currency)}.</p></div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2"><Label htmlFor="payment-amount">Amount ({currency})</Label><Input id="payment-amount" type="number" min="0.01" step="0.01" max={outstanding} required value={paymentForm.amount} onChange={e => setPaymentForm({ ...paymentForm, amount: e.target.value })} autoFocus /></div>
-          <div className="space-y-2"><Label htmlFor="payment-date">Payment date</Label><Input id="payment-date" type="date" required min={String(expense.expenseDate).slice(0, 10)} max={new Date().toISOString().slice(0, 10)} value={paymentForm.paymentDate} onChange={e => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })} /></div>
+          <div className="space-y-2"><Label htmlFor="payment-date">Payment date</Label><Input id="payment-date" type="date" required min={String(expense.expenseDate).slice(0, 10)} max={localToday()} value={paymentForm.paymentDate} onChange={e => setPaymentForm({ ...paymentForm, paymentDate: e.target.value })} /></div>
           <div className="space-y-2"><Label htmlFor="payment-method">Method</Label><select id="payment-method" className="h-10 w-full border border-input bg-background px-3 text-sm" value={paymentForm.paymentMethod} onChange={e => setPaymentForm({ ...paymentForm, paymentMethod: e.target.value })}>{['BANK_TRANSFER', 'CASH', 'CHECK', 'CREDIT_CARD', 'DEBIT_CARD', 'ONLINE_PAYMENT', 'WIRE_TRANSFER', 'OTHER'].map(method => <option key={method} value={method}>{method.replaceAll('_', ' ')}</option>)}</select></div>
           <div className="space-y-2"><Label htmlFor="payment-reference">Bank or receipt reference</Label><Input id="payment-reference" required value={paymentForm.paymentReference} onChange={e => setPaymentForm({ ...paymentForm, paymentReference: e.target.value })} /></div>
           <div className="space-y-2"><Label htmlFor="payment-account">Paying account or cash box</Label><Input id="payment-account" required value={paymentForm.bankAccount} onChange={e => setPaymentForm({ ...paymentForm, bankAccount: e.target.value })} /></div>

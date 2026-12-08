@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { Prisma, PrismaClient, PaymentMethod } from '@prisma/client';
 import { assertIndependentReviewer, FinanceControlError, moneyMinor, paymentPosition, validateMoney } from '../shared/financeControls';
 import { getExpenseGrossAmount, sumExpenseGrossAmounts } from '../shared/financialReports';
+import { isAfterSchoolToday } from '../shared/schoolTime';
 
 type Actor = { userId: string; email: string };
 // Retry only a rolled-back serializable transaction, never an uncertain external payment.
@@ -52,7 +53,7 @@ export async function recordExpensePayment(db: PrismaClient, id: string, actor: 
     const position = paymentPosition(expense, expense.payments, input.amount === undefined ? undefined : Number(input.amount));
     validateMoney(position.amount);
     const date = input.paymentDate ? new Date(input.paymentDate) : new Date();
-    if (Number.isNaN(date.getTime()) || date > new Date()) throw new FinanceControlError('Payment date must be valid and cannot be in the future', 400);
+    if (Number.isNaN(date.getTime()) || isAfterSchoolToday(input.paymentDate || date)) throw new FinanceControlError('Payment date must be valid and cannot be in the future', 400);
     if (date < expense.expenseDate) throw new FinanceControlError('Payment date cannot precede the expense date', 400);
     const reference = input.paymentReference?.trim() || null;
     if (reference && await tx.billPayment.findFirst({ where: { expenseId: id, referenceNumber: reference } })) throw new FinanceControlError('This payment reference has already been recorded for this expense');
@@ -72,7 +73,7 @@ export async function collectSchoolFee(db: PrismaClient, id: string, actor: Acto
     const balance = moneyMinor(fee.amount) - moneyMinor(fee.paidAmount);
     if (moneyMinor(amount) > balance) throw new FinanceControlError(`Payment exceeds the remaining fee balance of ${(balance / 100).toFixed(2)}`, 400);
     const date = input.paymentDate ? new Date(input.paymentDate) : new Date();
-    if (Number.isNaN(date.getTime()) || date > new Date()) throw new FinanceControlError('Payment date cannot be in the future', 400);
+    if (Number.isNaN(date.getTime()) || isAfterSchoolToday(input.paymentDate || date)) throw new FinanceControlError('Payment date cannot be in the future', 400);
     await tx.feeCollection.create({ data: { feePaymentId: id, amount, currency: fee.currency, paymentDate: date, paymentMethod: input.paymentMethod || fee.paymentMethod, notes: input.notes } });
     const paidAmount = (moneyMinor(fee.paidAmount) + moneyMinor(amount)) / 100;
     const result = await tx.feePayment.update({ where: { id }, data: { paidAmount, status: moneyMinor(amount) === balance ? 'PAID' : 'PARTIAL', paidDate: fee.paidDate && fee.paidDate > date ? fee.paidDate : date, paymentMethod: input.paymentMethod || fee.paymentMethod }, include: { student: { include: { user: true, class: true } } } });
