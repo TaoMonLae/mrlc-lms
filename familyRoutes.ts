@@ -2,6 +2,8 @@ import type { Express, Request, RequestHandler, Response } from "express";
 import type { PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { notificationService } from "./lib/notifications";
+import { buildStudentParticipation } from "./lib/participation";
+import { participationRange, publicParticipation } from "./participationRoutes";
 import {
   absenceTypeLabel, attendanceWindow, dateRangeLabel, DAY_MS, daysFrom, familyAccess, fullName, klDayKey, learnerName, learnerNameSelect,
   shortDate, todayUtc, toExamResults, toFamilyFees, toStudyDays, toTeacherRoster, toTimetableSlots, utcDay,
@@ -323,6 +325,10 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       prisma.user.findUnique({ where: { id: guardianUserId }, select: { email: true } }),
     ]);
 
+    const participationWindow = participationRange({});
+    const participation = learning
+      ? publicParticipation(await buildStudentParticipation(prisma, student.id, participationWindow.from, participationWindow.to))
+      : null;
     return {
       student: {
         id: student.id,
@@ -357,6 +363,7 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
         homework: submissions.map((submission) => submission.submittedAt),
       }),
       absences,
+      participation,
       fees: toFamilyFees(feePayments, openAssignments, schoolProfile?.currency || "MYR"),
       announcements,
       unreadReplies,

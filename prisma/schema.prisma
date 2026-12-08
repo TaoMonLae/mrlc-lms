@@ -432,6 +432,7 @@ model Student {
   flashcardMastery    FlashcardCardMastery[]
   flashcardAttempts   FlashcardAttempt[]
   ruleViolations      RuleViolation[]
+  participationRatings ParticipationRating[]
   interventions       InterventionPlan[]
   snakeGameScores     SnakeGameScore[]
   checkerGameScores   CheckerGameScore[]
@@ -5046,4 +5047,35 @@ model PlacementSettings {
   retakeWaitDays    Int      @default(30)
   updatedAt         DateTime @updatedAt
   updatedByName     String?
+}
+
+model ParticipationRating {
+  id               String   @id @default(uuid())
+  studentId        String
+  student          Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  month            String
+  english          Int?
+  presence         Int?
+  extracurricular  Int?
+  respect          Int?
+  cookingOverride  Int?
+  cleaningOverride Int?
+  overrideReason   String?
+  comment          String?
+  ratedById        String?
+  ratedByName      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([studentId, month])
+  @@index([month])
+}
+
+model ParticipationRubric {
+  criterion     String   @id
+  guidance      String?
+  descriptors   Json
+  updatedById   String?
+  updatedByName String?
+  updatedAt     DateTime @updatedAt
 }

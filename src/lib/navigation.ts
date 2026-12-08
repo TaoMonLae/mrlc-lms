@@ -1,4 +1,5 @@
 import {
+  Sprout,
   Bell,
   LayoutDashboard,
   Users,
@@ -172,6 +173,7 @@ export const ADMIN_NAV: AdminNavEntry[] = [
     items: [
       { title: "School Operations", url: "/operations", icon: ClipboardList },
       { title: "Student Duties", url: "/duties", icon: CalendarCheck },
+      { title: "Participation", url: "/participation", icon: Sprout },
       { title: "Cases", url: "/cases", icon: AlertCircle },
       { title: "Student Success", url: "/student-success", icon: HeartPulse },
       { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
@@ -215,6 +217,7 @@ export const TEACHER_NAV: AdminNavEntry[] = [
       { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
       { title: "Flashcards", url: "/flashcards", icon: Layers },
       { title: "Conduct", url: "/conduct", icon: ShieldAlert },
+      { title: "Participation", url: "/participation", icon: Sprout },
       { title: "Student Success", url: "/student-success", icon: HeartPulse },
       { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
     ],
@@ -274,6 +277,7 @@ export const STUDENT_NAV: AdminNavEntry[] = [
       { title: "My Documents", url: "/student/documents", icon: FileText },
       { title: "My Fees", url: "/student/fees", icon: Wallet },
       { title: "My Duties", url: "/student/duties", icon: ClipboardList },
+      { title: "My Participation", url: "/student/participation", icon: Sprout },
       { title: "Duty Expenses", url: "/student/duty-expenses", icon: Wallet },
       { title: "Flashcards", url: "/student/flashcards", icon: Layers },
     ],
@@ -625,6 +629,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     url: "/conduct",
     icon: ShieldAlert,
     roles: ["ADMIN", "TEACHER", "CASE_WORKER", "STAFF"],
+  },
+  {
+    title: "Participation",
+    url: "/participation",
+    icon: Sprout,
+    roles: ["ADMIN", "TEACHER", "STAFF"],
   },
   {
     title: "Account & Security",

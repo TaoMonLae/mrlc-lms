@@ -141,6 +141,9 @@ const StudentDutyExpenses = lazy(() => import("./pages/duties/StudentDutyExpense
 const DutyPerformancePage = lazy(() => import("./pages/duties/DutyPerformancePage"));
 const CasesDashboard = lazy(() => import("./pages/cases/CasesDashboard"));
 const ConductDashboard = lazy(() => import("./pages/conduct/ConductDashboard"));
+const ParticipationPage = lazy(() => import("./pages/participation/ParticipationPage"));
+const ParticipationStudent = lazy(() => import("./pages/participation/ParticipationStudent"));
+const StudentParticipation = lazy(() => import("./pages/participation/StudentParticipation"));
 const StudentSuccessHub = lazy(() => import("./pages/student-success/StudentSuccessHub"));
 const CaseNew = lazy(() => import("./pages/cases/CaseNew"));
 const CaseDetail = lazy(() => import("./pages/cases/CaseDetail"));
@@ -818,6 +821,15 @@ export default function App() {
                   <Route path="/duties/rosters" element={<DutyRostersPage />} />
                   <Route path="/duties/rosters/:id" element={<DutyRosterDetail />} />
                   <Route path="/duties/performance" element={<DutyPerformancePage />} />
+                </Route>
+
+                <Route element={<ProtectedRoute strictRoles={['ADMIN', 'STAFF', 'TEACHER']} />}>
+                  <Route path="/participation" element={<ParticipationPage />} />
+                  <Route path="/participation/students/:studentId" element={<ParticipationStudent />} />
+                </Route>
+
+                <Route element={<ProtectedRoute strictRoles={['STUDENT']} />}>
+                  <Route path="/student/participation" element={<StudentParticipation />} />
                 </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="view_own_duties" />}>
