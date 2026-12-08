@@ -81,9 +81,21 @@
 .donation-print-page .donation-certificate-frame { box-shadow: 0 1px 3px rgba(12, 37, 56, .12); }
 
 @media print {
-  @page donationCertificate { size: A4 landscape; margin: 0; }
-  .donation-print-page { padding: 0 !important; background: #fff !important; min-height: 0; }
+  @page donationCertificate { size: A4 landscape; margin: 6mm; }
+  html:has(.donation-print-page), body:has(.donation-print-page), body:has(.donation-print-page) #root {
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  body:has(.donation-print-page) { page: donationCertificate; }
+  .donation-print-page { display: block; width: 285mm; height: 198mm; min-height: 0 !important; padding: 0 !important; margin: 0 !important; overflow: hidden; background: #fff !important; page: donationCertificate; }
   .donation-print-toolbar, .donation-print-notice, .donation-print-help { display: none !important; }
-  .donation-print-page .donation-certificate-frame { width: 297mm; max-width: none; margin: 0; box-shadow: none; page: donationCertificate; }
-  .donation-print-page .donation-certificate { -webkit-print-color-adjust: exact; print-color-adjust: exact; break-inside: avoid; }
+  .donation-print-page .donation-certificate-frame { width: 280mm; max-width: none; height: 198mm; margin: 0 auto; overflow: hidden; box-shadow: none; break-inside: avoid; break-after: avoid; }
+  .donation-print-page .donation-certificate { height: 100%; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .donation-certificate a::after { content: none !important; }
+  .donation-certificate img { max-width: none !important; max-height: none !important; }
 }
