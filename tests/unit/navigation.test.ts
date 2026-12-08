@@ -68,3 +68,34 @@ test('one Games link opens the game shelf; community retains its group', () => {
   const flatControls = NAVIGATION_ITEMS.find((item) => item.url === '/games/controls');
   assert.deepEqual(flatControls?.roles, ['ADMIN', 'TEACHER']);
 });
+
+test('sidebar sections stay contiguous and groups stay short enough to scan', () => {
+  for (const [role, entries] of Object.entries(ROLE_NAVS)) {
+    const seen: string[] = [];
+    for (const entry of entries) {
+      if (!entry.section) continue;
+      if (seen[seen.length - 1] !== entry.section) {
+        assert.ok(!seen.includes(entry.section), `${role} splits the ${entry.section} section`);
+        seen.push(entry.section);
+      }
+    }
+    for (const entry of entries) {
+      if (isNavGroup(entry)) assert.ok(entry.items.length <= 8, `${role} ${entry.label} has ${entry.items.length} items`);
+    }
+  }
+});
+
+test('admin navigation separates teaching, students and school office work', () => {
+  const groupOf = (url: string) => ADMIN_NAV.find((entry) => isNavGroup(entry) && entry.items.some((item) => item.url === url));
+  const label = (url: string) => {
+    const group = groupOf(url);
+    return group && isNavGroup(group) ? group.label : undefined;
+  };
+  assert.equal(label('/exams'), 'Exams & Grades');
+  assert.equal(label('/focus-monitor'), 'Attendance');
+  assert.equal(label('/participation'), 'Student Life');
+  assert.equal(label('/payroll'), 'Staff & HR');
+  assert.equal(label('/donations'), 'Finance');
+  assert.equal(label('/users'), 'Administration');
+  assert.equal(label('/profile'), 'My Account');
+});
