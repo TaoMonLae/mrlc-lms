@@ -36,13 +36,24 @@ test('game shelf brings every student game into one page', async ({ page }, info
   await fixture(page, 'STUDENT');
   await page.goto('/games');
   await expect(page.getByRole('heading', { name: 'Games for curious minds.' })).toBeVisible();
-  for (const title of ['Learning Quest', 'Word Trail', 'Daily Quest', 'Sudoku', 'Chess', 'Checkers', 'Periodic Table', 'Snake', 'Pac-Man']) {
+  for (const title of ['Learning Quest', 'Word Trail', 'Evidence Detective', 'Daily Quest', 'Sudoku', 'Chess', 'Checkers', 'Periodic Table', 'Snake', 'Pac-Man']) {
     await expect(page.getByRole('link', { name: new RegExp(title) })).toBeVisible();
   }
   await expect(page.getByRole('link', { name: 'Start Word Connect' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: info.outputPath('game-shelf.png'), fullPage: true });
   await page.locator('.gh-shelf').first().screenshot({ path: info.outputPath('word-games.png') });
+  await page.getByRole('button', { name: 'Arcade', exact: true }).click();
+  await expect(page).toHaveURL(/category=arcade/);
+  await expect(page.getByRole('link', { name: 'Snake', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Chess', exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Arcade', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: 'Pac-Man', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'Play Pac-Man' })).toHaveAttribute('href', '/games/pacman/play');
+  await page.getByRole('link', { name: 'All games', exact: true }).click();
+  await expect(page).toHaveURL(/\/games$/);
+  await expect(page.getByRole('link', { name: 'Chess', exact: true })).toBeVisible();
 });
 
 test('map, keyboard play, duplicate/bonus feedback, save, completion, and collection', async ({ page }, info) => {

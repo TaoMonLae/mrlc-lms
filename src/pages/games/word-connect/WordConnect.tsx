@@ -5,6 +5,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { LEVELS, WORLDS, worldFor, type WordLevel } from './content';
 import { buildCrossword, emptyLevel, isComplete, revealHint, starsFor, submitWord, unlockedLevel, type LevelProgress } from './engine';
 import { useAdventure } from './useAdventure';
+import { GameLaunch } from '../GameLaunch';
 import { LetterWheel } from './LetterWheel';
 import './word-connect.css';
 
@@ -34,8 +35,9 @@ export default function WordConnect() {
   const words = LEVELS.flatMap(level => [...level.words.filter(w => progress.levels[level.id]?.found.includes(w.word)), ...level.bonus.filter(w => progress.levels[level.id]?.bonus.includes(w.word))]);
   const collected = [...new Map(words.map(word => [word.word, word])).values()];
   const stars = completed.reduce((sum, level) => sum + starsFor(progress.levels[level.id]), 0);
-  return <section className="wc-game wc-map-page">
-    <header className="wc-page-heading"><div><span className="wc-eyebrow"><Compass size={15} /> YOUR WORD JOURNEY</span><h1>Word Connect <span>Adventure</span></h1><p>Follow your curiosity. One word at a time.</p></div><button className="wc-outline-button" onClick={() => setCollection(true)}><BookOpen size={18} /> Word collection <span>{collected.length}</span></button></header>
+  return <GameLaunch game="wordConnect" title="Word Connect Adventure" action={
+    <button className="gh-back" type="button" onClick={() => setCollection(true)}><BookOpen size={18} /> Word collection <span>({collected.length})</span></button>
+  }><section className="wc-game wc-map-page">
     <SaveNotice error={saveError} />
     <div className="wc-stage-tabs" role="group" aria-label="Choose a vocabulary stage">{WORLDS.map((item, stageIndex) => {
       const cleared = item.levels.filter(level => isComplete(level, progress.levels[level.id])).length;
@@ -64,7 +66,7 @@ export default function WordConnect() {
       </aside>
     </div>
     <Dialog open={collection} onOpenChange={setCollection}><DialogContent className="wc-dialog wc-collection"><DialogTitle className="wc-dialog-title">Your word collection</DialogTitle><DialogDescription>{collected.length ? `${collected.length} words discovered. Keep their meanings close.` : 'Solve a puzzle to start your collection. Bonus words count too!'}</DialogDescription><div className="wc-collection-list">{collected.map(item => <article key={item.word}><h3>{item.word}</h3><p>{item.meaning}</p><small>{item.example}</small></article>)}</div></DialogContent></Dialog>
-  </section>;
+  </section></GameLaunch>;
 }
 
 export function WordConnectPlay() {

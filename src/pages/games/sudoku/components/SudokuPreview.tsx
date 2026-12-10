@@ -2,7 +2,7 @@ import React from "react";
 import { SimpleSudoku } from "@/src/lib/sudoku/engine/types";
 
 const GridLineX = ({ top, width, makeBold }: { top: number; width: number; makeBold: boolean }) => (
-  <div
+  <span
     className={`absolute left-0 h-px transform -translate-y-1/2 ${makeBold ? "bg-gray-400 dark:bg-gray-400" : "bg-gray-200 dark:bg-gray-600"}`}
     style={{
       width: `${width}%`,
@@ -12,7 +12,7 @@ const GridLineX = ({ top, width, makeBold }: { top: number; width: number; makeB
 );
 
 const GridLineY = ({ left, height, makeBold }: { left: number; height: number; makeBold: boolean }) => (
-  <div
+  <span
     className={`absolute top-0 w-px transform -translate-x-1/2 ${makeBold ? "bg-gray-400 dark:bg-gray-400" : "bg-gray-200 dark:bg-gray-600"}`}
     style={{
       height: `${height}%`,
@@ -24,7 +24,7 @@ const GridLineY = ({ left, height, makeBold }: { left: number; height: number; m
 const SudokuPreviewGrid = React.memo(
   ({ width, height, hideLeftRight = false }: { width: number; height: number; hideLeftRight?: boolean }) => {
     return (
-      <div>
+      <span>
         {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => {
           const hide = [0, 9].includes(i);
           if (hideLeftRight && hide) {
@@ -41,7 +41,7 @@ const SudokuPreviewGrid = React.memo(
           const makeBold = [3, 6].includes(i);
           return <GridLineY makeBold={makeBold} key={i} height={height} left={(i * height) / 9} />;
         })}
-      </div>
+      </span>
     );
   },
 );
@@ -64,24 +64,17 @@ export default class SudokuPreview extends React.PureComponent<{
     const xSection = height / 9;
     const ySection = width / 9;
 
-    const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-      if (event.key === "Enter") {
-        onClick();
-      }
-    };
-
     return (
-      <div
+      <button
+        type="button"
         aria-label={`Select sudoku ${id}`}
-        className="user-select-none hover:cursor-pointer group"
+        className="group block rounded-sm select-none"
         data-testid={`sudoku-preview-${id}`}
-        role="button"
-        tabIndex={id + 4}
         onClick={onClick}
-        onKeyDown={onKeyDown}
       >
-        <div
-          className="relative bg-gray-100 dark:bg-gray-700 rounded-sm"
+        <span
+          className="relative block rounded-sm bg-gray-100 dark:bg-gray-700"
+          aria-hidden="true"
           style={{
             height: containerHeight,
             width: containerWidth,
@@ -90,18 +83,18 @@ export default class SudokuPreview extends React.PureComponent<{
           }}
         >
           <SudokuPreviewGrid width={width} height={height} hideLeftRight />
-          <div
+          <span
             className="pointer-events-none absolute z-10 top-0.5 left-1 font-bold text-black dark:text-white opacity-30 select-none"
             style={{ fontSize: size / 8 }}
           >
             {id}
-          </div>
+          </span>
           {sudoku.map((row, y) => {
             return (
-              <div key={y}>
+              <span key={y}>
                 {row.map((n, x) => {
                   return n !== 0 ? (
-                    <div
+                    <span
                       key={x}
                       className="text-black dark:text-white"
                       style={{
@@ -112,17 +105,17 @@ export default class SudokuPreview extends React.PureComponent<{
                       }}
                     >
                       {n}
-                    </div>
+                    </span>
                   ) : null;
                 })}
-              </div>
+              </span>
             );
           })}
           {this.props.darken ? (
-            <div className="absolute z-20 top-0 left-0 w-full h-full bg-black opacity-20 group-hover:opacity-0 transition-opacity duration-300" />
+            <span className="absolute z-20 top-0 left-0 w-full h-full bg-black opacity-20 group-hover:opacity-0 group-focus-visible:opacity-0 motion-safe:transition-opacity" />
           ) : null}
-        </div>
-      </div>
+        </span>
+      </button>
     );
   }
 }

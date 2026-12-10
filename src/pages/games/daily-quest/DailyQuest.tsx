@@ -15,6 +15,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useNavigate } from 'react-router';
+import { GameLaunch } from '../GameLaunch';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -63,20 +64,19 @@ const MODE_DETAILS: Record<DailyQuestMode, {
 
 function StatsStrip({ data }: { data: DailyQuestPayload }) {
   const stats = [
-    { label: 'Current streak', value: `${data.stats.currentStreak} days`, icon: Flame, color: 'text-orange-500' },
-    { label: 'Best streak', value: `${data.stats.bestStreak} days`, icon: Trophy, color: 'text-amber-500' },
-    { label: 'Total XP', value: data.stats.totalXp.toLocaleString(), icon: Star, color: 'text-violet-500' },
+    { label: 'Current streak', value: `${data.stats.currentStreak} days`, icon: Flame },
+    { label: 'Best streak', value: `${data.stats.bestStreak} days`, icon: Trophy },
+    { label: 'Total XP', value: data.stats.totalXp.toLocaleString(), icon: Star },
   ];
   return (
-    <div className="grid grid-cols-3 gap-2 sm:gap-4">
-      {stats.map((stat) => (
-        <div key={stat.label} className="rounded-2xl border border-white/15 bg-white/10 p-3 text-center backdrop-blur sm:p-4">
-          <stat.icon className={`mx-auto h-5 w-5 ${stat.color}`} />
-          <p className="mt-2 text-lg font-black text-white sm:text-xl">{stat.value}</p>
-          <p className="text-[10px] font-bold uppercase tracking-wider text-violet-100/75 sm:text-xs">{stat.label}</p>
+    <dl className="mb-6 grid grid-cols-3 gap-2 sm:gap-4" aria-label="Daily Quest statistics">
+      {stats.map(({ label, value, icon: Icon }) => (
+        <div key={label} className="gl-panel text-center">
+          <dt className="text-sm font-semibold text-muted-foreground"><Icon className="mx-auto mb-2 size-5 text-primary" aria-hidden="true" /> {label}</dt>
+          <dd className="mt-1 text-lg font-bold tabular-nums sm:text-xl">{value}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   );
 }
 
@@ -168,36 +168,12 @@ export default function DailyQuestPage() {
       { mode: 'CHALLENGE' as const, questionCount: 7 },
     ];
     return (
-      <div className="mx-auto max-w-5xl space-y-6 pb-10">
-        <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-violet-700 via-indigo-700 to-sky-700 p-6 shadow-xl shadow-violet-950/15 sm:p-9">
-          <div aria-hidden="true" className="absolute -right-16 -top-20 h-64 w-64 rounded-full bg-white/10 blur-2xl" />
-          <div aria-hidden="true" className="absolute -bottom-24 -left-12 h-56 w-56 rounded-full bg-fuchsia-400/15 blur-2xl" />
-          <div className="relative">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="-ml-3 mb-5 text-white/80 hover:bg-white/10 hover:text-white"
-              onClick={() => navigate(-1)}
-            >
-              <ArrowLeft className="h-4 w-4" /> Back
-            </Button>
-            <div className="grid gap-8 lg:grid-cols-[1.35fr_1fr] lg:items-end">
-              <div>
-                <Badge className="border-white/20 bg-white/15 text-white">
-                  <Sparkles className="mr-1 h-3.5 w-3.5" /> New quest every day
-                </Badge>
-                <h1 className="mt-4 text-3xl font-black tracking-tight text-white sm:text-5xl">
-                  Today&apos;s English Word Quest
-                </h1>
-                <p className="mt-4 max-w-2xl text-sm leading-6 text-violet-100 sm:text-base">
-                  Build your vocabulary with words from the Everyday, Academic,
-                  Word Power, and Advanced English courses.
-                </p>
-              </div>
-              <StatsStrip data={data} />
-            </div>
-          </div>
-        </section>
+      <GameLaunch
+        game="daily"
+        title="Today’s English Word Quest"
+        description="Build your vocabulary with a fresh daily challenge using words from the Everyday, Academic, Word Power, and Advanced English courses."
+      >
+        <StatsStrip data={data} />
 
         <section>
           <div className="mb-4">
@@ -231,14 +207,14 @@ export default function DailyQuestPage() {
                     <Badge variant="secondary">{questionCount} questions</Badge>
                   </div>
                   <p className="mt-2 text-sm leading-6 text-slate-600 dark:text-slate-300">{details.description}</p>
-                  <p className="mt-4 text-xs font-bold uppercase tracking-wider text-slate-400">{details.time}</p>
+                  <p className="mt-4 text-sm font-semibold text-muted-foreground">{details.time}</p>
                 </button>
               );
             })}
           </div>
           <Button
             size="lg"
-            className="mt-6 w-full bg-violet-600 font-bold hover:bg-violet-700 sm:w-auto sm:min-w-56"
+            className="gl-submit mt-6 w-full sm:w-auto"
             disabled={starting}
             onClick={startQuest}
           >
@@ -246,7 +222,7 @@ export default function DailyQuestPage() {
             Start {MODE_DETAILS[mode].title} Quest
           </Button>
         </section>
-      </div>
+      </GameLaunch>
     );
   }
 
@@ -257,27 +233,27 @@ export default function DailyQuestPage() {
     return (
       <div className="mx-auto grid min-h-[70vh] max-w-3xl place-items-center pb-10">
         <Card className="w-full overflow-hidden rounded-3xl border-0 bg-white text-center shadow-2xl dark:bg-surface-indigo">
-          <div className="bg-gradient-to-br from-violet-700 via-indigo-700 to-sky-700 px-6 py-10 text-white">
+          <div className="bg-sidebar px-6 py-10 text-sidebar-foreground">
             <div className="mx-auto grid h-24 w-24 place-items-center rounded-full bg-white/15 ring-8 ring-white/10">
               <Trophy className="h-12 w-12 text-amber-300" />
             </div>
-            <p className="mt-6 text-sm font-bold uppercase tracking-[0.25em] text-violet-100">Quest complete</p>
+            <p className="mt-6 text-sm font-bold uppercase tracking-[0.25em] text-amber-300">Quest complete</p>
             <h1 className="mt-2 text-4xl font-black">You showed up and learned!</h1>
-            <p className="mt-3 text-violet-100">Come back tomorrow for fresh English words.</p>
+            <p className="mt-3">Come back tomorrow for fresh English words.</p>
           </div>
           <div className="p-6 sm:p-8">
             <div className="grid grid-cols-3 gap-3">
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-surface-raised/60">
                 <p className="text-2xl font-black text-slate-900 dark:text-white">{percent}%</p>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Score</p>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Score</p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-surface-raised/60">
-                <p className="text-2xl font-black text-violet-600">+{session.pointsEarned}</p>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">XP</p>
+                <p className="text-2xl font-black text-primary">+{session.pointsEarned}</p>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">XP</p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-surface-raised/60">
                 <p className="text-2xl font-black text-orange-500">{data.stats.currentStreak}</p>
-                <p className="text-xs font-bold uppercase tracking-wider text-slate-400">Day streak</p>
+                <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">Day streak</p>
               </div>
             </div>
             <p className="mt-6 text-sm text-slate-600 dark:text-slate-300">
@@ -316,9 +292,9 @@ export default function DailyQuestPage() {
       </div>
 
       <Card className="overflow-hidden rounded-3xl border-slate-200 bg-white shadow-xl shadow-slate-950/5 dark:border-surface-raised dark:bg-surface-indigo">
-        <div className="border-b border-slate-100 bg-gradient-to-r from-violet-50 to-sky-50 p-5 dark:border-surface-raised dark:from-violet-950/30 dark:to-sky-950/20 sm:p-7">
+        <div className="border-b border-border bg-muted p-5 sm:p-7">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge className="bg-violet-600 text-white">{item.subject}</Badge>
+            <Badge>{item.subject}</Badge>
             <Badge variant="outline">{item.difficulty}</Badge>
             {item.isReview && (
               <Badge className="bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
@@ -326,9 +302,9 @@ export default function DailyQuestPage() {
               </Badge>
             )}
           </div>
-          <p className="mt-3 text-xs font-bold uppercase tracking-wider text-slate-400">{item.sourceLabel}</p>
+          <p className="mt-3 text-xs font-bold uppercase tracking-wider text-muted-foreground">{item.sourceLabel}</p>
           {item.passageText && (
-            <blockquote className="mt-5 rounded-xl border-l-4 border-violet-400 bg-white/75 p-4 text-sm leading-6 text-slate-700 dark:bg-surface-raised/70 dark:text-slate-200">
+            <blockquote className="mt-5 rounded-xl border border-border bg-card p-4 text-sm leading-6 text-card-foreground">
               {item.passageText}
             </blockquote>
           )}
