@@ -23,6 +23,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
 import { apiGet } from "../../lib/api";
+import { toMinutes } from "../../lib/timetable";
 import { sendOrQueueMutation } from "../../lib/offlineQueue";
 
 interface RosterStudent { id: string; name: string; studentId: string; photo?: string | null; }
@@ -82,10 +83,9 @@ export default function TeacherAttendance() {
   // scheduled sessions today start in session mode instead of choosing.
   useEffect(() => {
     if (initialSessionId) return;
-    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    apiGet<TimetableSession[]>(`/api/timetable?dayOfWeek=${dayNames[new Date().getDay()]}`)
+    apiGet<TimetableSession[]>(`/api/timetable?date=${localToday()}&scheduleType=CLASS`)
       .then((r) => {
-        const todays = (r ?? []).filter((s) => s.scheduleType === 'CLASS' && s.status === 'ACTIVE');
+        const todays = (r ?? []).filter((s) => s.status !== 'CANCELLED');
         if (todays.length > 0) setMode('session');
       })
       .catch(() => {});
@@ -109,13 +109,11 @@ export default function TeacherAttendance() {
     if (mode !== 'session') return;
     const controller = new AbortController();
     setSessions([]); setSessionError('');
-    const date = new Date(`${sessionDate}T00:00:00`);
-    const days = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    if (Number.isNaN(date.getTime())) return;
-    apiGet<TimetableSession[]>(`/api/timetable?dayOfWeek=${days[date.getDay()]}`, { signal: controller.signal })
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(sessionDate)) return;
+    apiGet<TimetableSession[]>(`/api/timetable?date=${encodeURIComponent(sessionDate)}&scheduleType=CLASS`, { signal: controller.signal })
       .then(r => {
         if (controller.signal.aborted) return;
-        const list = (r ?? []).filter(s => s.scheduleType === 'CLASS' && s.status === 'ACTIVE');
+        const list = (r ?? []).filter(s => s.status !== 'CANCELLED').sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
         setSessions(list);
         setSelectedSession(prev => list.some(s => s.id === prev) ? prev : list[0]?.id || '');
       }).catch(() => { if (!controller.signal.aborted) setSessionError('Could not load scheduled sessions.'); });

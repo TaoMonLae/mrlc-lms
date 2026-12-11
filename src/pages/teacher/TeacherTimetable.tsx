@@ -12,7 +12,7 @@ import {
 import { apiGet } from '../../lib/api';
 import {
   TIMETABLE_DAYS, addCalendarDays, csvCell, formatTimetableDay,
-  formatTimetableRange, isSameLocalDate, layoutTimetableDay, mondayOfWeek,
+  formatTimetableRange, isClosedClass, isHolidayEntry, isSameLocalDate, layoutTimetableDay, mondayOfWeek,
   occursOn, timetableEntryTitle, toMinutes, type DayOfWeek, type TimetableEntry,
 } from '../../lib/timetable';
 
@@ -27,7 +27,8 @@ function normalizeEntry(entry: TimetableEntry): TimetableEntry {
   return { ...entry, dayOfWeek: API_DAY[String(entry.dayOfWeek).toUpperCase()] || entry.dayOfWeek };
 }
 
-function teachingTone(entry: TimetableEntry) {
+function teachingTone(entry: TimetableEntry, closed = false) {
+  if (closed) return 'border-border bg-muted/50 text-muted-foreground';
   if (entry.status === 'CANCELLED') return 'border-academic-coral bg-academic-coral/10';
   if (entry.status === 'SUBSTITUTED') return 'border-academic-gold bg-academic-gold/14';
   return 'border-academic-teal bg-card';
@@ -72,25 +73,31 @@ export default function TeacherTimetable() {
   );
 
   const weekEntries = useMemo(
-    () => TEACHING_DAYS.map((day, index) => schedule.filter((entry) => (
-      entry.dayOfWeek === day
-      && occursOn(entry, weekDates[index])
+    () => TEACHING_DAYS.map((_, index) => schedule.filter((entry) => (
+      occursOn(entry, weekDates[index])
       && (typeFilter === 'ALL' || (entry.scheduleType || 'CLASS') === typeFilter)
       && (statusFilter === 'ALL' || (entry.status || 'ACTIVE') === statusFilter)
     ))),
     [schedule, statusFilter, typeFilter, weekDates],
   );
+  const closedIds = useMemo(() => new Set(weekEntries.flatMap((entries, index) => entries
+    .filter((entry) => isClosedClass(entry, schedule, weekDates[index]))
+    .map((entry) => `${entry.id}:${index}`))), [schedule, weekDates, weekEntries]);
+  const isClosedOn = (entry: TimetableEntry, index: number) => closedIds.has(`${entry.id}:${index}`);
+  const runs = (entry: TimetableEntry, index: number) => entry.status !== 'CANCELLED' && !isClosedOn(entry, index);
   const allVisible = weekEntries.flat();
   const displayedDays = view === 'day' ? [selectedDay] : TEACHING_DAYS;
   const displayedIndexes = displayedDays.map((day) => TEACHING_DAYS.indexOf(day));
-  const displayedEntries = displayedIndexes.map((index) => weekEntries[index]);
+  const displayedEntries = displayedIndexes.map((index) => weekEntries[index].filter((entry) => !isHolidayEntry(entry)));
+  const displayedHolidays = displayedIndexes.map((index) => weekEntries[index].filter(isHolidayEntry));
+  const timedVisible = allVisible.filter((entry) => !isHolidayEntry(entry));
 
-  const minHour = allVisible.length ? Math.floor(Math.min(...allVisible.map((entry) => toMinutes(entry.startTime))) / 60) : 8;
-  const maxHour = allVisible.length ? Math.ceil(Math.max(...allVisible.map((entry) => toMinutes(entry.endTime))) / 60) : 16;
+  const minHour = timedVisible.length ? Math.floor(Math.min(...timedVisible.map((entry) => toMinutes(entry.startTime))) / 60) : 8;
+  const maxHour = timedVisible.length ? Math.ceil(Math.max(...timedVisible.map((entry) => toMinutes(entry.endTime))) / 60) : 16;
   const gridHeight = Math.max(1, maxHour - minHour) * 60 * PX_PER_MINUTE;
   const hours = Array.from({ length: Math.max(1, maxHour - minHour) + 1 }, (_, index) => minHour + index);
-  const weeklyHours = allVisible
-    .filter((entry) => entry.status !== 'CANCELLED' && ['CLASS', 'EXAM'].includes(entry.scheduleType || 'CLASS'))
+  const weeklyHours = weekEntries
+    .flatMap((entries, index) => entries.filter((entry) => runs(entry, index) && ['CLASS', 'EXAM'].includes(entry.scheduleType || 'CLASS')))
     .reduce((sum, entry) => sum + Math.max(0, toMinutes(entry.endTime) - toMinutes(entry.startTime)) / 60, 0);
   const activeClasses = new Set(allVisible.map((entry) => entry.classId).filter(Boolean)).size;
   const exceptionCount = allVisible.filter((entry) => entry.status !== 'ACTIVE' || (entry.scheduleType && entry.scheduleType !== 'CLASS')).length;
@@ -103,12 +110,12 @@ export default function TeacherTimetable() {
     const nowMinutes = today.getHours() * 60 + today.getMinutes();
     for (let index = firstDay; index < TEACHING_DAYS.length; index += 1) {
       const candidate = weekEntries[index]
-        .filter((entry) => entry.status !== 'CANCELLED' && (!currentWeek || index !== todayIndex || toMinutes(entry.startTime) >= nowMinutes))
+        .filter((entry) => runs(entry, index) && ['CLASS', 'EXAM', 'MEETING'].includes(entry.scheduleType || 'CLASS') && (!currentWeek || index !== todayIndex || toMinutes(entry.startTime) >= nowMinutes))
         .sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime))[0];
       if (candidate) return { entry: candidate, date: weekDates[index] };
     }
     return null;
-  }, [weekEntries, weekDates, weekStart]);
+  }, [weekEntries, weekDates, weekStart, closedIds]);
 
   const exportCsv = () => {
     const rows = allVisible.map((entry) => {
@@ -147,7 +154,7 @@ export default function TeacherTimetable() {
 
       <section className="grid border border-foreground bg-card sm:grid-cols-2 xl:grid-cols-4" aria-label="Teaching week summary">
         <Measure label="Teaching load" value={`${weeklyHours.toFixed(1)}h`} note="Classes and exams in view" />
-        <Measure label="Sessions" value={String(allVisible.length)} note="Matching this date window" />
+        <Measure label="Sessions" value={String(timedVisible.length)} note="Matching this date window" />
         <Measure label="Active classes" value={String(activeClasses)} note="Distinct class groups" />
         <Measure label="Exceptions" value={String(exceptionCount)} note="Changes or non-class items" attention={exceptionCount > 0} />
       </section>
@@ -188,12 +195,12 @@ export default function TeacherTimetable() {
                 {displayedDays.map((day, position) => {
                   const index = displayedIndexes[position];
                   const today = isSameLocalDate(weekDates[index], new Date());
-                  return <div key={day} className={`border-r border-border px-3 py-3 last:border-r-0 ${today ? 'bg-academic-gold/22' : ''}`}><div className="flex items-baseline justify-between"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{day.slice(0, 3)}</span><span className="font-mono text-sm font-semibold">{formatTimetableDay(weekDates[index])}</span></div><p className="mt-2 text-[11px] text-muted-foreground">{displayedEntries[position].length} sessions</p></div>;
+                  return <div key={day} className={`border-r border-border px-3 py-3 last:border-r-0 ${today ? 'bg-academic-gold/22' : ''}`}><div className="flex items-baseline justify-between"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{day.slice(0, 3)}</span><span className="font-mono text-sm font-semibold">{formatTimetableDay(weekDates[index])}</span></div><p className="mt-2 text-[11px] text-muted-foreground">{displayedEntries[position].length} sessions</p>{displayedHolidays[position].map((holiday) => <p key={holiday.id} className="mt-2 border-l-[3px] border-academic-coral bg-academic-coral/10 px-2 py-1"><span className="block font-mono text-[10px] uppercase tracking-[0.1em]">{holiday.status === 'CANCELLED' ? 'Holiday cancelled' : 'School holiday'}</span><span className={`block truncate text-xs font-semibold ${holiday.status === 'CANCELLED' ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(holiday)}</span></p>)}</div>;
                 })}
               </div>
               <div className="grid" style={{ gridTemplateColumns: `70px repeat(${displayedDays.length}, minmax(0, 1fr))` }}>
-                <div className="relative border-r border-foreground" style={{ height: gridHeight }}>{hours.map((hour) => <span key={hour} className="absolute right-3 -translate-y-1/2 font-mono text-[11px] text-muted-foreground" style={{ top: (hour - minHour) * 60 }}>{String(hour).padStart(2, '0')}:00</span>)}</div>
-                {displayedDays.map((day, position) => <div key={day} className="relative border-r border-border last:border-r-0" style={{ height: gridHeight }}>{hours.slice(1).map((hour) => <span key={hour} className="absolute inset-x-0 border-t border-border/65" style={{ top: (hour - minHour) * 60 }} />)}{layoutTimetableDay(displayedEntries[position]).map(({ entry, lane, lanes }) => { const top = (toMinutes(entry.startTime) - minHour * 60) * PX_PER_MINUTE; const height = Math.max(40, (toMinutes(entry.endTime) - toMinutes(entry.startTime)) * PX_PER_MINUTE - 2); return <button key={entry.id} type="button" onClick={() => entry.classId && navigate(`/teacher/classes/${entry.classId}`)} disabled={!entry.classId} className={`absolute overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 text-left transition-colors hover:bg-accent/45 disabled:cursor-default ${teachingTone(entry)}`} style={{ top, height, left: `${lane * (100 / lanes)}%`, width: `${100 / lanes}%` }}><p className="font-mono text-[11px] text-muted-foreground">{entry.startTime}–{entry.endTime}</p><p className={`mt-1 truncate text-xs font-semibold ${entry.status === 'CANCELLED' ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</p>{height >= 70 && <><p className="mt-1 truncate text-[11px] text-muted-foreground">{entry.className || 'School item'}</p><p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted-foreground"><MapPin className="h-3 w-3" />{entry.room || 'No room'}</p></>}</button>; })}</div>)}
+                <div className="relative border-r border-foreground" style={{ height: gridHeight }}>{hours.map((hour, position) => <span key={hour} className={`absolute right-3 font-mono text-[11px] text-muted-foreground ${position === 0 ? 'translate-y-1' : position === hours.length - 1 ? '-translate-y-full' : '-translate-y-1/2'}`} style={{ top: (hour - minHour) * 60 }}>{String(hour).padStart(2, '0')}:00</span>)}</div>
+                {displayedDays.map((day, position) => <div key={day} className={`relative border-r border-border last:border-r-0 ${displayedHolidays[position].some((holiday) => holiday.status !== 'CANCELLED') ? 'bg-muted/45' : ''}`} style={{ height: gridHeight }}>{hours.slice(1).map((hour) => <span key={hour} className="absolute inset-x-0 border-t border-border/65" style={{ top: (hour - minHour) * 60 }} />)}{layoutTimetableDay(displayedEntries[position]).map(({ entry, lane, lanes }) => { const closed = isClosedOn(entry, displayedIndexes[position]); const top = (toMinutes(entry.startTime) - minHour * 60) * PX_PER_MINUTE; const height = Math.max(40, (toMinutes(entry.endTime) - toMinutes(entry.startTime)) * PX_PER_MINUTE - 2); return <button key={entry.id} type="button" onClick={() => entry.classId && navigate(`/teacher/classes/${entry.classId}`)} disabled={!entry.classId} className={`absolute overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 text-left transition-colors hover:bg-accent/45 disabled:cursor-default ${teachingTone(entry, closed)}`} style={{ top, height, left: `${lane * (100 / lanes)}%`, width: `${100 / lanes}%` }}><p className="font-mono text-[11px] text-muted-foreground">{entry.startTime}–{entry.endTime}</p><p className={`mt-1 truncate text-xs font-semibold ${entry.status === 'CANCELLED' || closed ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</p>{height >= 70 && <><p className="mt-1 truncate text-[11px] text-muted-foreground">{closed ? 'Holiday · no class' : entry.className || 'School item'}</p><p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted-foreground"><MapPin className="h-3 w-3" />{entry.room || 'No room'}</p></>}</button>; })}</div>)}
               </div>
             </div>
           </div>
@@ -207,7 +214,7 @@ export default function TeacherTimetable() {
         </section>
         <section className="border border-foreground bg-card">
           <header className="border-b border-foreground px-5 py-4"><p className="font-mono text-[11px] uppercase tracking-[0.12em] text-academic-teal">Workload reading</p><h2 className="mt-1 text-lg font-semibold">What this week means</h2></header>
-          <div className="grid sm:grid-cols-3"><Interpretation label="Teaching days" value={String(weekEntries.filter((entries) => entries.some((entry) => entry.status !== 'CANCELLED')).length)} note="Days with active duty" /><Interpretation label="Earliest start" value={allVisible.length ? allVisible.reduce((earliest, entry) => entry.startTime < earliest ? entry.startTime : earliest, allVisible[0].startTime) : '—'} note="Across visible records" /><Interpretation label="Latest finish" value={allVisible.length ? allVisible.reduce((latest, entry) => entry.endTime > latest ? entry.endTime : latest, allVisible[0].endTime) : '—'} note="Across visible records" /></div>
+          <div className="grid sm:grid-cols-3"><Interpretation label="Teaching days" value={String(weekEntries.filter((entries, index) => entries.some((entry) => runs(entry, index) && (entry.scheduleType || 'CLASS') !== 'HOLIDAY')).length)} note="Days with active duty" /><Interpretation label="Earliest start" value={timedVisible.length ? timedVisible.reduce((earliest, entry) => toMinutes(entry.startTime) < toMinutes(earliest) ? entry.startTime : earliest, timedVisible[0].startTime) : '—'} note="Across visible records" /><Interpretation label="Latest finish" value={timedVisible.length ? timedVisible.reduce((latest, entry) => toMinutes(entry.endTime) > toMinutes(latest) ? entry.endTime : latest, timedVisible[0].endTime) : '—'} note="Across visible records" /></div>
         </section>
       </div>
 

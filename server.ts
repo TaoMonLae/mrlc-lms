@@ -104,6 +104,7 @@ import { evaluateStudentGameAccess, registerGameControlRoutes } from "./gameCont
 import cookieParser from "cookie-parser";
 import { BADGE_CATALOG, getBadgeLevel } from "./lib/badges";
 import { roleHasPermission, type Permission, type UserRole } from "./shared/permissions";
+import { checkScheduleDates, closesClass, closureOn, isDateKey, normalizeClockTime, normalizeDayOfWeek, occursOnDateKey, schedulesCanCoincide, toDateKey, weekdayOfKey } from "./shared/timetableCalendar";
 import { isExternalLearnerApiRequestAllowed } from "./shared/externalLearnerAccess";
 import { isLanguageQuestAvatarId } from "./shared/languageQuestAvatars";
 import { canCurateSocialContent, canViewSocialAudience, normaliseSocialRetentionDays } from "./shared/socialPolicy";
@@ -1663,8 +1664,8 @@ export const schemas = {
     academicYear: optStr,
     term: optStr,
     dayOfWeek: z.enum(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]),
-    startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm"),
-    endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm"),
+    startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").transform(normalizeClockTime),
+    endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").transform(normalizeClockTime),
     room: nullableStr,
     scheduleType: z.enum(["CLASS", "HOLIDAY", "SPECIAL_EVENT", "EXAM", "MEETING"]).optional(),
     recurrence: z.enum(["ONCE", "WEEKLY", "BIWEEKLY"]).optional(),
@@ -1686,8 +1687,8 @@ export const schemas = {
     academicYear: optStr,
     term: optStr,
     dayOfWeek: z.enum(["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]).optional(),
-    startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").optional(),
-    endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").optional(),
+    startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").transform(normalizeClockTime).optional(),
+    endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, "must be HH:mm").transform(normalizeClockTime).optional(),
     room: nullableStr,
     scheduleType: z.enum(["CLASS", "HOLIDAY", "SPECIAL_EVENT", "EXAM", "MEETING"]).optional(),
     recurrence: z.enum(["ONCE", "WEEKLY", "BIWEEKLY"]).optional(),
@@ -7616,6 +7617,27 @@ async function startServer() {
   const activeTeacherNamesForEntries = (entries: any[]) => loadActiveTimetableTeacherNames(
     entries.flatMap((entry) => [entry.teacherId, entry.substituteTeacherId]),
   );
+  const timetableTeacherId = async (userId: string) => (await prisma.teacher.findUnique({ where: { userId }, select: { id: true } }))?.id ?? null;
+  const TEACHER_WRITABLE_TYPES = ["CLASS", "EXAM", "MEETING"];
+  const teacherMayWrite = (teacherId: string | null, entry: any) => Boolean(teacherId)
+    && TEACHER_WRITABLE_TYPES.includes(entry.scheduleType || "CLASS")
+    && (entry.teacherId === teacherId || entry.substituteTeacherId === teacherId);
+  const timetableWriteDenied = async (jwtUser: JwtPayload, ...entries: any[]) => {
+    if (jwtUser.role === "ADMIN") return null;
+    const teacherId = await timetableTeacherId(jwtUser.userId);
+    return entries.every((entry) => teacherMayWrite(teacherId, entry))
+      ? null
+      : "Teachers can only change class, exam and meeting items that they teach. Ask an administrator to change school-wide dates or another teacher's schedule.";
+  };
+  const prepareScheduleDates = (candidate: any) => {
+    const issue = checkScheduleDates(candidate);
+    if (issue) return { error: `${issue.field}: ${issue.message}` };
+    if ((candidate.recurrence || "WEEKLY") === "ONCE") {
+      const key = toDateKey(candidate.eventDate)!;
+      return { dates: { dayOfWeek: weekdayOfKey(key), eventDate: key, effectiveFrom: null, effectiveUntil: null } };
+    }
+    return { dates: { dayOfWeek: candidate.dayOfWeek, eventDate: null, effectiveFrom: toDateKey(candidate.effectiveFrom), effectiveUntil: toDateKey(candidate.effectiveUntil) } };
+  };
   const findTimetableConflicts = async (entry: any, ignoreId?: string) => {
     if (entry.scheduleType && entry.scheduleType !== "CLASS" && entry.scheduleType !== "EXAM" && entry.scheduleType !== "MEETING") {
       return [];
@@ -7631,12 +7653,16 @@ async function startServer() {
     });
     return sameDay
       .filter((candidate: any) => rangesOverlap(entry.startTime, entry.endTime, candidate.startTime, candidate.endTime))
+      .filter((candidate: any) => schedulesCanCoincide(entry, candidate))
       .flatMap((candidate: any) => {
         const conflicts: string[] = [];
-        if (entry.teacherId && candidate.teacherId === entry.teacherId) conflicts.push(`Teacher conflict with ${candidate.className || candidate.classId}`);
-        if (entry.substituteTeacherId && candidate.teacherId === entry.substituteTeacherId) conflicts.push(`Substitute teacher conflict with ${candidate.className || candidate.classId}`);
-        if (entry.classId && candidate.classId === entry.classId) conflicts.push(`Class conflict with ${candidate.subjectName || candidate.subjectId}`);
-        if (entry.room && candidate.room && candidate.room.toLowerCase() === entry.room.toLowerCase()) conflicts.push(`Room conflict with ${candidate.className || candidate.classId}`);
+        const type = String(candidate.scheduleType || "CLASS").replaceAll("_", " ").toLowerCase();
+        const when = `${toDateKey(candidate.eventDate) || `${candidate.dayOfWeek}s`} ${candidate.startTime}–${candidate.endTime}`;
+        const label = `${[candidate.className, candidate.subjectName].filter(Boolean).join(" ") || candidate.notes || type} (${when})`;
+        if (entry.teacherId && candidate.teacherId === entry.teacherId) conflicts.push(`Teacher conflict with ${label}`);
+        if (entry.substituteTeacherId && candidate.teacherId === entry.substituteTeacherId) conflicts.push(`Substitute teacher conflict with ${label}`);
+        if (entry.classId && candidate.classId === entry.classId) conflicts.push(`Class conflict with ${label}`);
+        if (entry.room && candidate.room && candidate.room.toLowerCase() === entry.room.toLowerCase()) conflicts.push(`Room conflict with ${label}`);
         return conflicts.map((message) => ({ entryId: candidate.id, message }));
       });
   };
@@ -7648,7 +7674,16 @@ async function startServer() {
 
   app.get("/api/timetable", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const { classId, teacherId, academicYear, term, status, scheduleType } = req.query as Record<string, string | undefined>;
+    const { classId, teacherId, academicYear, term, status, scheduleType, date, dayOfWeek, includeClosed } = req.query as Record<string, string | undefined>;
+    if (date !== undefined && !isDateKey(date)) {
+      res.status(400).json({ error: "date must be a real date in YYYY-MM-DD format" });
+      return;
+    }
+    const day = dayOfWeek ? normalizeDayOfWeek(dayOfWeek) : null;
+    if (dayOfWeek && !day) {
+      res.status(400).json({ error: "dayOfWeek must be a day name such as Monday" });
+      return;
+    }
     try {
       const where: any = {
         ...(classId ? { classId } : {}),
@@ -7657,6 +7692,7 @@ async function startServer() {
         ...(term ? { term } : {}),
         ...(status && status !== "all" ? { status } : {}),
         ...(scheduleType && scheduleType !== "all" ? { scheduleType } : {}),
+        ...(day && !date ? { dayOfWeek: day } : {}),
       };
 
       if (jwtUser.role === "TEACHER") {
@@ -7665,7 +7701,14 @@ async function startServer() {
           res.json([]);
           return;
         }
-        where.OR = [{ teacherId: teacher.id }, { substituteTeacherId: teacher.id }];
+        const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
+        where.OR = [
+          { teacherId: teacher.id },
+          { substituteTeacherId: teacher.id },
+          { classId: null, scheduleType: { in: ["HOLIDAY", "SPECIAL_EVENT"] } },
+          { classId: null, teacherId: null, scheduleType: "MEETING" },
+          ...(teacherClassIds.length ? [{ classId: { in: teacherClassIds }, scheduleType: { in: ["HOLIDAY", "SPECIAL_EVENT"] } }] : []),
+        ];
       }
       if (jwtUser.role === "STUDENT") {
         const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId } });
@@ -7673,13 +7716,29 @@ async function startServer() {
           res.json([]);
           return;
         }
-        where.OR = [{ classId: student.classId }, { scheduleType: { in: ["HOLIDAY", "SPECIAL_EVENT"] } }];
+        where.OR = [
+          { classId: student.classId },
+          { classId: null, scheduleType: { in: ["HOLIDAY", "SPECIAL_EVENT"] } },
+        ];
       }
 
-      const entries = await timetableDb.timetableEntry.findMany({
+      let entries = await timetableDb.timetableEntry.findMany({
         where,
         orderBy: [{ dayOfWeek: "asc" }, { startTime: "asc" }],
       });
+      if (date) {
+        entries = entries.filter((entry: any) => occursOnDateKey(entry, date));
+        const holidays = (await timetableDb.timetableEntry.findMany({
+          where: { scheduleType: "HOLIDAY", status: { not: "CANCELLED" } },
+        })).filter((entry: any) => occursOnDateKey(entry, date));
+        if (holidays.length) {
+          entries = entries.flatMap((entry: any) => {
+            const closure = closesClass(entry) ? closureOn(holidays, date, entry.classId) : null;
+            if (!closure) return [entry];
+            return includeClosed === "1" ? [{ ...entry, closedBy: { id: closure.id, title: closure.notes || "School holiday" } }] : [];
+          });
+        }
+      }
       const activeTeacherNames = await activeTeacherNamesForEntries(entries);
       res.json(entries.map((entry: any) => normalizeTimetableTeacherReferences(entry, activeTeacherNames)));
     } catch (err: any) {
@@ -7700,6 +7759,18 @@ async function startServer() {
       if (!entry) {
         res.status(404).json({ error: "Timetable entry not found" });
         return;
+      }
+      const jwtUser = (req as any).user as JwtPayload;
+      if (jwtUser.role === "GUARDIAN") {
+        res.status(403).json({ error: "Forbidden" });
+        return;
+      }
+      if (jwtUser.role === "STUDENT") {
+        const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId }, select: { classId: true } });
+        if (entry.classId && entry.classId !== student?.classId) {
+          res.status(404).json({ error: "Timetable entry not found" });
+          return;
+        }
       }
       const activeTeacherNames = await activeTeacherNamesForEntries([entry]);
       res.json(normalizeTimetableTeacherReferences(entry, activeTeacherNames));
@@ -7728,14 +7799,25 @@ async function startServer() {
       res.status(400).json({ error: "Substitute teacher must be different from the main teacher" });
       return;
     }
+    const prepared = prepareScheduleDates({ ...req.body, recurrence: req.body.recurrence || "WEEKLY" });
+    if (prepared.error) {
+      res.status(400).json({ error: prepared.error });
+      return;
+    }
     try {
       const candidate = {
         ...req.body,
+        ...prepared.dates,
         academicYear: req.body.academicYear || currentAcademicYear(),
         term: req.body.term || "Term 1",
         scheduleType,
         recurrence: req.body.recurrence || "WEEKLY",
       };
+      const denied = await timetableWriteDenied(jwtUser, candidate);
+      if (denied) {
+        res.status(403).json({ error: denied });
+        return;
+      }
       const activeTeacherNames = await loadActiveTimetableTeacherNames([
         candidate.teacherId,
         candidate.substituteTeacherId,
@@ -7810,7 +7892,18 @@ async function startServer() {
         res.status(404).json({ error: "Timetable entry not found" });
         return;
       }
-      const candidate = { ...current, ...req.body };
+      const merged = { ...current, ...req.body };
+      const prepared = prepareScheduleDates(merged);
+      if (prepared.error) {
+        res.status(400).json({ error: prepared.error });
+        return;
+      }
+      const candidate = { ...merged, ...prepared.dates };
+      const denied = await timetableWriteDenied(jwtUser, current, candidate);
+      if (denied) {
+        res.status(403).json({ error: denied });
+        return;
+      }
       if (["CLASS", "EXAM"].includes(candidate.scheduleType) && (!candidate.classId || !candidate.subjectId)) {
         res.status(400).json({ error: "classId and subjectId are required for class and exam schedules" });
         return;
@@ -7859,15 +7952,15 @@ async function startServer() {
             substituteTeacherName: activeTeacherNames.get(candidate.substituteTeacherId) || null,
             ...(req.body.academicYear !== undefined ? { academicYear: req.body.academicYear || null } : {}),
             ...(req.body.term !== undefined ? { term: req.body.term || null } : {}),
-            ...(req.body.dayOfWeek !== undefined ? { dayOfWeek: req.body.dayOfWeek } : {}),
+            dayOfWeek: candidate.dayOfWeek,
             ...(req.body.startTime !== undefined ? { startTime: req.body.startTime } : {}),
             ...(req.body.endTime !== undefined ? { endTime: req.body.endTime } : {}),
             ...(req.body.room !== undefined ? { room: req.body.room || null } : {}),
             ...(req.body.scheduleType !== undefined ? { scheduleType: req.body.scheduleType } : {}),
             ...(req.body.recurrence !== undefined ? { recurrence: req.body.recurrence } : {}),
-            ...(req.body.effectiveFrom !== undefined ? { effectiveFrom: parseScheduleDate(req.body.effectiveFrom) } : {}),
-            ...(req.body.effectiveUntil !== undefined ? { effectiveUntil: parseScheduleDate(req.body.effectiveUntil) } : {}),
-            ...(req.body.eventDate !== undefined ? { eventDate: parseScheduleDate(req.body.eventDate) } : {}),
+            effectiveFrom: parseScheduleDate(candidate.effectiveFrom),
+            effectiveUntil: parseScheduleDate(candidate.effectiveUntil),
+            eventDate: parseScheduleDate(candidate.eventDate),
             ...(req.body.status !== undefined ? { status: req.body.status } : {}),
             ...(req.body.cancellationReason !== undefined ? { cancellationReason: req.body.cancellationReason || null } : {}),
             ...(req.body.notes !== undefined ? { notes: req.body.notes || null } : {}),
@@ -7898,6 +7991,14 @@ async function startServer() {
       return;
     }
     const { id } = req.params;
+    if (jwtUser.role !== "ADMIN") {
+      const existing = await timetableDb.timetableEntry.findUnique({ where: { id } }).catch(() => null);
+      const denied = existing ? await timetableWriteDenied(jwtUser, existing) : null;
+      if (denied) {
+        res.status(403).json({ error: denied });
+        return;
+      }
+    }
     try {
       const current = await timetableDb.timetableEntry.findUnique({ where: { id } });
       if (!current) {
@@ -7943,6 +8044,14 @@ async function startServer() {
       return;
     }
     const { id } = req.params;
+    if (jwtUser.role !== "ADMIN") {
+      const existing = await timetableDb.timetableEntry.findUnique({ where: { id } }).catch(() => null);
+      const denied = existing ? await timetableWriteDenied(jwtUser, existing) : null;
+      if (denied) {
+        res.status(403).json({ error: denied });
+        return;
+      }
+    }
     try {
       const entry = await prisma.$transaction(async (tx) => {
         const entry = await tx.timetableEntry.update({
@@ -7971,6 +8080,14 @@ async function startServer() {
       return;
     }
     const { id } = req.params;
+    if (jwtUser.role !== "ADMIN") {
+      const existing = await timetableDb.timetableEntry.findUnique({ where: { id } }).catch(() => null);
+      const denied = existing ? await timetableWriteDenied(jwtUser, existing) : null;
+      if (denied) {
+        res.status(403).json({ error: denied });
+        return;
+      }
+    }
     try {
       await prisma.$transaction(async (tx) => {
         const entry = await tx.timetableEntry.delete({ where: { id } });

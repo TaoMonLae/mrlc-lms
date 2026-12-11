@@ -37,7 +37,7 @@ export default function FamilyToday({ overview, goTo }: Props) {
   const attendanceShared = can(overview, "ATTENDANCE");
   const showStudy = learning && overview.student.hasLmsAccount;
   const reviewedRows = overview.readiness.length;
-  const todaysClasses = overview.timetable.filter((slot) => slot.day === weekdayOf(today)).sort((a, b) => a.start.localeCompare(b.start));
+  const todaysClasses = overview.timetable.filter((slot) => slot.runsToday ?? slot.day === weekdayOf(today)).sort((a, b) => a.start.localeCompare(b.start));
   const stats = attendanceStats(overview.attendance);
   const readyCount = overview.readiness.filter((row) => ["READY", "TEST_SCHEDULED", "PASSED"].includes(row.status)).length;
   const passedCount = overview.readiness.filter((row) => row.status === "PASSED").length;
@@ -74,12 +74,13 @@ export default function FamilyToday({ overview, goTo }: Props) {
 
       <Panel title={<span>Today at school <span className="font-normal text-muted-foreground">· {dateLabel(new Date().toISOString(), { weekday: "long", day: "numeric", month: "long" })}</span></span>} id="today-title">
         {todayNotice && <p className="flex items-start gap-3 border-b border-border bg-accent/60 px-5 py-3 text-sm text-accent-foreground sm:px-6"><CalendarCheck2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>Your absence notice covers today ({labelOf(absenceTypes, todayNotice.type).toLowerCase()}, {plainDateLabel(todayNotice.startDate, { day: "numeric", month: "short" })} to {plainDateLabel(todayNotice.endDate, { day: "numeric", month: "short" })}).</span></p>}
+        {overview.closedToday && <p className="flex items-start gap-3 border-b border-border bg-accent/60 px-5 py-3 text-sm text-accent-foreground sm:px-6"><CalendarCheck2 className="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span>School is closed today: {overview.closedToday}.</span></p>}
         {todaysClasses.length ? <ol className="divide-y divide-border">
           {todaysClasses.map((slot) => <li key={slot.id} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-3 px-5 py-3 text-sm sm:px-6">
             <span className="font-medium tabular-nums text-muted-foreground">{slot.start}–{slot.end}</span>
             <span className="min-w-0"><span className="block font-semibold text-foreground">{slot.subject || "Class"}</span><span className="block truncate text-muted-foreground">{[slot.teacher, slot.room].filter(Boolean).join(" · ")}{slot.substituted && <span className="ml-1 font-medium text-warning">· cover teacher</span>}</span></span>
           </li>)}
-        </ol> : <EmptyLine>No classes are on the timetable today.</EmptyLine>}
+        </ol> : <EmptyLine>{overview.closedToday ? "No classes today." : "No classes are on the timetable today."}</EmptyLine>}
       </Panel>
 
       <Panel title="Coming up" id="coming-title" action={<button type="button" onClick={() => goTo("schedule")} className={linkButton}>Full schedule <ChevronRight className="size-4" aria-hidden="true" /></button>}>
