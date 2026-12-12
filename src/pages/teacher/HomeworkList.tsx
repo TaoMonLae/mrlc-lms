@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HomeworkFileLink } from "../../components/homework/HomeworkFileLink";
 import { Link, useLocation, useNavigate } from "react-router";
 import {
-  BookOpenCheck,
-  CalendarDays,
+  ArrowLeft,
+  ChevronRight,
   Paperclip,
   Plus,
   Search,
@@ -12,7 +12,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,7 +24,7 @@ import {
 } from "@/components/ui/select";
 import { usePermissions } from "../../lib/permissions";
 import { apiGet, apiSend } from "../../lib/api";
-import { formatDateOnly, localToday } from "../../lib/dates";
+import { displayDeadline, useSchoolToday } from "../../lib/workDeadlines";
 import {
   HOMEWORK_FILE_ACCEPT,
   removeUnusedHomeworkMedia,
@@ -35,10 +34,7 @@ import {
   HOMEWORK_MAX_MARKS,
   parseHomeworkMaxMarks,
 } from "../../../shared/homework";
-import {
-  HomeworkFocus,
-  HomeworkMasthead,
-} from "../../components/homework/HomeworkWorkspace";
+import { HomeworkMasthead } from "../../components/homework/HomeworkWorkspace";
 
 interface HomeworkRow {
   id: string;
@@ -53,6 +49,7 @@ interface HomeworkRow {
 }
 
 export default function HomeworkList() {
+  const today = useSchoolToday();
   const { isAdmin } = usePermissions();
   const location = useLocation();
   const navigate = useNavigate();
@@ -76,16 +73,17 @@ export default function HomeworkList() {
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<
+  const [chosenFilter, setFilter] = useState<
     "all" | "open" | "closed" | "past-due" | "review"
-  >("all");
+  >();
   const [contextClassId, setContextClassId] = useState(
     navigationState?.classId || "",
   );
   const [classFilter, setClassFilter] = useState(
     navigationState?.classId || "all",
   );
-  const [sort, setSort] = useState("due");
+  const [sort, setSort] = useState("review");
+  const loadRequest = useRef<AbortController | null>(null);
   const stagedUpload = useRef("");
   const mounted = useRef(true);
   const saveLock = useRef(false);
@@ -94,23 +92,31 @@ export default function HomeworkList() {
     instructions: prefill?.instructions || "",
     classId: classworkState?.classId || "",
     subjectId: "",
-    dueDate: localToday(),
+    dueDate: today,
     maxMarks: "",
     attachmentUrl: prefill?.attachmentUrl || "",
   });
 
   const load = () => {
+    loadRequest.current?.abort();
+    const request = new AbortController();
+    loadRequest.current = request;
     setLoading(true);
     setLoadError("");
-    apiGet<HomeworkRow[]>("/api/homework")
-      .then((data) => setRows(Array.isArray(data) ? data : []))
+    apiGet<HomeworkRow[]>("/api/homework", { signal: request.signal })
+      .then((data) => {
+        if (!request.signal.aborted) setRows(data);
+      })
       .catch((e: any) => {
+        if (request.signal.aborted) return;
         const message = e?.message || "Failed to load homework";
         setRows([]);
         setLoadError(message);
         toast.error(message);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!request.signal.aborted) setLoading(false);
+      });
   };
 
   useEffect(() => {
@@ -141,6 +147,7 @@ export default function HomeworkList() {
       .catch((e: any) => toast.error(e?.message || "Failed to load subjects"));
     return () => {
       mounted.current = false;
+      loadRequest.current?.abort();
       if (stagedUpload.current && !saveLock.current)
         void removeUnusedHomeworkMedia(stagedUpload.current).catch(() => {});
     };
@@ -177,18 +184,17 @@ export default function HomeworkList() {
         state: null,
       });
     }
-  }, [
-    location.pathname,
-    location.search,
-    navigate,
-    navigationState,
-  ]);
+  }, [location.pathname, location.search, navigate, navigationState]);
 
   const uploadAttachment = async (file: File) => {
+    if (saveLock.current || uploading) return;
     setUploading(true);
     try {
       const uploaded = await uploadHomeworkFile(file);
-      if (!mounted.current) { await removeUnusedHomeworkMedia(uploaded.url).catch(() => {}); return; }
+      if (!mounted.current) {
+        await removeUnusedHomeworkMedia(uploaded.url).catch(() => {});
+        return;
+      }
       const previous = stagedUpload.current;
       stagedUpload.current = uploaded.url;
       setForm((f) => ({ ...f, attachmentUrl: uploaded.url }));
@@ -203,21 +209,31 @@ export default function HomeworkList() {
   };
 
   const removeAttachment = async () => {
+    if (saveLock.current || uploading) return;
     const uploaded = stagedUpload.current;
     stagedUpload.current = "";
     setForm((current) => ({ ...current, attachmentUrl: "" }));
     if (uploaded) await removeUnusedHomeworkMedia(uploaded).catch(() => {});
   };
 
+  const openForm = () => {
+    const classId = classes.some((c) => c.id === classFilter)
+      ? classFilter
+      : "";
+    setForm((current) => ({ ...current, classId, dueDate: today }));
+    setShowForm(true);
+  };
+
   const closeForm = () => {
+    if (saveLock.current || uploading) return;
     void removeAttachment();
     setShowForm(false);
     setForm({
       title: "",
       instructions: "",
-      classId: contextClassId,
+      classId: "",
       subjectId: "",
-      dueDate: localToday(),
+      dueDate: today,
       maxMarks: "",
       attachmentUrl: "",
     });
@@ -227,6 +243,10 @@ export default function HomeworkList() {
     if (saveLock.current || uploading) return;
     if (!form.title.trim() || !form.classId || !form.dueDate) {
       toast.error("Title, class and due date are required");
+      return;
+    }
+    if (!classes.some((c) => c.id === form.classId)) {
+      toast.error("Choose an available class.");
       return;
     }
     if (parseHomeworkMaxMarks(form.maxMarks) === undefined) {
@@ -248,25 +268,32 @@ export default function HomeworkList() {
         attachmentUrl: form.attachmentUrl || null,
       });
       stagedUpload.current = "";
+      if (!mounted.current) return;
       toast.success("Homework assigned");
+      setQuery("");
+      setFilter("all");
       setShowForm(false);
       setForm({
         title: "",
         instructions: "",
-        classId: contextClassId,
+        classId: "",
         subjectId: "",
-        dueDate: localToday(),
+        dueDate: today,
         maxMarks: "",
         attachmentUrl: "",
       });
       if (contextClassId && form.classId === contextClassId)
-        navigate(`/classwork?class=${encodeURIComponent(contextClassId)}`);
+        navigate(`/classwork?class=${encodeURIComponent(contextClassId)}`, {
+          state: { showAllClasswork: true },
+          replace: true,
+        });
       else {
         setClassFilter(form.classId);
         load();
       }
     } catch (e: any) {
-      if (!mounted.current && stagedUpload.current) void removeUnusedHomeworkMedia(stagedUpload.current).catch(() => {});
+      if (!mounted.current && stagedUpload.current)
+        void removeUnusedHomeworkMedia(stagedUpload.current).catch(() => {});
       toast.error(e.message || "Failed to create homework");
     } finally {
       saveLock.current = false;
@@ -274,118 +301,103 @@ export default function HomeworkList() {
     }
   };
 
-  const summarize = (r: HomeworkRow) => {
-    const total = r.class._count.students;
-    const submitted = r.submissions.filter((s) => s.status !== "REDO").length;
-    const marked = r.submissions.filter((s) => s.status === "MARKED").length;
-    return { total, submitted, marked };
-  };
-
-  const filteredRows = useMemo(
-    () =>
-      rows
-        .filter((row) => {
-          const searchText =
-            `${row.title} ${row.class.name} ${row.subject?.name ?? ""}`.toLowerCase();
-          if (query.trim() && !searchText.includes(query.trim().toLowerCase()))
-            return false;
-          const pastDue =
-            row.status === "OPEN" && row.dueDate.slice(0, 10) < localToday();
-          if (filter === "open" && row.status !== "OPEN") return false;
-          if (filter === "closed" && row.status !== "CLOSED") return false;
-          if (filter === "past-due" && !pastDue) return false;
-          if (
-            filter === "review" &&
-            !row.submissions.some((s) => s.status === "SUBMITTED")
-          )
-            return false;
-          if (classFilter !== "all" && row.class.id !== classFilter)
-            return false;
-          return true;
-        })
-        .sort((a, b) =>
-          sort === "review"
-            ? b.submissions.filter((s) => s.status === "SUBMITTED").length -
-              a.submissions.filter((s) => s.status === "SUBMITTED").length
-            : a.dueDate.localeCompare(b.dueDate),
-        ),
-    [filter, query, rows, classFilter, sort],
+  const classOptions = Array.from(
+    new Map(
+      [...rows.map((r) => r.class), ...classes].map((c) => [c.id, c]),
+    ).values(),
   );
-  const summaryRows = rows.filter(
-    (row) => classFilter === "all" || row.class.id === classFilter,
-  );
-  const reviewCount = summaryRows.reduce(
-    (sum, row) =>
-      sum + row.submissions.filter((s) => s.status === "SUBMITTED").length,
-    0,
-  );
+  const filter =
+    chosenFilter ??
+    (rows.some(
+      (row) =>
+        (classFilter === "all" || row.class.id === classFilter) &&
+        row.submissions.some((s) => s.status === "SUBMITTED"),
+    )
+      ? "review"
+      : "all");
+  const groups = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const matching = rows
+      .filter((r) => {
+        if (classFilter !== "all" && r.class.id !== classFilter) return false;
+        return `${r.title} ${r.class.name} ${r.subject?.name ?? ""}`
+          .toLowerCase()
+          .includes(needle);
+      })
+      .map((r) => {
+        const pending = r.submissions.filter(
+          (s) => s.status === "SUBMITTED",
+        ).length;
+        const marked = r.submissions.filter(
+          (s) => s.status === "MARKED",
+        ).length;
+        const pastDue = r.status === "OPEN" && r.dueDate.slice(0, 10) < today;
+        return { row: r, pending, marked, pastDue };
+      });
+    const entries = matching
+      .filter(
+        ({ row, pending, pastDue }) =>
+          filter === "all" ||
+          (filter === "review" && pending > 0) ||
+          (filter === "past-due" && pastDue) ||
+          row.status === filter.toUpperCase(),
+      )
+      .sort(
+        (a, b) =>
+          (sort === "review" ? b.pending - a.pending : 0) ||
+          a.row.dueDate.localeCompare(b.row.dueDate) ||
+          a.row.title.localeCompare(b.row.title),
+      );
+    const pending = entries.filter((item) => item.pending);
+    const count = pending.reduce((sum, item) => sum + item.pending, 0);
+    if (entries.length && sort === "due" && filter !== "review")
+      return [{ title: "By deadline", entries }];
+    return [
+      {
+        title: `${count} submission${count === 1 ? "" : "s"} to review`,
+        entries: pending,
+      },
+      {
+        title: "No pending reviews",
+        entries: entries.filter((item) => !item.pending),
+      },
+    ].filter((group) => group.entries.length);
+  }, [filter, query, rows, classFilter, sort, today]);
 
   return (
     <div className="hw-workspace hw-teacher-desk">
       {contextClassId && (
         <Link
           to={`/classwork?class=${encodeURIComponent(contextClassId)}`}
-          className="mb-4 inline-flex items-center text-sm text-aubergine-600 hover:underline dark:text-aubergine-300"
+          className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
         >
-          ← Back to classwork
+          <ArrowLeft size={15} /> Back to classwork
         </Link>
       )}
       <HomeworkMasthead
-        audience="Teacher desk"
         title="Homework"
-        description="Your assignments and submission queue. Only you and admins can manage your homework."
+        description={
+          isAdmin ? "Assignments from all teachers" : "Assignments you manage"
+        }
         action={
           <Button
             className="hw-primary"
             disabled={saving || uploading}
-            onClick={() => (showForm ? closeForm() : setShowForm(true))}
+            onClick={() => (showForm ? closeForm() : openForm())}
           >
-            <Plus className="mr-2 h-4 w-4" />{" "}
-            {showForm ? "Cancel" : "Assign Homework"}
+            {showForm ? <X size={16} /> : <Plus size={16} />}
+            {showForm ? "Cancel" : "Assign homework"}
           </Button>
         }
       />
-      {!loading && !loadError && (
-        <HomeworkFocus
-          eyebrow="Your marking desk"
-          title={
-            reviewCount
-              ? `${reviewCount} submission${reviewCount === 1 ? "" : "s"} ready for your attention.`
-              : "No submissions waiting for review."
-          }
-        >
-          <div>
-            <strong>
-              {summaryRows.filter((row) => row.status === "OPEN").length}
-            </strong>
-            Open assignments
-          </div>
-          <Button
-            variant="outline"
-            onClick={() => {
-              setFilter("review");
-              setQuery("");
-              setSort("review");
-            }}
-            disabled={!reviewCount}
-          >
-            View review queue →
-          </Button>
-        </HomeworkFocus>
-      )}
-
       {showForm && (
-        <div className="hw-composer space-y-4">
-          <div>
-            <p className="hw-eyebrow">Create an assignment</p>
-            <h2 className="mt-2 text-xl font-semibold">
-              Start with a clear brief
-            </h2>
-          </div>
+        <fieldset disabled={saving} className="hw-composer space-y-4">
+          <h2 className="text-lg font-semibold">New assignment</h2>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="space-y-2 md:col-span-2">
               <Label htmlFor="homework-title">Title *</Label>
               <Input
+                autoFocus
                 id="homework-title"
                 maxLength={200}
                 value={form.title}
@@ -396,6 +408,7 @@ export default function HomeworkList() {
             <div className="space-y-2">
               <Label>Class *</Label>
               <Select
+                disabled={saving}
                 value={form.classId}
                 onValueChange={(v) => setForm({ ...form, classId: v })}
               >
@@ -414,6 +427,7 @@ export default function HomeworkList() {
             <div className="space-y-2">
               <Label>Subject</Label>
               <Select
+                disabled={saving}
                 value={form.subjectId || "none"}
                 onValueChange={(v) =>
                   setForm({ ...form, subjectId: v === "none" ? "" : v })
@@ -490,8 +504,7 @@ export default function HomeworkList() {
                 ))}
               </div>
               <p className="text-xs text-muted-foreground">
-                Starters fill an empty brief; your existing instructions stay
-                untouched.
+                Choose a starter or write your own instructions.
               </p>
               <Textarea
                 aria-label="Assignment instructions"
@@ -512,7 +525,7 @@ export default function HomeworkList() {
                     ? "Linked E-Book"
                     : "Worksheet attachment"}
               </Label>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3">
                 {form.attachmentUrl.startsWith("/news/") ||
                 form.attachmentUrl.startsWith("/elibrary/") ? (
                   <Button
@@ -530,7 +543,7 @@ export default function HomeworkList() {
                     type="file"
                     accept={HOMEWORK_FILE_ACCEPT}
                     className="max-w-full text-sm"
-                    disabled={uploading}
+                    disabled={uploading || saving}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       e.currentTarget.value = "";
@@ -543,7 +556,7 @@ export default function HomeworkList() {
                     href={form.attachmentUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="flex items-center gap-1 text-xs text-aubergine-600 underline"
+                    className="flex items-center gap-1 text-xs text-primary underline"
                   >
                     <Paperclip className="h-3 w-3" />
                     {form.attachmentUrl.startsWith("/news/")
@@ -559,7 +572,7 @@ export default function HomeworkList() {
                     variant="ghost"
                     size="sm"
                     onClick={removeAttachment}
-                    disabled={uploading}
+                    disabled={uploading || saving}
                     aria-label="Remove attachment"
                   >
                     <X className="h-4 w-4" />
@@ -583,65 +596,66 @@ export default function HomeworkList() {
               )}
             </Button>
           </div>
-        </div>
+        </fieldset>
       )}
 
-      {!loading && rows.length > 0 && (
-        <div className="hw-toolbar">
-          <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              aria-label="Search assignments"
-              className="pl-9"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search homework, class or subject"
-            />
-          </div>
-          <Select
-            value={filter}
-            onValueChange={(value) => setFilter(value as typeof filter)}
-          >
-            <SelectTrigger
-              aria-label="Assignment status"
-              className="w-full sm:w-44"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All homework</SelectItem>
-              <SelectItem value="review">Needs review</SelectItem>
-              <SelectItem value="open">Open</SelectItem>
-              <SelectItem value="past-due">Past due</SelectItem>
-              <SelectItem value="closed">Closed</SelectItem>
-            </SelectContent>
-          </Select>
-          <select
-            aria-label="Filter by class"
-            value={classFilter}
-            onChange={(e) => setClassFilter(e.target.value)}
-          >
-            <option value="all">All classes</option>
-            {Array.from(
-              new Map(rows.map((row) => [row.class.id, row.class])).values(),
-            ).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
+      {!loading && rows.length > 0 && !showForm && (
+        <>
+          <nav className="work-tabs" aria-label="Assignment status">
+            {(
+              [
+                ["review", "Review queue"],
+                ["all", "All work"],
+                ["open", "Open"],
+                ["past-due", "Past due"],
+                ["closed", "Closed"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+              >
+                {label}
+              </button>
             ))}
-          </select>
-          <select
-            aria-label="Sort assignments"
-            value={sort}
-            onChange={(e) => setSort(e.target.value)}
-          >
-            <option value="due">Deadline first</option>
-            <option value="review">Most to review</option>
-          </select>
-        </div>
+          </nav>
+          <div className="hw-toolbar">
+            <div className="hw-search relative flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                aria-label="Search assignments"
+                className="pl-9"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search homework, class or subject"
+              />
+            </div>
+            <select
+              aria-label="Filter by class"
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+            >
+              <option value="all">All classes</option>
+              {classOptions.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Sort assignments"
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+            >
+              <option value="due">Deadline first</option>
+              <option value="review">Most to review</option>
+            </select>
+          </div>
+        </>
       )}
 
-      {loading ? (
+      {showForm ? null : loading ? (
         <p className="py-14 text-center text-sm text-muted-foreground">
           Loading homework…
         </p>
@@ -656,14 +670,18 @@ export default function HomeworkList() {
         </div>
       ) : rows.length === 0 ? (
         <p className="rounded-sm border border-dashed border-border py-16 text-center text-sm text-muted-foreground">
-          No homework assigned yet. Use “Assign Homework” to create the first
+          No homework assigned yet. Use “Assign homework” to create the first
           one.
         </p>
       ) : (
-        <div className="hw-assignment-list">
-          {filteredRows.length === 0 && (
+        <div className="work-list">
+          {groups.length === 0 && (
             <div className="rounded-sm border border-dashed border-border py-12 text-center text-sm text-muted-foreground">
-              <p>No homework matches these filters.</p>
+              <p>
+                {filter === "review" && !query.trim()
+                  ? "No submissions waiting for review."
+                  : "No homework matches these filters."}
+              </p>
               <Button
                 className="mt-3"
                 variant="outline"
@@ -672,75 +690,81 @@ export default function HomeworkList() {
                   setQuery("");
                   setFilter("all");
                   setClassFilter("all");
-                  setSort("due");
+                  setSort("review");
                 }}
               >
                 Clear filters
               </Button>
             </div>
           )}
-          {filteredRows.map((r) => {
-            const { total, submitted, marked } = summarize(r);
-            // Compare calendar dates (not instants) so a homework due "today"
-            // doesn't flip to overdue at UTC midnight, hours before the end
-            // of the day in the user's own timezone (e.g. Myanmar, UTC+6:30).
-            const overdue =
-              r.dueDate.slice(0, 10) < localToday() && r.status === "OPEN";
-            return (
-              <Link
-                key={r.id}
-                to={`/teacher/homework/${r.id}`}
-                className="hw-assignment"
-              >
-                <div className="hw-date">
-                  <span>Due</span>
-                  <strong>{r.dueDate.slice(8, 10)}</strong>
-                  <span>{r.dueDate.slice(0, 7)}</span>
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <h3>{r.title}</h3>
-                    {r.status === "CLOSED" && (
-                      <Badge variant="secondary">Closed</Badge>
-                    )}
-                    {overdue && (
-                      <Badge className="bg-rose-500 text-white">Past due</Badge>
-                    )}
-                  </div>
-                  <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    <span>{r.class.name}</span>
-                    {r.subject && <span>· {r.subject.name}</span>}
-                    <span className="flex items-center gap-1">
-                      <CalendarDays className="h-3 w-3" /> due{" "}
-                      {formatDateOnly(r.dueDate)}
-                    </span>
-                    {r.maxMarks != null && <span>· {r.maxMarks} marks</span>}
-                  </p>
-                </div>
-                <div>
-                  <div className="hw-progress-copy">
-                    <span>
-                      {submitted}/{total} submitted
-                    </span>
-                    <span>{marked} marked</span>
-                  </div>
-                  <div className="hw-progress" aria-hidden="true">
-                    <span
-                      style={{
-                        width: `${total ? Math.min(100, (submitted / total) * 100) : 0}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="hw-review-link">
-                    {r.submissions.some((s) => s.status === "SUBMITTED")
-                      ? `${r.submissions.filter((s) => s.status === "SUBMITTED").length} to review`
-                      : "View assignment"}{" "}
-                    <span aria-hidden="true">↗</span>
-                  </p>
-                </div>
-              </Link>
-            );
-          })}
+          {groups.map((group) => (
+            <section key={group.title}>
+              <div className="work-group-title">
+                <h2>{group.title}</h2>
+                <span>
+                  {group.entries.length}{" "}
+                  {group.entries.length === 1 ? "assignment" : "assignments"}
+                </span>
+              </div>
+              {group.entries.map(({ row, pending, marked, pastDue }) => {
+                const submitted = pending + marked;
+                const total = row.class._count.students;
+                const path = `/teacher/homework/${row.id}`;
+                const state = contextClassId
+                  ? { classId: row.class.id }
+                  : undefined;
+                return (
+                  <article key={row.id} className="hw-assignment">
+                    <div>
+                      <h3>
+                        <Link to={path} state={state}>
+                          {row.title}
+                        </Link>
+                      </h3>
+                      <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <span>{row.class.name}</span>
+                        {row.subject && <span>{row.subject.name}</span>}
+                        <time
+                          dateTime={row.dueDate}
+                          className={pastDue ? "work-late" : ""}
+                        >
+                          {pastDue ? "Past due" : "Due"}{" "}
+                          {displayDeadline(row.dueDate)}
+                        </time>
+                        {row.maxMarks != null && (
+                          <span>{row.maxMarks} marks</span>
+                        )}
+                        {row.status === "CLOSED" && <strong>Closed</strong>}
+                      </p>
+                    </div>
+                    <div>
+                      <div className="hw-progress-copy">
+                        <span>
+                          {submitted}/{total} submitted
+                        </span>
+                        <span>{marked} marked</span>
+                      </div>
+                      <div className="hw-progress" aria-hidden="true">
+                        <span
+                          style={{
+                            width: `${total ? Math.min(100, (submitted / total) * 100) : 0}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <Link
+                      className="hw-review-link"
+                      to={pending ? `${path}?review=pending` : path}
+                      state={state}
+                    >
+                      {pending ? `Review ${pending}` : "View assignment"}{" "}
+                      <ChevronRight size={16} />
+                    </Link>
+                  </article>
+                );
+              })}
+            </section>
+          ))}
         </div>
       )}
     </div>

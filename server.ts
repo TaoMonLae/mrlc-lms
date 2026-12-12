@@ -46,7 +46,7 @@ import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, type Prisma, type Role } from "@prisma/client";
+import { PrismaClient, type Homework, type Prisma, type Role } from "@prisma/client";
 import dotenv from "dotenv";
 import { spawn } from "child_process";
 import { ZipArchive } from "archiver";
@@ -159,7 +159,14 @@ import {
 } from "./shared/gradebook";
 import {
   HOMEWORK_MAX_MARKS,
+  homeworkDueDay,
+  homeworkMarksConflict,
+  homeworkOnTime,
+  homeworkReviewConflict,
+  homeworkSubmissionMatches,
   parseHomeworkMaxMarks,
+  parseHomeworkScore,
+  studentHomeworkHref,
 } from "./shared/homework";
 import { homeworkTeacherScope, ownsHomework } from "./shared/homeworkAccess";
 import {
@@ -5209,19 +5216,21 @@ async function startServer() {
     });
     const now = new Date();
     if (preference.homeworkReminders && student.classId) {
-      const deadline = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+      const today = homeworkDueDay(now);
+      const deadline = new Date(today.getTime() + 48 * 60 * 60 * 1000);
       const due = await prisma.homework.findMany({
         where: {
-          classId: student.classId, status: "OPEN", dueDate: { gte: now, lte: deadline },
+          classId: student.classId, status: "OPEN", dueDate: { gte: today, lte: deadline },
           submissions: { none: { studentId: student.id } },
         },
         include: { subject: { select: { name: true } } },
+        orderBy: { dueDate: "asc" },
         take: 20,
       });
       await Promise.all(due.map((homework) => ensureNotification({
         userId, type: "HOMEWORK_DUE", title: "Homework due soon",
-        message: `${homework.title}${homework.subject?.name ? ` · ${homework.subject.name}` : ""} is due ${homework.dueDate.toLocaleDateString()}.`,
-        href: "/student/homework", sourceId: `homework-due:${homework.id}`,
+        message: `${homework.title}${homework.subject?.name ? ` · ${homework.subject.name}` : ""} is due ${homework.dueDate.toLocaleDateString("en-GB", { timeZone: "UTC" })}.`,
+        href: studentHomeworkHref(homework.id), sourceId: `homework-due:${homework.id}`,
       })));
     }
     if (preference.resultNotifications || preference.homeworkReminders) {
@@ -5242,7 +5251,7 @@ async function startServer() {
           message: submission.status === "REDO"
             ? `${submission.homework.title} was returned with feedback. Please update and resubmit it.`
             : `${submission.homework.title} has been marked${submission.score == null ? "." : `: ${submission.score} points.`}`,
-          href: "/student/homework", sourceId: `homework-result:${submission.id}:${submission.updatedAt.getTime()}`,
+          href: studentHomeworkHref(submission.homeworkId), sourceId: `homework-result:${submission.id}:${submission.updatedAt.getTime()}`,
         })),
         ...attempts.map((attempt) => ensureNotification({
           userId, type: "EXAM_RESULT", title: "Exam result released",
@@ -5308,7 +5317,7 @@ async function startServer() {
       });
       const eligibleClassIds = [...new Set(students.map((student) => student.classId).filter(Boolean))] as string[];
       const homeworks = eligibleClassIds.length ? await prisma.homework.findMany({
-        where: { classId: { in: eligibleClassIds }, dueDate: { gte: since, lt: new Date() } },
+        where: { classId: { in: eligibleClassIds }, dueDate: { gte: since, lt: homeworkDueDay() } },
         select: { id: true, classId: true },
       }) : [];
       const result = students.map((student) => {
@@ -11857,7 +11866,7 @@ async function startServer() {
       }).length;
       const homeworkCount = student.homeworkSubmissions.length;
       const onTimeHomeworkCount = student.homeworkSubmissions.filter(hs => {
-        return hs.submittedAt <= new Date(hs.homework.dueDate);
+        return homeworkOnTime(hs.submittedAt, hs.homework.dueDate);
       }).length;
       const gedPassedCount = student.gedReadiness.filter(r => r.status === 'PASSED').length;
       const gedReadyCount = student.gedReadiness.filter(r => r.status === 'READY' || r.status === 'PASSED').length;
@@ -14532,6 +14541,24 @@ async function startServer() {
   const HOMEWORK_FEEDBACK_MAX = 5_000;
   const HOMEWORK_RESOURCE_URL = /^\/(?:news\/[0-9a-f-]{36}|elibrary\/[0-9a-f-]{36}\/read)$/i;
 
+  class HomeworkWriteError extends Error {
+    constructor(readonly status: number, message: string) { super(message); }
+  }
+
+  const lockHomework = async (tx: Prisma.TransactionClient, id: string) => {
+    const [homework] = await tx.$queryRaw<Homework[]>`SELECT * FROM "Homework" WHERE "id" = ${id} FOR UPDATE`;
+    if (!homework) throw new HomeworkWriteError(404, "Homework not found");
+    return homework;
+  };
+
+  const homeworkResourceAvailable = async (url: string) => {
+    const [, kind, id] = url.split("/");
+    if (kind === "news") {
+      return !!await prisma.newsArticle.findFirst({ where: { id, source: { enabled: true } }, select: { id: true } });
+    }
+    return !!await prisma.ebook.findFirst({ where: { id, visibility: { in: ["ALL", "STUDENTS"] } }, select: { id: true } });
+  };
+
   const parseHomeworkAttachmentUrl = (value: unknown, allowResourceLink: boolean): string | null => {
     if (value === null || value === undefined || value === "") return null;
     const uploaded = parseHomeworkMediaUrl(value);
@@ -14578,9 +14605,16 @@ async function startServer() {
 
   /** The requesting teacher's record, or null. */
   const ownTeacher = (userId: string) => prisma.teacher.findUnique({ where: { userId } });
-  const canManageHomework = async (actor: JwtPayload, homework: { teacherId: string; classId: string }) => {
-    const teacher = await prisma.teacher.findUnique({ where: { id: homework.teacherId }, select: { userId: true } });
-    return ownsHomework(actor, teacher?.userId) && await canManageExamClass(actor, homework.classId);
+  const canManageHomework = async (actor: JwtPayload, homework: { teacherId: string; classId: string }, db: Pick<PrismaClient, "teacher"> = prisma) => {
+    const teacher = await db.teacher.findUnique({ where: { id: homework.teacherId }, select: { userId: true } });
+    return ownsHomework(actor, teacher?.userId) && await canManageExamClass(actor, homework.classId, db);
+  };
+  const lockManagedHomework = async (tx: Prisma.TransactionClient, id: string, actor: JwtPayload) => {
+    const homework = await lockHomework(tx, id);
+    if (!await canManageHomework(actor, homework, tx)) {
+      throw new HomeworkWriteError(403, "Only the homework owner or admin can manage this assignment");
+    }
+    return homework;
   };
 
   // Upload an attachment (teacher worksheet or student photo of paper work).
@@ -14647,13 +14681,14 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     const { title, instructions, classId, subjectId, dueDate, maxMarks, attachmentUrl } = req.body || {};
-    const cleanTitle = String(title ?? "").trim();
+    const cleanTitle = typeof title === "string" ? title.trim() : "";
     const due = parseHomeworkDueDate(dueDate);
     const parsedMaxMarks = parseHomeworkMaxMarks(maxMarks);
     const parsedAttachment = parseHomeworkAttachmentUrl(attachmentUrl, true);
     if (!cleanTitle || typeof classId !== "string" || !due) { res.status(400).json({ error: "Title, class and a valid due date are required" }); return; }
     if (cleanTitle.length > HOMEWORK_TITLE_MAX) { res.status(400).json({ error: `Title must be ${HOMEWORK_TITLE_MAX} characters or fewer` }); return; }
-    if (String(instructions ?? "").length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
+    if (instructions != null && typeof instructions !== "string") { res.status(400).json({ error: "Instructions must be text" }); return; }
+    if (instructions?.length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
     if (parsedMaxMarks === undefined) { res.status(400).json({ error: `Max marks must be greater than 0 and no more than ${HOMEWORK_MAX_MARKS.toLocaleString()}` }); return; }
     if (attachmentUrl && !parsedAttachment) { res.status(400).json({ error: "Invalid homework attachment" }); return; }
     try {
@@ -14685,6 +14720,10 @@ async function startServer() {
       if (!teacher) { res.status(400).json({ error: "No teacher profile available to own this homework" }); return; }
 
       if (parsedAttachment && parseHomeworkMediaUrl(parsedAttachment) && !await homeworkFilesExist([parsedAttachment])) { res.status(400).json({ error: "The uploaded worksheet is missing. Please upload it again." }); return; }
+      if (parsedAttachment && HOMEWORK_RESOURCE_URL.test(parsedAttachment) && !await homeworkResourceAvailable(parsedAttachment)) {
+        res.status(400).json({ error: "Choose a reading that students can open" });
+        return;
+      }
       const created = await hw().create({
         data: {
           title: cleanTitle,
@@ -14720,17 +14759,22 @@ async function startServer() {
         if (classId && !classIds.includes(classId)) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
         where.classId = classId || { in: classIds };
       }
-      const rows = await hw().findMany({
+      const rows = await prisma.homework.findMany({
         where,
         include: {
           class: { select: { id: true, name: true, _count: { select: { students: true } } } },
           subject: { select: { id: true, name: true } },
           teacher: { include: { user: { select: { firstName: true, lastName: true } } } },
-          submissions: { select: { id: true, status: true, submittedAt: true } },
+          submissions: { select: { id: true, status: true, submittedAt: true, student: { select: { classId: true } } } },
         },
         orderBy: { dueDate: "desc" },
       });
-      res.json(rows);
+      res.json(rows.map(row => ({
+        ...row,
+        submissions: row.submissions
+          .filter(submission => submission.student.classId === row.classId)
+          .map(({ student, ...submission }) => submission),
+      })));
     } catch (err: any) {
       if (err?.code === "P2021" || err?.code === "P2022") { res.status(503).json({ error: "Homework needs its database update. Deploy pending migrations." }); return; }
       logger.error("Error listing homework:", err);
@@ -14743,7 +14787,7 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const row = await hw().findUnique({
+      const row = await prisma.homework.findUnique({
         where: { id: req.params.id },
         include: {
           class: { select: { id: true, name: true, students: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } } }, orderBy: { studentCode: "asc" } } } },
@@ -14760,7 +14804,8 @@ async function startServer() {
         res.status(403).json({ error: "Only the homework owner or admin can access this assignment" });
         return;
       }
-      res.json(row);
+      const roster = new Set(row.class.students.map(student => student.id));
+      res.json({ ...row, submissions: row.submissions.filter(submission => roster.has(submission.studentId)) });
     } catch (err) {
       logger.error("Error fetching homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -14776,14 +14821,15 @@ async function startServer() {
       const existing = await hw().findUnique({ where: { id: req.params.id } });
       if (!existing) { res.status(404).json({ error: "Homework not found" }); return; }
       if (!(await canManageHomework(jwtUser, existing))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      const data: any = {};
+      const data: Partial<Pick<Homework, "title" | "instructions" | "attachmentUrl" | "subjectId" | "dueDate" | "maxMarks" | "status">> = {};
       if (b.title !== undefined) {
-        const title = String(b.title).trim();
+        const title = typeof b.title === "string" ? b.title.trim() : "";
         if (!title) { res.status(400).json({ error: "Title is required" }); return; }
         if (title.length > HOMEWORK_TITLE_MAX) { res.status(400).json({ error: `Title must be ${HOMEWORK_TITLE_MAX} characters or fewer` }); return; }
         data.title = title;
       }
       if (b.instructions !== undefined) {
+        if (b.instructions != null && typeof b.instructions !== "string") { res.status(400).json({ error: "Instructions must be text" }); return; }
         const instructions = String(b.instructions ?? "").trim();
         if (instructions.length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
         data.instructions = instructions || null;
@@ -14801,6 +14847,10 @@ async function startServer() {
           return;
         }
         if (attachment && parseHomeworkMediaUrl(attachment) && !await homeworkFilesExist([attachment])) { res.status(400).json({ error: "Worksheet file is missing. Upload it again." }); return; }
+        if (attachment && attachment !== existing.attachmentUrl && HOMEWORK_RESOURCE_URL.test(attachment) && !await homeworkResourceAvailable(attachment)) {
+          res.status(400).json({ error: "Choose a reading that students can open" });
+          return;
+        }
         data.attachmentUrl = attachment;
       }
       if (b.subjectId !== undefined) {
@@ -14818,21 +14868,6 @@ async function startServer() {
       if (b.maxMarks !== undefined) {
         const maxMarks = parseHomeworkMaxMarks(b.maxMarks);
         if (maxMarks === undefined) { res.status(400).json({ error: `Max marks must be greater than 0 and no more than ${HOMEWORK_MAX_MARKS.toLocaleString()}` }); return; }
-        if (maxMarks === null && existing.gradeItemId) {
-          res.status(409).json({ error: "Max marks cannot be removed after this homework has been synced to the gradebook" });
-          return;
-        }
-        if (maxMarks !== null) {
-          const highestScore = await hwSub().findFirst({
-            where: { homeworkId: existing.id, status: "MARKED", score: { not: null } },
-            orderBy: { score: "desc" },
-            select: { score: true },
-          });
-          if (highestScore?.score != null && highestScore.score > maxMarks) {
-            res.status(409).json({ error: `Max marks cannot be lower than the current highest score (${highestScore.score})` });
-            return;
-          }
-        }
         data.maxMarks = maxMarks;
       }
       if (b.status !== undefined) {
@@ -14840,10 +14875,22 @@ async function startServer() {
         data.status = b.status;
       }
       const updated = await prisma.$transaction(async (tx) => {
-        const row = await (tx as any).homework.update({ where: { id: req.params.id }, data });
-        if (existing.gradeItemId) {
+        const current = await lockHomework(tx, existing.id);
+        if (existing.updatedAt.getTime() !== current.updatedAt.getTime()) {
+          throw new HomeworkWriteError(409, "This homework changed. Refresh the assignment before saving.");
+        }
+        if (data.maxMarks !== undefined) {
+          const highest = await tx.homeworkSubmission.aggregate({
+            where: { homeworkId: current.id, status: "MARKED" },
+            _max: { score: true },
+          });
+          const conflict = homeworkMarksConflict(data.maxMarks, highest._max.score, !!current.gradeItemId);
+          if (conflict) throw new HomeworkWriteError(409, conflict);
+        }
+        const row = await tx.homework.update({ where: { id: current.id }, data });
+        if (row.gradeItemId) {
           await tx.gradeItem.updateMany({
-            where: { id: existing.gradeItemId },
+            where: { id: row.gradeItemId },
             data: {
               title: `Homework: ${row.title}`,
               maxMarks: row.maxMarks,
@@ -14861,6 +14908,7 @@ async function startServer() {
         `Homework '${updated.title}' updated.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(updated);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error updating homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -14870,36 +14918,28 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const existing = await hw().findUnique({
-        where: { id: req.params.id },
-        include: {
-          submissions: {
-            select: {
-              attachmentUrl: true,
-              attachments: { select: { url: true } },
-            },
-          },
-        },
+      const existing = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        const submissions = await tx.homeworkSubmission.findMany({
+          where: { homeworkId: homework.id },
+          select: { attachmentUrl: true, attachments: { select: { url: true } } },
+        });
+        if (homework.gradeItemId) await tx.gradeItem.deleteMany({ where: { id: homework.gradeItemId } });
+        await tx.classworkPlacement.deleteMany({ where: { classId: homework.classId, sourceType: "HOMEWORK", sourceId: homework.id } });
+        await tx.videoLearning.updateMany({ where: { homeworkId: homework.id }, data: { homeworkId: null } });
+        await tx.homework.delete({ where: { id: homework.id } });
+        return { ...homework, submissions };
       });
-      if (!existing) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, existing))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      await prisma.$transaction(async (tx) => {
-        if (existing.gradeItemId) await tx.gradeItem.deleteMany({ where: { id: existing.gradeItemId } });
-        await (tx as any).homework.delete({ where: { id: req.params.id } });
-      });
-      await Promise.all([
-        deleteHomeworkMediaIfUnreferenced(existing.attachmentUrl),
-        ...existing.submissions.map((submission: any) => deleteHomeworkMediaIfUnreferenced(submission.attachmentUrl)),
-        ...existing.submissions.flatMap((submission: any) =>
-          submission.attachments.map((attachment: any) =>
-            deleteHomeworkMediaIfUnreferenced(attachment.url),
-          ),
-        ),
+      const urls = new Set([
+        existing.attachmentUrl,
+        ...existing.submissions.flatMap(submission => [submission.attachmentUrl, ...submission.attachments.map(file => file.url)]),
       ]);
+      await Promise.all([...urls].map(deleteHomeworkMediaIfUnreferenced));
       await createAuditLog(jwtUser.userId, jwtUser.email, "DELETE", "HOMEWORK", req.params.id,
         `Homework '${existing.title}' deleted.`, req.ip, req.headers["user-agent"] || null, "WARNING");
       res.json({ success: true });
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error deleting homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -14944,7 +14984,8 @@ async function startServer() {
   app.post("/api/homework/:id/submit", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "STUDENT") { res.status(403).json({ error: "Only students can submit homework" }); return; }
-    const { text, attachmentUrl, attachments } = req.body || {};
+    const { text, attachmentUrl, attachments, expectedSubmissionUpdatedAt } = req.body || {};
+    if (text != null && typeof text !== "string") { res.status(400).json({ error: "The answer must be text" }); return; }
     const cleanText = String(text ?? "").trim();
     const parsedAttachment = parseHomeworkAttachmentUrl(attachmentUrl, false);
     const parsedAttachments = attachments === undefined
@@ -14964,15 +15005,19 @@ async function startServer() {
     try {
       const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId } });
       if (!student) { res.status(403).json({ error: "No student profile" }); return; }
-      const homework = await hw().findUnique({ where: { id: req.params.id } });
+      const homework = await prisma.homework.findUnique({ where: { id: req.params.id } });
       if (!homework || homework.classId !== student.classId) { res.status(404).json({ error: "Homework not found" }); return; }
       if (homework.status === "CLOSED") { res.status(403).json({ error: "This homework is closed for submissions" }); return; }
 
-      const existing = await hwSub().findUnique({
+      const existing = await prisma.homeworkSubmission.findUnique({
         where: { homeworkId_studentId: { homeworkId: homework.id, studentId: student.id } },
         include: { attachments: true },
       });
-      if (existing?.status === "MARKED") { res.status(409).json({ error: "Already marked — ask your teacher to reopen it if you need to resubmit" }); return; }
+      if (existing?.status === "MARKED") { res.status(409).json({ error: "Already marked. Ask your teacher to request changes before resubmitting." }); return; }
+      if (!homeworkSubmissionMatches(expectedSubmissionUpdatedAt, existing)) {
+        res.status(409).json({ error: "This submission changed. Refresh the assignment before submitting again." });
+        return;
+      }
       if (
         parsedAttachment
         && homeworkMediaOwnerId(parsedAttachment) !== jwtUser.userId
@@ -14998,24 +15043,33 @@ async function startServer() {
         if (stat.size !== file.size) { res.status(400).json({ error: "Attachment size does not match the uploaded file" }); return; }
       }
       const sub = await prisma.$transaction(async (tx) => {
+        const current = await lockHomework(tx, homework.id);
+        if (current.status !== "OPEN") throw new HomeworkWriteError(403, "This homework is closed for submissions");
+        const latest = await tx.homeworkSubmission.findUnique({
+          where: { homeworkId_studentId: { homeworkId: current.id, studentId: student.id } },
+          select: { updatedAt: true, status: true },
+        });
+        if (latest?.status === "MARKED" || !homeworkSubmissionMatches(existing?.updatedAt.toISOString() ?? null, latest)) {
+          throw new HomeworkWriteError(409, "This submission changed. Refresh the assignment before submitting again.");
+        }
         const saved = existing
-          ? await (tx as any).homeworkSubmission.update({ where: { id: existing.id }, data })
-          : await (tx as any).homeworkSubmission.create({ data: { ...data, homeworkId: homework.id, studentId: student.id } });
-        await (tx as any).homeworkSubmissionAttachment.deleteMany({
+          ? await tx.homeworkSubmission.update({ where: { id: existing.id }, data })
+          : await tx.homeworkSubmission.create({ data: { ...data, homeworkId: homework.id, studentId: student.id } });
+        await tx.homeworkSubmissionAttachment.deleteMany({
           where: { submissionId: saved.id },
         });
         if (parsedAttachments.length > 0) {
-          await (tx as any).homeworkSubmissionAttachment.createMany({
+          await tx.homeworkSubmissionAttachment.createMany({
             data: parsedAttachments.map((attachment) => ({
               submissionId: saved.id,
               ...attachment,
             })),
           });
         }
-        if (homework.gradeItemId) {
-          await tx.grade.deleteMany({ where: { gradeItemId: homework.gradeItemId, studentId: student.id } });
+        if (current.gradeItemId) {
+          await tx.grade.deleteMany({ where: { gradeItemId: current.gradeItemId, studentId: student.id } });
         }
-        return (tx as any).homeworkSubmission.findUnique({
+        return tx.homeworkSubmission.findUnique({
           where: { id: saved.id },
           include: { attachments: { orderBy: { uploadedAt: "asc" } } },
         });
@@ -15024,7 +15078,7 @@ async function startServer() {
       if (primaryAttachment) keptUrls.add(primaryAttachment);
       const removedUrls = [
         existing?.attachmentUrl,
-        ...(existing?.attachments ?? []).map((attachment: any) => attachment.url),
+        ...(existing?.attachments ?? []).map(attachment => attachment.url),
       ].filter((url): url is string => Boolean(url) && !keptUrls.has(String(url)));
       await Promise.all(
         [...new Set(removedUrls)].map((url) => deleteHomeworkMediaIfUnreferenced(url)),
@@ -15037,6 +15091,8 @@ async function startServer() {
 
       res.status(existing ? 200 : 201).json(sub);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
+      if ((err as { code?: string }).code === "P2002") { res.status(409).json({ error: "This file is already attached to another submission. Please upload a new copy." }); return; }
       logger.error("Error submitting homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -15047,40 +15103,40 @@ async function startServer() {
   app.post("/api/homework/:id/mark", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
-    const { studentId, score, feedback, status } = req.body || {};
-    if (!studentId) { res.status(400).json({ error: "studentId is required" }); return; }
+    const { studentId, score, feedback, status, expectedSubmissionUpdatedAt } = req.body || {};
+    if (typeof studentId !== "string" || !studentId) { res.status(400).json({ error: "studentId is required" }); return; }
     if (status !== "MARKED" && status !== "REDO") { res.status(400).json({ error: "Invalid marking status" }); return; }
     const newStatus = status;
     try {
-      const homework = await hw().findUnique({ where: { id: req.params.id } });
-      if (!homework) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, homework))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      const student = await prisma.student.findUnique({ where: { id: String(studentId) }, select: { id: true, classId: true, userId: true } });
-      if (!student || student.classId !== homework.classId) { res.status(400).json({ error: "Student is not in this homework class" }); return; }
-
-      const parsedScore = score === null || score === undefined || score === "" ? null : Number(score);
-      if (parsedScore != null && (!Number.isFinite(parsedScore) || parsedScore < 0)) { res.status(400).json({ error: "Invalid score" }); return; }
-      if (parsedScore != null && homework.maxMarks == null) { res.status(400).json({ error: "Set max marks before recording a score" }); return; }
-      if (parsedScore != null && homework.maxMarks != null && parsedScore > homework.maxMarks) {
-        res.status(400).json({ error: `Score cannot exceed ${homework.maxMarks}` });
-        return;
-      }
-
+      const parsedScore = newStatus === "MARKED" ? parseHomeworkScore(score) : null;
+      if (parsedScore === undefined) { res.status(400).json({ error: "Invalid score" }); return; }
+      if (feedback != null && typeof feedback !== "string") { res.status(400).json({ error: "Feedback must be text" }); return; }
       const cleanFeedback = String(feedback ?? "").trim();
       if (cleanFeedback.length > HOMEWORK_FEEDBACK_MAX) { res.status(400).json({ error: "Feedback is too long" }); return; }
       if (newStatus === "REDO" && !cleanFeedback) {
         res.status(400).json({ error: "Feedback is required when requesting changes" });
         return;
       }
-      const markData = {
-        status: newStatus,
-        score: newStatus === "MARKED" ? parsedScore : null,
-        feedback: cleanFeedback || null,
-        markedAt: new Date(),
-        markedById: jwtUser.userId,
-      };
-      const sub = await prisma.$transaction(async (tx) => {
-        const saved = await (tx as any).homeworkSubmission.upsert({
+      const { sub, homework } = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        const student = await tx.student.findUnique({ where: { id: studentId }, select: { classId: true, userId: true } });
+        if (!student || student.classId !== homework.classId) throw new HomeworkWriteError(400, "Student is not in this homework class");
+        const existing = await tx.homeworkSubmission.findUnique({
+          where: { homeworkId_studentId: { homeworkId: homework.id, studentId } },
+          select: { updatedAt: true },
+        });
+        const conflict = homeworkReviewConflict(newStatus, homework.status, existing, expectedSubmissionUpdatedAt);
+        if (conflict) throw new HomeworkWriteError(409, conflict);
+        if (parsedScore != null && homework.maxMarks == null) throw new HomeworkWriteError(400, "Set max marks before recording a score");
+        if (parsedScore != null && parsedScore > homework.maxMarks) throw new HomeworkWriteError(400, `Score cannot exceed ${homework.maxMarks}`);
+        const markData = {
+          status: newStatus,
+          score: parsedScore,
+          feedback: cleanFeedback || null,
+          markedAt: new Date(),
+          markedById: jwtUser.userId,
+        };
+        const saved = await tx.homeworkSubmission.upsert({
           where: { homeworkId_studentId: { homeworkId: homework.id, studentId } },
           update: markData,
           create: { homeworkId: homework.id, studentId, ...markData },
@@ -15096,22 +15152,23 @@ async function startServer() {
             await tx.grade.deleteMany({ where: { gradeItemId: homework.gradeItemId, studentId } });
           }
         }
-        return saved;
+        if (student.userId) await notificationService(tx, APP_URL).ensure({
+          userId: student.userId,
+          type: newStatus === "REDO" ? "HOMEWORK_REDO" : "HOMEWORK_MARKED",
+          title: newStatus === "REDO" ? "Homework needs changes" : "Homework marked",
+          message: newStatus === "REDO"
+            ? `${homework.title} was returned with feedback. Please update and resubmit it.`
+            : `${homework.title} has been marked${parsedScore == null ? "." : `: ${parsedScore} points.`}`,
+          href: studentHomeworkHref(homework.id),
+          sourceId: `homework-result:${saved.id}:${saved.updatedAt.getTime()}`,
+        });
+        return { sub: saved, homework };
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, newStatus === "REDO" ? "REDO" : "MARK", "HOMEWORK_SUBMISSION", sub.id,
         `Homework '${homework.title}' ${newStatus === "REDO" ? "returned for redo" : "marked"}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
-      if (student.userId) await ensureNotification({
-        userId: student.userId,
-        type: newStatus === "REDO" ? "HOMEWORK_REDO" : "HOMEWORK_MARKED",
-        title: newStatus === "REDO" ? "Homework needs changes" : "Homework marked",
-        message: newStatus === "REDO"
-          ? `${homework.title} was returned with feedback. Please update and resubmit it.`
-          : `${homework.title} has been marked${parsedScore == null ? "." : `: ${parsedScore} points.`}`,
-        href: "/student/homework",
-        sourceId: `homework-result:${sub.id}:${sub.updatedAt.getTime()}`,
-      });
       res.json(sub);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error marking homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -15122,24 +15179,24 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const homework = await hw().findUnique({ where: { id: req.params.id }, include: { submissions: true } });
-      if (!homework) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, homework))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      if (homework.maxMarks == null) { res.status(400).json({ error: "Set max marks on this homework before syncing to the gradebook" }); return; }
-      const scored = homework.submissions.filter((s: any) => s.status === "MARKED" && s.score != null);
-      if (scored.length === 0 && !homework.gradeItemId) { res.status(400).json({ error: "No scored submissions to sync yet" }); return; }
-
-      const result = await prisma.$transaction(async (tx) => {
-        let gradeItemId = homework.gradeItemId as string | null;
+      const { result, homework } = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        if (homework.maxMarks == null) throw new HomeworkWriteError(400, "Set max marks on this homework before syncing to the gradebook");
+        const scored = await tx.homeworkSubmission.findMany({
+          where: { homeworkId: homework.id, student: { classId: homework.classId }, status: "MARKED", score: { not: null } },
+          select: { studentId: true, score: true, feedback: true },
+        });
+        let gradeItemId = homework.gradeItemId;
         if (gradeItemId) {
           const stillThere = await tx.gradeItem.findUnique({ where: { id: gradeItemId } });
           if (!stillThere) gradeItemId = null;
         }
         if (!gradeItemId) {
+          if (!scored.length) throw new HomeworkWriteError(400, "No scored submissions to sync yet");
           const item = await tx.gradeItem.create({
             data: {
               title: `Homework: ${homework.title}`,
-              category: "ASSIGNMENT" as any,
+              category: "ASSIGNMENT",
               maxMarks: homework.maxMarks,
               date: homework.dueDate,
               classId: homework.classId,
@@ -15148,7 +15205,7 @@ async function startServer() {
             },
           });
           gradeItemId = item.id;
-          await (tx as any).homework.update({ where: { id: homework.id }, data: { gradeItemId } });
+          await tx.homework.update({ where: { id: homework.id }, data: { gradeItemId } });
         } else {
           await tx.gradeItem.update({
             where: { id: gradeItemId },
@@ -15160,10 +15217,11 @@ async function startServer() {
             },
           });
         }
-        const scoredStudentIds = scored.map((submission: any) => submission.studentId);
+        const scoredStudentIds = scored.map(submission => submission.studentId);
         await tx.grade.deleteMany({
           where: {
             gradeItemId,
+            student: { classId: homework.classId },
             ...(scoredStudentIds.length ? { studentId: { notIn: scoredStudentIds } } : {}),
           },
         });
@@ -15174,13 +15232,14 @@ async function startServer() {
             create: { gradeItemId, studentId: s.studentId, marks: s.score, comment: s.feedback || null, gradedById: jwtUser.userId },
           });
         }
-        return { gradeItemId, count: scored.length };
+        return { result: { gradeItemId, count: scored.length }, homework };
       });
 
       await createAuditLog(jwtUser.userId, jwtUser.email, "SYNC", "HOMEWORK", homework.id,
         `Homework '${homework.title}' synced ${result.count} score(s) to gradebook.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error syncing homework to gradebook:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }

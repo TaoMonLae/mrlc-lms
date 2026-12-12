@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  classworkDueDay,
   classworkResourceTarget,
   studentCanSeeClassworkExam,
   filterClasswork,
@@ -14,6 +15,9 @@ test("classwork permits only safe resource destinations", () => {
   for (const bad of [
     "javascript:alert(1)",
     "//evil.example/x",
+    "https:example.com",
+    "https:/example.com",
+    "https:///example.com",
     "/admin/settings",
     "https://user:pass@example.com",
     "https://example.com\\evil",
@@ -98,6 +102,41 @@ test("filtering and sorting preserve source rows and put pins first", () => {
   assert.equal(sortClasswork(items, "deadline")[0].id, "2");
   assert.equal(items[0].id, "1");
 });
+test("deadline order places timed exams before the end of the same school day", () => {
+  const items = [
+    { title: "Book", kind: "READING", dueDate: null },
+    { title: "Essay", kind: "HOMEWORK", dueDate: "2026-11-10T00:00:00.000Z" },
+    { title: "Tomorrow", kind: "EXAM", dueDate: "2026-11-10T16:00:00.000Z" },
+    { title: "Evening", kind: "EXAM", dueDate: "2026-11-10T15:59:59.000Z" },
+    { title: "Morning", kind: "EXAM", dueDate: "2026-11-10T02:00:00.000Z" },
+  ].map((item) => ({ ...item, pinned: false })) as ClassworkItem[];
+  assert.deepEqual(sortClasswork(items, "deadline").map((item) => item.title), [
+    "Morning", "Evening", "Essay", "Tomorrow", "Book",
+  ]);
+  assert.equal(items[0].title, "Book");
+});
+test("the due day respects school midnight for exams and the stored calendar date for homework", () => {
+  const dueDate = "2026-11-10T16:00:00.000Z";
+  assert.equal(classworkDueDay({ kind: "EXAM", dueDate }), "2026-11-11");
+  assert.equal(classworkDueDay({ kind: "HOMEWORK", dueDate }), "2026-11-10");
+  assert.equal(classworkDueDay({ kind: "READING", dueDate: null }), null);
+  assert.equal(classworkDueDay({ kind: "EXAM", dueDate: "invalid" }), null);
+  assert.equal(classworkDueDay({ kind: "HOMEWORK", dueDate: "2026-02-29" }), null);
+});
+test("the schedule ignores pins and sends undated items to the end", () => {
+  const items = [
+    { title: "Book", kind: "READING", pinned: true, dueDate: null },
+    { title: "Essay", kind: "HOMEWORK", pinned: true, dueDate: "2026-11-10" },
+    { title: "Exam", kind: "EXAM", pinned: false, dueDate: "2026-11-10T15:59:00Z" },
+  ] as ClassworkItem[];
+  assert.deepEqual(sortClasswork(items, "schedule").map((item) => item.title), [
+    "Exam", "Essay", "Book",
+  ]);
+  assert.deepEqual(sortClasswork(items, "deadline").map((item) => item.title), [
+    "Essay", "Book", "Exam",
+  ]);
+  assert.equal(items[0].pinned, true);
+});
 test("classwork falls back safely when a bookmarked class is no longer available", () => {
   const classes = [{ id: "current" }, { id: "other" }];
   assert.equal(resolveClassworkSelection("other", classes), "other");
@@ -133,9 +172,9 @@ function harness(
     },
     homework: { findMany: async () => [], findFirst: async () => null },
     exam: { findMany: async () => [], findFirst: async () => null },
-    ebook: { findFirst: async () => null },
-    languageQuestCourse: { findFirst: async () => null },
-    newsArticle: { findUnique: async () => null },
+    ebook: { findMany: async () => [] },
+    languageQuestCourse: { findMany: async () => [] },
+    newsArticle: { findMany: async () => [] },
     ...overrides,
   };
   const app: any = {};
@@ -176,28 +215,36 @@ function harness(
 }
 const base = "/api/classwork/classes/:classId";
 test("teacher classwork shows homework submission progress", async () => {
+  let progressQuery: any;
   const request = harness("TEACHER", {
     homework: {
-      findMany: async () => [
-        {
-          id: "h1",
-          title: "Reading response",
-          instructions: "Write a short answer",
-          dueDate: new Date("2026-10-02T00:00:00Z"),
-          createdAt: new Date("2026-09-29T00:00:00Z"),
-          status: "OPEN",
-          subject: { name: "English" },
-          submissions: [
-            { status: "SUBMITTED" },
-            { status: "MARKED" },
-            { status: "REDO" },
-          ],
-        },
-      ],
+      findMany: async (args: any) => {
+        progressQuery = args.select.submissions;
+        return [
+          {
+            id: "h1",
+            title: "Reading response",
+            instructions: "Write a short answer",
+            dueDate: new Date("2026-10-02T00:00:00Z"),
+            createdAt: new Date("2026-09-29T00:00:00Z"),
+            status: "OPEN",
+            subject: { name: "English" },
+            submissions: [
+              { status: "SUBMITTED" },
+              { status: "MARKED" },
+              { status: "REDO" },
+            ],
+          },
+        ];
+      },
     },
   });
   const result = await request("get", base);
   assert.equal(result.code, 200);
+  assert.deepEqual(progressQuery, {
+    where: { student: { classId: "c1" } },
+    select: { status: true },
+  });
   assert.deepEqual(result.payload.items[0].homeworkProgress, {
     submitted: 2,
     marked: 1,
@@ -374,6 +421,87 @@ test("student feed hides withdrawn resources while teachers can remove their lin
   const teacher = await harness("TEACHER", overrides)("get", base);
   assert.equal(teacher.payload.items[0].status, "UNAVAILABLE");
   assert.equal(teacher.payload.items[0].href, "");
+});
+test("disabled news sources are excluded from the catalog, saved links and new resources", async () => {
+  const checks: any[] = [];
+  const overrides = {
+    newsArticle: {
+      findMany: async ({ where }: any) => {
+        checks.push(where.source);
+        return where.source?.enabled ? [] : [{ id: "a1", title: "Disabled" }];
+      },
+    },
+    classworkResource: {
+      findMany: async () => [
+        { id: "r1", title: "Disabled", kind: "READING", url: "/news/a1", createdAt: new Date() },
+      ],
+    },
+  };
+  const teacher = harness("TEACHER", overrides);
+  assert.deepEqual((await teacher("get", `${base}/catalog`)).payload, []);
+  const save = await teacher("post", `${base}/resources`, { title: "Disabled", url: "/news/a1" });
+  assert.equal(save.code, 400);
+  const student = await harness("STUDENT", overrides)("get", base);
+  assert.deepEqual(student.payload.items, []);
+  const unavailable = (await teacher("get", base)).payload.items[0];
+  assert.equal(unavailable.status, "UNAVAILABLE");
+  assert.equal(unavailable.href, "");
+  assert.deepEqual(checks, Array(4).fill({ enabled: true }));
+});
+test("student-only e-books remain assignable without offering broken teacher previews", async () => {
+  const book = { id: "b1", visibility: "STUDENTS" };
+  const resource = {
+    id: "r1",
+    title: "Read",
+    kind: "READING",
+    url: "/elibrary/b1/read",
+    createdAt: new Date(),
+  };
+  const overrides = {
+    ebook: { findMany: async () => [book] },
+    classworkResource: { findMany: async () => [resource] },
+    $transaction: async (save: Function) =>
+      save({ classworkResource: { create: async () => resource } }),
+  };
+  const teacher = harness("TEACHER", overrides);
+  assert.equal((await teacher("post", `${base}/resources`, resource)).code, 201);
+  const preview = (await teacher("get", base)).payload.items[0];
+  assert.equal(preview.href, "");
+  assert.equal(preview.status, "STUDENTS_ONLY");
+  for (const role of ["ADMIN", "STUDENT"]) {
+    const item = (await harness(role, overrides)("get", base)).payload.items[0];
+    assert.equal(item.href, resource.url);
+    assert.equal(item.status, "RESOURCE");
+  }
+});
+test("a feed validates each resource collection once, retaining row order and repeated links", async () => {
+  const urls = [
+    "/elibrary/b1/read", "/news/a1", "/elibrary/b1/read", "/news/a2",
+    "/games/language-quest/courses/c1", "https://example.com/reading",
+  ];
+  const checks: any[] = [];
+  const collection = (rows: any[]) => ({
+    findMany: async ({ where }: any) => {
+      checks.push(where);
+      return rows;
+    },
+  });
+  const request = harness("STUDENT", {
+    classworkResource: {
+      findMany: async () =>
+        urls.map((url, id) => ({ id, url, createdAt: new Date() })),
+    },
+    ebook: collection([{ id: "b1", visibility: "ALL" }]),
+    newsArticle: collection([{ id: "a1" }, { id: "a2" }]),
+    languageQuestCourse: collection([{ id: "c1" }]),
+  });
+  const result = await request("get", base);
+  assert.deepEqual(result.payload.items.map((item: ClassworkItem) => item.href), urls);
+  assert.deepEqual(checks, [
+    { id: { in: ["b1"] }, visibility: { in: ["ALL", "STUDENTS"] } },
+    { id: { in: ["a1", "a2"] }, source: { enabled: true } },
+    { id: { in: ["c1"] }, published: true, OR: [{ reviewRequired: false }, { reviewStatus: "APPROVED" }] },
+  ]);
 });
 test("students cannot read another classroom or create topics", async () => {
   const request = harness("STUDENT");

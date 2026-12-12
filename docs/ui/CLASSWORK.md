@@ -1,16 +1,26 @@
 # Unified Classwork
 
+## Daily views
+
+Teachers start in **Review queue**. Assignments with the most pending hand-ins appear first. The title opens the roster, while **Review work** opens the oldest pending submission. Only students in the current class contribute to progress.
+
+Students start in **Due dates**. Past due, today and upcoming groups follow the Kuala Lumpur school day. Timed exams appear before date-only homework on the same day. Pinning an item never changes this order.
+
+**All classwork** includes completed work and resources. **Topics** groups the same material by topic. Teachers can expand **Organize** to file or pin an item. Saving a resource or assignment from Classwork returns to the full list so new work is visible immediately.
+
+The grouped rows follow [Attio tasks on Mobbin](https://mobbin.com/screens/5dab796d-b81b-4ac4-aa3a-f382b1682cb4). The type and topic filters draw on [Rise tasks on Refero](https://refero.design/pages/351aff7d-8b4e-40ce-9aaf-ae09c29f2833). The LMS supplies its colours, typography and focus treatments.
+
 ## Brief and scope
 
 Designing a native class learning desk for MRLC teachers, students, and administrators on the web. The goal is to find and organize homework, exams, readings, and Language Quest links in one place without replacing existing submission or grading workflows. The principal risk is exposing another class's work or presenting an ungraded resource as an assignment.
 
-Direct-build target: the existing MRLC Homework design system, extended with a topic index and compact learning rows. No Google Classroom API, Google account connection, or data synchronization is included.
+Direct-build target: the existing MRLC Homework design system, extended with a topic filter and compact learning rows. No Google Classroom API, Google account connection, or data synchronization is included.
 
 ## Refero reference lock
 
 - Primary: Google for Education style `bf4966c6-7f2f-47a2-ac10-8a496c044d5e`. Preserve near-white academic canvas, neutral typography, blue reserved for interactive states, thin borders, and restrained 8px containers.
 - Secondary: shadcn Ui style `c14c0a94-1037-449e-bf5b-4cb972656ac7`. Borrow compact controls and functional monochrome icons only. Retain MRLC's existing typography.
-- [Classwork screen](https://refero.design/pages/62675cc8-32e6-44bc-8ef3-35d37598cb02): adapt topic-organized learning rows and the secondary topic index.
+- [Classwork screen](https://refero.design/pages/62675cc8-32e6-44bc-8ef3-35d37598cb02): adapt topic-organized learning rows and a secondary topic filter.
 - [Creation feedback screen](https://refero.design/pages/c14ee6de-5ea0-4768-9dfa-c67ecd9239d7): adapt explicit save feedback and organization guidance.
 - [Programa creation flow](https://refero.design/flows/13442): borrow title/notes → metadata → save → visible new row. No unrelated project-management behavior.
 - Reject marketing heroes, statistic-card grids, decorative charts, heavy shadows, arbitrary gradients, and fake completion metrics. The Notion marketing direction was considered but not adopted.
@@ -20,12 +30,11 @@ Direct-build target: the existing MRLC Homework design system, extended with a t
 
 | Decision | Evidence / role | Reason |
 | --- | --- | --- |
-| Numbered topic index and grouped rows | Refero Classwork screen; navigation only | Keeps the syllabus visible without duplicating content. |
+| Topic filter and grouped rows | Refero Classwork screen | Gives topics their own view without duplicating the daily queue. |
 | Near-white canvas, dark neutral text, blue actions | Primary style; accent only for interactions | Aligns with the existing Homework workspace. |
 | Compact filters and low-elevation forms | shadcn secondary reference | Allows useful density instead of generic dashboard blocks. |
 | Inline topic/resource composer with explicit save | Programa flow and creation-feedback screen | Preserves list context and returns a visible saved result. |
 | Native library/News/course picker | User's unified-classwork request and MRLC data | Teachers can choose real content without memorizing URLs. |
-| Short ReactBits AnimatedContent entrance | User's ReactBits requirement; existing MRLC component | Introduces the list without interrupting reading; reduced motion supported. |
 | Original homework and exam destinations | Existing authorization and grading workflows | Avoids copying scores, submissions, or access rules. |
 | Resource label and no artificial due dates | Product-truth constraint | Reading/course links do not claim assignment tracking. |
 

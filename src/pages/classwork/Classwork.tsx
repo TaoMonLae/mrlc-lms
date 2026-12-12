@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import {
+  ArrowRight,
   ArrowUpRight,
+  ChevronRight,
   BookOpen,
   ClipboardCheck,
   FileText,
@@ -14,10 +16,16 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
-import AnimatedContent from "@/components/AnimatedContent";
-import { apiGet, apiSend } from "../../lib/api";
-import { formatDateOnly, localToday } from "../../lib/dates";
 import {
+  useSchoolToday,
+  dueGroup,
+  displayDeadline,
+} from "../../lib/workDeadlines";
+import "../../components/homework/homework.css";
+import { apiGet, apiSend } from "../../lib/api";
+
+import {
+  classworkDueDay,
   filterClasswork,
   resolveClassworkSelection,
   sortClasswork,
@@ -50,10 +58,12 @@ const statusText: Record<string, string> = {
   RETAKE_AVAILABLE: "Another attempt available",
   NO_ATTEMPTS: "No attempts left",
   RESOURCE: "Learning resource",
+  STUDENTS_ONLY: "Students only",
   UNAVAILABLE: "Resource unavailable",
 };
 
 export default function Classwork() {
+  const { state } = useLocation();
   const [params, setParams] = useSearchParams();
   const [classes, setClasses] = useState<ClassworkClass[]>([]);
   const [classesLoading, setClassesLoading] = useState(true);
@@ -63,7 +73,9 @@ export default function Classwork() {
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("ALL");
   const [topic, setTopic] = useState("all");
-  const [grouping, setGrouping] = useState<"topic" | "deadline">("topic");
+  const [view, setView] = useState<"queue" | "topic" | "all">("queue");
+  const [order, setOrder] = useState<"topic" | "deadline">("topic");
+  const today = useSchoolToday();
   const [composer, setComposer] = useState<"topic" | "resource" | null>(null);
   const [title, setTitle] = useState("");
   const [url, setUrl] = useState("");
@@ -102,7 +114,11 @@ export default function Classwork() {
     const version = ++requestId.current;
     writePending.current = false;
     setBusy(false);
-    if (!selected || !currentClass) return;
+    if (classesLoading || !selected || !currentClass) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     setLoading(true);
     setData(null);
@@ -110,6 +126,7 @@ export default function Classwork() {
     setQuery("");
     setKind("ALL");
     setTopic("all");
+    setView(state?.showAllClasswork ? "all" : "queue");
     setComposer(null);
     apiGet<ClassworkPayload>(`/api/classwork/classes/${selected}`, {
       signal: controller.signal,
@@ -129,7 +146,7 @@ export default function Classwork() {
       controller.abort();
       ++requestId.current;
     };
-  }, [selected, currentClass?.id, retry]);
+  }, [selected, currentClass?.id, classesLoading, state?.showAllClasswork]);
 
   const refresh = async (version: number) => {
     const value = await apiGet<ClassworkPayload>(
@@ -148,7 +165,15 @@ export default function Classwork() {
     setBusy(true);
     try {
       await action();
-      if (close && version === requestId.current) setComposer(null);
+      if (version !== requestId.current) return;
+      if (close) {
+        setComposer(null);
+        setQuery("");
+        setKind("ALL");
+        setTopic("all");
+        setOrder("topic");
+        setView(composer === "topic" ? "topic" : "all");
+      }
       toast.success(message);
       try {
         await refresh(version);
@@ -189,61 +214,76 @@ export default function Classwork() {
       "Classwork updated",
     );
   const items = data?.items ?? [];
-  const homeworkItems = items.filter((item) => item.kind === "HOMEWORK");
-  const studentPriorities = homeworkItems
-    .filter((item) => item.actionable)
-    .sort((a, b) =>
-      Number(b.status === "REDO") - Number(a.status === "REDO") ||
-      (a.dueDate ?? "").localeCompare(b.dueDate ?? ""),
-    );
-  const teacherPriorities = homeworkItems
-    .filter((item) => (item.homeworkProgress?.needsReview ?? 0) > 0)
-    .sort((a, b) =>
-      (b.homeworkProgress?.needsReview ?? 0) -
-        (a.homeworkProgress?.needsReview ?? 0) ||
-      (a.dueDate ?? "").localeCompare(b.dueDate ?? ""),
-    );
-  const priorities = data?.canManage ? teacherPriorities : studentPriorities;
-  const attentionCount = data?.canManage
-    ? teacherPriorities.reduce(
-        (count, item) => count + (item.homeworkProgress?.needsReview ?? 0),
-        0,
-      )
-    : studentPriorities.length;
-  const visible = sortClasswork(
-    filterClasswork(items, query, kind, topic),
-    grouping,
+  const teacher = data?.canManage;
+  const filtered = filterClasswork(
+    items,
+    query,
+    kind,
+    view === "topic" ? topic : "all",
   );
-  const sections =
-    grouping === "topic"
-      ? [
-          ...(data?.topics ?? []).map((t) => ({ id: t.id, title: t.title })),
-          { id: "unfiled", title: "Not filed in a topic" },
-        ]
-      : [{ id: "deadline", title: "Deadline order" }];
-  const filteredSections = sections.filter(
-    (section) =>
-      visible.some(
-        (item) =>
-          grouping === "deadline" || (item.topicId ?? "unfiled") === section.id,
-      ) ||
-      (!query &&
-        kind === "ALL" &&
-        grouping === "topic" &&
-        section.id !== "unfiled" &&
-        (topic === "all" || topic === section.id)),
-  );
+  const needsReview = (item: ClassworkItem) =>
+    item.homeworkProgress?.needsReview ?? 0;
+  const isScheduled = (item: ClassworkItem) =>
+    item.actionable || item.status === "UPCOMING";
+  const queue = teacher
+    ? filtered
+        .filter(needsReview)
+        .sort(
+          (a, b) =>
+            needsReview(b) - needsReview(a) ||
+            (a.dueDate ?? "").localeCompare(b.dueDate ?? ""),
+        )
+    : sortClasswork(filtered.filter(isScheduled), "schedule");
+  const reviewTotal = queue.reduce((sum, item) => sum + needsReview(item), 0);
+  const queueTitle = teacher
+    ? `${reviewTotal} submission${reviewTotal === 1 ? "" : "s"} to review`
+    : "Due dates";
+  const groups = new Map<string, ClassworkItem[]>();
+  if (view === "topic" && !query && kind === "ALL") {
+    for (const t of data?.topics ?? []) {
+      if (topic === "all" || topic === t.id) groups.set(t.id, []);
+    }
+  }
+  const visible =
+    view === "queue"
+      ? queue
+      : sortClasswork(filtered, view === "all" ? order : "topic");
+  for (const item of visible) {
+    const key =
+      view === "queue"
+        ? teacher
+          ? queueTitle
+          : dueGroup(classworkDueDay(item), today)
+        : view === "topic"
+          ? (item.topicId ?? "unfiled")
+          : "All classwork";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(item);
+  }
+  const changeView = (next: typeof view) => {
+    setQuery("");
+    setKind("ALL");
+    setTopic("all");
+    setView(next);
+  };
   const busyBrowsing = busy || composer !== null;
   const renderItem = (item: ClassworkItem) => {
     const Icon = kinds.find((k) => k.id === item.kind)?.icon ?? BookOpen;
     const external = item.href.startsWith("https://");
+    const review = teacher && needsReview(item) > 0;
     const action =
-      item.sourceType === "HOMEWORK"
-        ? data?.canManage
+      item.kind === "HOMEWORK"
+        ? review
           ? "Review work"
-          : "View homework"
-        : item.sourceType === "EXAM"
-          ? data?.canManage
+          : teacher
+            ? "View assignment"
+            : item.actionable
+              ? item.status === "REDO"
+                ? "Revise work"
+                : "Start work"
+              : "View homework"
+        : item.kind === "EXAM"
+          ? teacher
             ? "Manage exam"
             : item.status === "SUBMITTED"
               ? "View result"
@@ -251,96 +291,129 @@ export default function Classwork() {
           : item.kind === "ACTIVITY"
             ? "Open course"
             : "Open reading";
+    const status =
+      teacher && item.status === "OPEN"
+        ? "Open"
+        : (statusText[item.status] ?? item.status);
+    const progress = item.homeworkProgress;
+    const due = classworkDueDay(item);
     return (
-      <article key={item.id} className="cw-item">
-        <div className="cw-item-icon">
-          <Icon size={19} />
-        </div>
+      <article
+        key={item.id}
+        className={view === "queue" ? "cw-item cw-focus-row" : "cw-item"}
+      >
+        <Icon className="cw-item-icon" size={19} aria-hidden="true" />
         <div className="cw-item-body">
-          <div className="cw-item-kicker">
-            {kinds.find((k) => k.id === item.kind)?.label}
-            {item.subject && ` / ${item.subject}`}
+          <h3>
+            {teacher && item.kind === "HOMEWORK" ? (
+              <Link to={item.href} state={{ classId: selected }}>
+                {item.title}
+              </Link>
+            ) : (
+              item.title
+            )}
+          </h3>
+          <div className="cw-item-meta">
             {item.pinned && (
               <span>
-                <Pin size={11} />
-                Pinned
+                <Pin size={13} /> Pinned
               </span>
             )}
-          </div>
-          <h3>{item.title}</h3>
-          <div className="cw-item-meta">
-            <span>{statusText[item.status] ?? item.status}</span>
             <span>
-              {item.dueDate
-                ? `Due ${item.kind === "EXAM" ? new Date(item.dueDate).toLocaleString() : formatDateOnly(item.dueDate)}`
-                : "No deadline"}
+              {item.kind === "EXAM"
+                ? "Exam"
+                : item.kind === "READING"
+                  ? "Reading"
+                  : kinds.find((k) => k.id === item.kind)?.label}
             </span>
-          </div>
-          {item.homeworkProgress && (
-            <p className="cw-item-progress">
-              {item.homeworkProgress.submitted}/{item.homeworkProgress.total} turned in
-              <span aria-hidden="true"> · </span>
-              {item.homeworkProgress.needsReview} to review
-              <span aria-hidden="true"> · </span>
-              {item.homeworkProgress.marked} marked
-            </p>
-          )}
-          {item.description && (
-            <details>
-              <summary>View brief</summary>
-              <p>{item.description}</p>
-            </details>
-          )}
-          {data?.canManage && (
-            <div className="cw-item-manage">
-              <select
-                aria-label={`Topic for ${item.title}`}
-                value={item.topicId ?? ""}
-                disabled={busy}
-                onChange={(e) =>
-                  place(item, { topicId: e.target.value || null })
+            {item.subject && <span>{item.subject}</span>}
+            {item.dueDate && (
+              <time
+                dateTime={item.dueDate}
+                className={
+                  item.actionable && due && due < today ? "work-late" : ""
                 }
               >
-                <option value="">Not filed</option>
-                {data.topics.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.title}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={busy}
-                aria-pressed={item.pinned}
-                aria-label={`${item.pinned ? "Unpin" : "Pin"} ${item.title}`}
-                onClick={() => place(item, { pinned: !item.pinned })}
-              >
-                <Pin size={14} />
-                {item.pinned ? "Unpin" : "Pin"}
-              </button>
-              {item.sourceType === "RESOURCE" && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Remove “${item.title}” from this class? The original resource is not deleted.`,
-                      )
-                    )
-                      void write(
-                        () =>
-                          apiSend(
-                            `/api/classwork/classes/${selected}/resources/${item.sourceId}`,
-                            "DELETE",
-                          ),
-                        "Resource removed from class",
-                      );
-                  }}
-                >
-                  Remove link
-                </button>
-              )}
+                Due {displayDeadline(item.dueDate, item.kind === "EXAM")}
+              </time>
+            )}
+          </div>
+          <div className="cw-tools">
+            {item.description && (
+              <details>
+                <summary>View brief</summary>
+                <p>{item.description}</p>
+              </details>
+            )}
+            {data?.canManage && (
+              <details>
+                <summary>Organize</summary>
+                <div className="cw-item-manage">
+                  <select
+                    aria-label={`Topic for ${item.title}`}
+                    value={item.topicId ?? ""}
+                    disabled={busy}
+                    onChange={(e) =>
+                      place(item, { topicId: e.target.value || null })
+                    }
+                  >
+                    <option value="">Not filed</option>
+                    {data.topics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={item.pinned}
+                    aria-label={`${item.pinned ? "Unpin" : "Pin"} ${item.title}`}
+                    onClick={() => place(item, { pinned: !item.pinned })}
+                  >
+                    <Pin size={14} />
+                    {item.pinned ? "Unpin" : "Pin"}
+                  </button>
+                  {item.sourceType === "RESOURCE" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Remove “${item.title}” from this class? The original resource is not deleted.`,
+                          )
+                        )
+                          void write(
+                            () =>
+                              apiSend(
+                                `/api/classwork/classes/${selected}/resources/${item.sourceId}`,
+                                "DELETE",
+                              ),
+                            "Resource removed from class",
+                          );
+                      }}
+                    >
+                      Remove link
+                    </button>
+                  )}
+                </div>
+              </details>
+            )}
+          </div>
+        </div>
+        <div className="cw-item-status">
+          <strong
+            className={review || item.status === "REDO" ? "text-primary" : ""}
+          >
+            {status}
+          </strong>
+          {progress && (
+            <div>
+              <span>
+                {progress.submitted}/{progress.total} turned in
+              </span>{" "}
+              · {progress.marked} marked
             </div>
           )}
         </div>
@@ -348,20 +421,23 @@ export default function Classwork() {
           {item.href &&
             (external ? (
               <a href={item.href} target="_blank" rel="noopener noreferrer">
-                {action}
-                <ArrowUpRight size={15} />
+                {action} <ArrowUpRight size={15} />
                 <span className="sr-only">
-                  {" "}
                   (external website, opens in new tab)
                 </span>
               </a>
             ) : (
-              <Link to={item.href}>
-                {action}
-                <ArrowUpRight size={15} />
+              <Link
+                to={review ? `${item.href}?review=pending` : item.href}
+                state={
+                  teacher && item.kind === "HOMEWORK"
+                    ? { classId: selected }
+                    : undefined
+                }
+              >
+                {action} <ChevronRight size={16} />
               </Link>
             ))}
-          {external && <small>External website</small>}
         </div>
       </article>
     );
@@ -371,39 +447,58 @@ export default function Classwork() {
     <div className="cw-workspace">
       <header className="cw-header">
         <div>
-          <p className="cw-eyebrow">MRLC / The learning desk</p>
           <h1>Classwork</h1>
-          <p>One class. Every learning moment.</p>
-        </div>
-        <label className="cw-class-picker">
-          Your classroom
-          <select
-            aria-label="Choose classroom"
-            disabled={classesLoading || busyBrowsing}
-            value={selected}
-            onChange={(e) => setParams({ class: e.target.value })}
-          >
-            {!classes.length && <option value="">No classroom</option>}
-            {classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </header>
-      {currentClass && (
-        <div className="cw-classline">
-          <span>
-            {currentClass.level} / {currentClass.academicYear}
-          </span>
-          {data?.canManage && (
-            <Link to={`/teacher/classes/${selected}`}>
-              Class details <ArrowUpRight size={13} />
-            </Link>
+          {currentClass && (
+            <div className="cw-classline">
+              <span>
+                {classes.length === 1 ? currentClass.name : currentClass.level}{" "}
+                · {currentClass.academicYear}
+              </span>
+              {teacher && (
+                <Link to={`/teacher/classes/${selected}`}>
+                  Class details <ChevronRight size={14} />
+                </Link>
+              )}
+            </div>
           )}
         </div>
-      )}
+        {(classes.length > 1 || teacher) && (
+          <div className="cw-actions">
+            {classes.length > 1 && (
+              <select
+                aria-label="Choose classroom"
+                disabled={classesLoading || busyBrowsing}
+                value={selected}
+                onChange={(e) => setParams({ class: e.target.value })}
+              >
+                {classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            {teacher && (
+              <>
+                <button
+                  className="cw-button"
+                  disabled={busyBrowsing}
+                  onClick={() => startComposer("resource")}
+                >
+                  <BookOpen size={16} /> Add resource
+                </button>
+                <Link
+                  className="cw-button cw-button-primary"
+                  to="/teacher/homework"
+                  state={{ classId: selected, openComposer: true }}
+                >
+                  <Plus size={16} /> New homework
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+      </header>
       {error && (
         <div className="cw-message" role="alert">
           <p>{error}</p>
@@ -418,7 +513,7 @@ export default function Classwork() {
       )}
       {classesLoading || loading ? (
         <p className="cw-empty" role="status">
-          Opening your learning desk…
+          Loading classwork…
         </p>
       ) : !classes.length && !error ? (
         <div className="cw-empty">
@@ -435,110 +530,6 @@ export default function Classwork() {
       ) : (
         data && (
           <>
-            {homeworkItems.length > 0 && (
-              <section className="cw-focus" aria-labelledby="cw-focus-title">
-                <div className="cw-focus-intro">
-                  <div>
-                    <p className="cw-eyebrow">
-                      {data.canManage ? "Teacher review" : "Your next steps"}
-                    </p>
-                    <h2 id="cw-focus-title">
-                      {attentionCount
-                        ? data.canManage
-                          ? `${attentionCount} submission${attentionCount === 1 ? "" : "s"} to review`
-                          : `${attentionCount} homework assignment${attentionCount === 1 ? "" : "s"} to work on`
-                        : data.canManage
-                          ? "No submissions waiting for review"
-                          : "Nothing needs action right now"}
-                    </h2>
-                    <p>
-                      {attentionCount
-                        ? data.canManage
-                          ? "Open a submission queue to give feedback."
-                          : "Start with a requested change or the nearest deadline."
-                        : data.canManage
-                          ? "New hand-ins will appear here."
-                          : "Browse submitted work and feedback below."}
-                    </p>
-                  </div>
-                  <Link
-                    className="cw-focus-all"
-                    to={data.canManage ? "/teacher/homework" : "/student/homework"}
-                    state={data.canManage ? { classId: selected } : undefined}
-                  >
-                    See all homework <ArrowUpRight size={15} />
-                  </Link>
-                </div>
-                {priorities.length > 0 && (
-                  <div className="cw-focus-list">
-                    {priorities.slice(0, 3).map((item) => (
-                      <Link key={item.id} to={item.href} className="cw-focus-row">
-                        <span className="cw-focus-row-copy">
-                          <strong>{item.title}</strong>
-                          <span>
-                            {item.status === "REDO"
-                              ? "Changes requested"
-                              : data.canManage
-                                ? `${item.homeworkProgress?.needsReview ?? 0} to review`
-                                : item.dueDate && item.dueDate.slice(0, 10) < localToday()
-                                  ? "Overdue"
-                                  : "To do"}
-                            {item.dueDate && ` · Due ${formatDateOnly(item.dueDate)}`}
-                          </span>
-                        </span>
-                        <span className="cw-focus-row-action">
-                          {data.canManage
-                            ? "Review work"
-                            : item.status === "REDO"
-                              ? "Revise work"
-                              : "Start work"}
-                          <ArrowUpRight size={15} />
-                        </span>
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-            <div className="cw-toolbar">
-              <div className="cw-search">
-                <Search size={17} />
-                <input
-                  aria-label="Search classwork"
-                  value={query}
-                  placeholder="Find a brief, reading or activity…"
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </div>
-              <select
-                aria-label="Organize classwork view"
-                value={grouping}
-                onChange={(e) => setGrouping(e.target.value as typeof grouping)}
-              >
-                <option value="topic">By topic</option>
-                <option value="deadline">By deadline</option>
-              </select>
-              {data.canManage && (
-                <>
-                  <button
-                    className="cw-button"
-                    disabled={busyBrowsing}
-                    onClick={() => startComposer("resource")}
-                  >
-                    <Plus size={16} />
-                    Add resource
-                  </button>
-                  <Link
-                    className="cw-button cw-button-primary"
-                    to="/teacher/homework"
-                    state={{ classId: selected, openComposer: true }}
-                  >
-                    <Plus size={16} />
-                    New homework
-                  </Link>
-                </>
-              )}
-            </div>
             {composer && (
               <section
                 className="cw-composer"
@@ -570,17 +561,12 @@ export default function Classwork() {
                 >
                   <div className="cw-section-heading">
                     <div>
-                      <p className="cw-eyebrow">
-                        {composer === "topic"
-                          ? "Organize learning"
-                          : "Add to this class"}
-                      </p>
                       <h2>
                         {composer === "topic"
                           ? renameId
                             ? "Rename topic"
                             : "Create a topic"
-                          : "A reading or a Language Quest course"}
+                          : "Add a resource"}
                       </h2>
                     </div>
                     <button
@@ -597,6 +583,7 @@ export default function Classwork() {
                       Title
                       <input
                         required
+                        autoFocus
                         maxLength={composer === "topic" ? 100 : 200}
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
@@ -656,8 +643,8 @@ export default function Classwork() {
                           </select>
                         </label>
                         <p className="cw-hint">
-                          This adds a learning resource, not a graded
-                          assignment. To collect work, create homework instead.
+                          Students can open this link. To collect submissions,
+                          create homework instead.
                         </p>
                       </>
                     )}
@@ -684,159 +671,191 @@ export default function Classwork() {
                 </form>
               </section>
             )}
-            <div className="cw-layout">
-              <aside className="cw-topic-index">
-                <div className="cw-section-heading">
-                  <h2>Learning topics</h2>
-                  {data.canManage && (
+            <nav aria-label="Classwork views" className="work-tabs">
+              <button
+                aria-pressed={view === "queue"}
+                onClick={() => changeView("queue")}
+              >
+                {teacher ? "Review queue" : "Due dates"}
+              </button>
+              <button
+                aria-pressed={view === "all"}
+                onClick={() => changeView("all")}
+              >
+                All classwork
+              </button>
+              <button
+                aria-pressed={view === "topic"}
+                onClick={() => changeView("topic")}
+              >
+                Topics
+              </button>
+              <Link
+                aria-label="See all homework"
+                to={teacher ? "/teacher/homework" : "/student/homework"}
+                state={teacher ? { classId: selected } : undefined}
+              >
+                <span className="work-link-prefix">See all</span> homework{" "}
+                <ArrowRight size={15} />
+              </Link>
+            </nav>
+            <div className="cw-toolbar">
+              <div className="cw-search">
+                <Search size={16} />
+                <input
+                  type="search"
+                  aria-label="Search classwork"
+                  value={query}
+                  placeholder={
+                    view === "queue"
+                      ? teacher
+                        ? "Search review queue"
+                        : "Search due work"
+                      : "Search classwork"
+                  }
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+              {(view !== "queue" || !teacher) && (
+                <select
+                  aria-label="Classwork type"
+                  value={kind}
+                  onChange={(e) => setKind(e.target.value)}
+                >
+                  {kinds
+                    .filter(
+                      (k) =>
+                        view !== "queue" ||
+                        ["ALL", "HOMEWORK", "EXAM"].includes(k.id),
+                    )
+                    .map((k) => (
+                      <option key={k.id} value={k.id}>
+                        {k.id === "ALL" ? "All types" : k.label}
+                      </option>
+                    ))}
+                </select>
+              )}
+              {view === "all" && (
+                <select
+                  aria-label="Organize classwork view"
+                  value={order}
+                  onChange={(e) => setOrder(e.target.value as typeof order)}
+                >
+                  <option value="topic">Pinned, then newest</option>
+                  <option value="deadline">Pinned, then deadline</option>
+                </select>
+              )}
+              {view === "topic" && (
+                <>
+                  <select
+                    aria-label="Filter by topic"
+                    value={topic}
+                    onChange={(e) => setTopic(e.target.value)}
+                  >
+                    <option value="all">All topics</option>
+                    {data.topics.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}
+                      </option>
+                    ))}
+                    <option value="unfiled">Unfiled</option>
+                  </select>
+                  {teacher && (
                     <button
-                      aria-label="Create topic"
+                      className="cw-button"
                       disabled={busyBrowsing}
                       onClick={() => startComposer("topic")}
                     >
-                      <FolderPlus size={18} />
+                      <FolderPlus size={16} /> Create topic
                     </button>
                   )}
-                </div>
-                <nav aria-label="Learning topics">
-                  <button
-                    aria-pressed={topic === "all"}
-                    onClick={() => setTopic("all")}
-                  >
-                    All classwork <span>{items.length}</span>
-                  </button>
-                  {data.topics.map((t, index) => (
-                    <button
-                      key={t.id}
-                      aria-pressed={topic === t.id}
-                      onClick={() => setTopic(t.id)}
-                    >
-                      <span className="cw-topic-number">
-                        {String(index + 1).padStart(2, "0")}
-                      </span>
-                      <span className="cw-topic-name">{t.title}</span>
-                      <span>
-                        {items.filter((i) => i.topicId === t.id).length}
-                      </span>
-                    </button>
-                  ))}
-                  <button
-                    aria-pressed={topic === "unfiled"}
-                    onClick={() => setTopic("unfiled")}
-                  >
-                    Not filed{" "}
-                    <span>{items.filter((i) => !i.topicId).length}</span>
-                  </button>
-                </nav>
-                <div className="cw-index-note">
-                  <BookOpen size={20} />
-                  <p>
-                    Homework and exams appear automatically. Readings and
-                    courses stay alongside the work they support.
-                  </p>
-                </div>
-              </aside>
-              <div className="cw-learning-list">
-                <nav className="cw-kind-tabs" aria-label="Classwork type">
-                  {kinds.map((k) => (
-                    <button
-                      key={k.id}
-                      aria-pressed={kind === k.id}
-                      onClick={() => setKind(k.id)}
-                    >
-                      {k.label}
-                    </button>
-                  ))}
-                </nav>
-                <div className="cw-list-caption">
-                  <span>
-                    {visible.length} learning{" "}
-                    {visible.length === 1 ? "item" : "items"}
-                  </span>
-                  <span>
-                    {grouping === "topic"
-                      ? "Newest first · pinned items lead each topic"
-                      : "Pinned first · then earliest deadline"}
-                  </span>
-                </div>
-                <AnimatedContent
-                  container="main"
-                  distance={10}
-                  duration={0.35}
-                  threshold={0}
-                >
-                  <div>
-                    {filteredSections.map((section) => (
-                      <section key={section.id} className="cw-topic-section">
-                        <div className="cw-section-heading">
-                          <h2>{section.title}</h2>
-                          {data.canManage &&
-                            grouping === "topic" &&
-                            section.id !== "unfiled" && (
-                              <button
-                                className="cw-text-button"
-                                disabled={busyBrowsing}
-                                onClick={() => {
-                                  setRenameId(section.id);
-                                  setTitle(section.title);
-                                  setComposer("topic");
-                                }}
-                              >
-                                Rename
-                              </button>
-                            )}
-                        </div>
-                        {visible
-                          .filter(
-                            (item) =>
-                              grouping === "deadline" ||
-                              (item.topicId ?? "unfiled") === section.id,
-                          )
-                          .map(renderItem)}
-                        {!visible.some(
-                          (item) => (item.topicId ?? "unfiled") === section.id,
-                        ) &&
-                          grouping === "topic" && (
-                            <p className="cw-topic-empty">
-                              {data.canManage
-                                ? "Use an item’s topic menu to file it here, or add a resource."
-                                : "Your teacher will add learning materials here."}
-                            </p>
-                          )}
-                      </section>
-                    ))}
-                    {!filteredSections.length && (
-                      <div className="cw-empty">
-                        <Layers size={28} />
-                        <h2>
-                          {items.length
-                            ? "Nothing matches this view"
-                            : "Your classwork starts here"}
-                        </h2>
-                        <p>
-                          {items.length
-                            ? "Try another topic, type, or search."
-                            : data.canManage
-                              ? "Create homework or add a reading. Existing class exams will appear here too."
-                              : "Your teacher has not added any classwork yet."}
-                        </p>
-                        {items.length > 0 && (
-                          <button
-                            className="cw-button"
-                            onClick={() => {
-                              setQuery("");
-                              setKind("ALL");
-                              setTopic("all");
-                            }}
-                          >
-                            Clear filters
-                          </button>
-                        )}
-                      </div>
+                </>
+              )}
+            </div>
+            <div className="work-list">
+              {Array.from(groups, ([id, rows]) => {
+                const sectionTopic =
+                  view === "topic"
+                    ? data.topics.find((t) => t.id === id)
+                    : undefined;
+                return (
+                  <section key={id}>
+                    <div className="work-group-title">
+                      <h2>
+                        {sectionTopic?.title ??
+                          (id === "unfiled" ? "Unfiled" : id)}
+                      </h2>
+                      {view === "queue" && teacher ? (
+                        <span>
+                          {rows.length}{" "}
+                          {rows.length === 1 ? "assignment" : "assignments"}
+                        </span>
+                      ) : (
+                        <span>
+                          {rows.length} {rows.length === 1 ? "item" : "items"}
+                        </span>
+                      )}
+                      {teacher && sectionTopic && (
+                        <button
+                          className="cw-text-button"
+                          disabled={busyBrowsing}
+                          onClick={() => {
+                            setRenameId(id);
+                            setTitle(sectionTopic.title);
+                            setComposer("topic");
+                          }}
+                        >
+                          Rename
+                        </button>
+                      )}
+                    </div>
+                    {rows.map(renderItem)}
+                    {!rows.length && (
+                      <p className="cw-topic-empty">
+                        {teacher
+                          ? "Use Organize on any item to move it into this topic."
+                          : "No work in this topic yet."}
+                      </p>
                     )}
-                  </div>
-                </AnimatedContent>
-              </div>
+                  </section>
+                );
+              })}
+              {!groups.size && (
+                <div className="cw-empty">
+                  <Layers size={24} />
+                  {query || kind !== "ALL" || topic !== "all" ? (
+                    <>
+                      <h2>No matching classwork</h2>
+                      <button
+                        className="cw-button"
+                        onClick={() => changeView(view)}
+                      >
+                        Clear filters
+                      </button>
+                    </>
+                  ) : view === "queue" ? (
+                    <>
+                      <h2>
+                        {teacher
+                          ? "No submissions waiting for review"
+                          : "No work due"}
+                      </h2>
+                      <button
+                        className="cw-button"
+                        onClick={() => changeView("all")}
+                      >
+                        Browse all classwork
+                      </button>
+                    </>
+                  ) : (
+                    <h2>
+                      {teacher
+                        ? "Assign homework or add a resource to get started."
+                        : "No classwork yet"}
+                    </h2>
+                  )}
+                </div>
+              )}
             </div>
           </>
         )
