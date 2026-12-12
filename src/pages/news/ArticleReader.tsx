@@ -11,9 +11,9 @@ import {
   Volume2,
   X,
 } from "lucide-react";
-import { NewsImage, newsDate } from "./NewsPresentation";
+import { NewsImage, newsDate, headlineClass } from "./NewsPresentation";
 import "./news.css";
-import DOMPurify from "dompurify";
+import { readerContent } from "./readerContent";
 import { dictionaryWordLanguage } from "@/src/lib/dictionaryLanguage";
 import { Button } from "@/components/ui/button";
 import {
@@ -251,8 +251,8 @@ export default function ArticleReader() {
   });
   const proseRef = useRef<HTMLDivElement>(null);
   const safeContent = useMemo(() => article?.content
-    ? DOMPurify.sanitize(article.content, { FORBID_ATTR: ["style", "class"] })
-    : null, [article?.content]);
+    ? readerContent(article.content, article.link, article.imageUrl)
+    : null, [article]);
 
   useEffect(() => {
     try { localStorage.setItem("mrlc:news-text-size", String(textSize)); } catch { /* Optional preference. */ }
@@ -281,26 +281,26 @@ export default function ArticleReader() {
 
   useEffect(() => {
     if (!id) return;
-    let cancelled = false;
+    const controller = new AbortController();
     setLoading(true);
     setLoadError(false);
     setArticle(null);
     setSelectedText(null);
     setDefineWord(null);
-    apiGet<ArticleDetail>(`/api/news/${id}`)
+    apiGet<ArticleDetail>(`/api/news/${id}`, { signal: controller.signal })
       .then((data) => {
-        if (!cancelled) setArticle(data);
+        if (!controller.signal.aborted) setArticle(data);
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoadError(true);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [id, retry]);
 
@@ -308,7 +308,7 @@ export default function ArticleReader() {
     return (
       <div className="news-page news-state" role="status">
         <Loader2 className="animate-spin" size={28} aria-hidden="true" />
-        <p>Loading article…</p>
+        <p>Opening article…</p>
       </div>
     );
   }
@@ -324,9 +324,6 @@ export default function ArticleReader() {
   );
 
   const dateLabel = article.publishedAt || article.fetchedAt;
-  // Full-article HTML only exists when the source's own feed included it —
-  // see news.ts fullContentFrom(). We sanitize before rendering, same as the
-  // chat message pattern elsewhere in the app.
   const lookupWord = selectedText ? selectedLookupWord(selectedText) : null;
   const clearSelection = () => {
     window.getSelection()?.removeAllRanges();
@@ -352,7 +349,7 @@ export default function ArticleReader() {
             {article.source.category || "From the news desk"}
             <span>{safeContent ? "Full article" : "News summary"}</span>
           </p>
-          <h1 className="news-headline">{article.title}</h1>
+          <h1 className={headlineClass(article.title)}>{article.title}</h1>
           <div className="news-reader-byline">
             <strong>{article.source.name}</strong>
             {article.author && <span>By {article.author}</span>}
@@ -367,7 +364,6 @@ export default function ArticleReader() {
             <NewsImage
               key={article.imageUrl}
               src={article.imageUrl}
-              source={article.source.name}
               priority
             />
             <p>Image from {article.source.name}</p>
@@ -432,6 +428,7 @@ export default function ArticleReader() {
               {safeContent ? (
                 <div
                   className="news-prose"
+                  onErrorCapture={event => { if (event.target instanceof HTMLImageElement) event.target.hidden = true; }}
                   dangerouslySetInnerHTML={{ __html: safeContent }}
                 />
               ) : (
@@ -440,12 +437,7 @@ export default function ArticleReader() {
                     <p className="news-prose news-summary">{article.summary}</p>
                   )}
                   <div className="news-source-notice">
-                    <p className="news-eyebrow">Continue at the source</p>
-                    <h2>There’s more to this story.</h2>
-                    <p>
-                      {article.source.name} shares a summary in its feed. Read
-                      the complete article on the publisher’s website.
-                    </p>
+                    <p>The full article isn’t available in Newsroom. Continue on the publisher’s website.</p>
                     <a
                       className="news-action"
                       href={article.link}

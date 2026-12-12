@@ -4046,12 +4046,6 @@ model ChatMessageReport {
 }
 
 // ── News / Daily Digest ──────────────────────────────────────────────────────
-// Admin-managed list of RSS feeds. Articles are aggregated from these on a
-// scheduled refresh (see server.ts scheduleNewsRefresh). `content` is only
-// populated when the publisher's own feed includes full-article HTML (e.g.
-// content:encoded) — we never scrape the source page to force full text, so
-// students read in-app when the feed offers it, and read at the source
-// (credited, linked) when it doesn't.
 model NewsSource {
   id            String    @id @default(uuid())
   name          String
@@ -4075,7 +4069,7 @@ model NewsArticle {
 
   title       String
   summary     String?
-  content     String? // full-article HTML, only when the feed provides it (e.g. content:encoded)
+  content     String?
   link        String // original article URL — the credited source, always shown
   imageUrl    String?
   author      String?

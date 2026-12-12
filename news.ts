@@ -1,5 +1,6 @@
 import express from "express";
-import Parser from "rss-parser";
+import { newsImporter } from "./lib/newsImport";
+import { feedOnly, publicUrl } from "./lib/newsFetch";
 import type { Permission } from "./shared/permissions";
 
 interface JwtPayload { userId: string; role: string; email: string; }
@@ -78,73 +79,9 @@ const RETENTION_DAYS = 30;
 // GED study guides and adult-learning resources remain useful beyond the
 // daily news cycle. Keep a bounded year of material in this category.
 const GED_RETENTION_DAYS = 365;
-const MAX_ITEMS_PER_FEED = 30;
-const FETCH_TIMEOUT_MS = 15000;
-
-function firstImageFrom(item: any): string | null {
-  // Only trust <enclosure> when it's actually an image — some feeds use it
-  // for podcast audio/video, which would otherwise get rendered as a photo.
-  if (item.enclosure?.url && (!item.enclosure.type || item.enclosure.type.startsWith("image"))) {
-    return item.enclosure.url;
-  }
-  // <media:content> and <media:thumbnail> can each appear as a single object
-  // or an array of them depending on the feed — normalize both to arrays.
-  // (BBC and Malay Mail, e.g., only ever set media:thumbnail, not
-  // media:content, so both namespaces need to be checked.)
-  const mediaCandidates = ([] as any[])
-    .concat(item["media:content"] || [])
-    .concat(item["media:thumbnail"] || []);
-  for (const m of mediaCandidates) {
-    const url = m?.$?.url;
-    const medium = m?.$?.medium;
-    const type = m?.$?.type;
-    if (url && (!medium || medium === "image") && (!type || !type.startsWith("video"))) return url;
-  }
-  // Fall back to scanning the article HTML for a plain <img> tag. Check
-  // content:encoded (the full article body) before the plain `content`
-  // field — a feed's <description> is often just text, so checking it first
-  // would short-circuit and miss an image that's only present further in.
-  const html: string = item["content:encoded"] || item.content || "";
-  const match = /<img[^>]+src=["']([^"']+)["']/i.exec(html);
-  return match ? match[1] : null;
-}
-
-function stripHtml(text: string | undefined | null): string | null {
-  if (!text) return null;
-  return text.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim() || null;
-}
-
-// Full-article HTML, but only when the publisher's own feed includes it (the
-// content:encoded namespace, or a `content` field bigger than the plain-text
-// snippet). We never fetch/scrape the source page to manufacture this — if
-// the feed only syndicates a short excerpt, `content` stays null and the
-// reader is pointed at the original article instead.
-function fullContentFrom(item: any): string | null {
-  const raw: string | undefined = item["content:encoded"] || item.content;
-  if (!raw || typeof raw !== "string") return null;
-  const plain = stripHtml(raw) || "";
-  const snippet = stripHtml(item.contentSnippet || item.summary || "") || "";
-  // Guard against feeds where `content` is just the same short snippet
-  // repeated — that's not "full text", so don't pretend it is.
-  if (plain.length < 400 || (snippet && plain.length < snippet.length * 1.5)) return null;
-  return raw;
-}
-
-export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promise<void> } {
+export function registerNewsRoutes(deps: Deps) {
   const { app, prisma, authMiddleware, requirePermission, createAuditLog, logger } = deps;
-  // Some publishers (notably WordPress sites behind Cloudflare, e.g. The
-  // Irrawaddy, Frontier Myanmar) reject requests that carry Node's default
-  // "no User-Agent" / generic client signature, even though the same feed
-  // loads fine in a browser. Sending a normal browser UA + Accept header
-  // fixes those silently-failing fetches without affecting feeds that never
-  // had a problem.
-  const parser = new Parser({
-    timeout: FETCH_TIMEOUT_MS,
-    headers: {
-      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-      "Accept": "application/rss+xml, application/xml, text/xml, */*",
-    },
-  });
+  const { refreshSource, refresh, read } = newsImporter(prisma, logger);
 
   const user = (req: express.Request) => (req as any).user as JwtPayload;
   const ipOf = (req: express.Request) => (req.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim() || req.ip || null;
@@ -153,48 +90,6 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
     if (err?.code === "P2021" || err?.code === "P2022") { res.json(empty); return true; }
     return false;
   };
-
-  // ── fetch + upsert one source's articles ──────────────────────────────────
-  async function refreshSource(source: { id: string; feedUrl: string }): Promise<{ ok: boolean; count: number; error?: string }> {
-    try {
-      const feed = await parser.parseURL(source.feedUrl);
-      const items = (feed.items || []).slice(0, MAX_ITEMS_PER_FEED);
-      let count = 0;
-      for (const item of items) {
-        const link = item.link || item.guid;
-        if (!link || !item.title) continue;
-        const publishedAt = item.isoDate ? new Date(item.isoDate) : (item.pubDate ? new Date(item.pubDate) : null);
-        await prisma.newsArticle.upsert({
-          where: { sourceId_link: { sourceId: source.id, link } },
-          create: {
-            sourceId: source.id,
-            title: stripHtml(item.title) || item.title,
-            summary: stripHtml(item.contentSnippet || item.summary || item.content),
-            content: fullContentFrom(item),
-            link,
-            imageUrl: firstImageFrom(item),
-            author: item.creator || null,
-            publishedAt: publishedAt && !isNaN(publishedAt.getTime()) ? publishedAt : null,
-          },
-          // Refresh volatile fields only — keep fetchedAt from the first sighting
-          // so "new since last visit" ordering stays stable.
-          update: {
-            title: stripHtml(item.title) || item.title,
-            summary: stripHtml(item.contentSnippet || item.summary || item.content),
-            content: fullContentFrom(item),
-            imageUrl: firstImageFrom(item),
-          },
-        }).catch(() => null);
-        count++;
-      }
-      await prisma.newsSource.update({ where: { id: source.id }, data: { lastFetchedAt: new Date(), lastError: null } }).catch(() => {});
-      return { ok: true, count };
-    } catch (err: any) {
-      logger.error(`News refresh failed for source ${source.id} (${source.feedUrl}):`, err.message);
-      await prisma.newsSource.update({ where: { id: source.id }, data: { lastFetchedAt: new Date(), lastError: String(err.message || err).slice(0, 500) } }).catch(() => {});
-      return { ok: false, count: 0, error: err.message };
-    }
-  }
 
   async function pruneOldArticles(): Promise<void> {
     const now = Date.now();
@@ -213,7 +108,7 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
           },
         ],
       },
-    }).catch(() => {});
+    });
   }
 
   async function ensureDefaultSources(): Promise<void> {
@@ -232,27 +127,31 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
     }
   }
 
-  async function refreshAllSources(): Promise<void> {
-    try {
-      const sources = await prisma.newsSource.findMany({ where: { enabled: true } });
-      let total = 0;
-      for (const s of sources) {
-        const r = await refreshSource(s);
-        if (r.ok) total += r.count;
-      }
-      await pruneOldArticles();
-      logger.info(`News refresh complete: ${total} article(s) across ${sources.length} source(s).`);
-    } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") return; // migration not applied yet
-      logger.error("News refresh failed:", err.message);
-    }
+  const seeded = ensureDefaultSources();
+  let running: ReturnType<typeof refreshEnabled> | undefined;
+  async function refreshEnabled() {
+    await seeded;
+    const sources = await prisma.newsSource.findMany({ where: { enabled: true } });
+    const result = await refresh(sources);
+    await pruneOldArticles();
+    logger.info(`News refresh saved ${result.count} stories from ${result.sources - result.failed} of ${result.sources} feeds.`);
+    return result;
+  }
+
+  function refreshAllSources() {
+    running ??= refreshEnabled().finally(() => { running = undefined; });
+    return running;
   }
 
   // ── reader-facing endpoints (any authenticated role) ──────────────────────
   app.get("/api/news", authMiddleware, async (req, res) => {
-    const { category, sourceId, q, page } = req.query as Record<string, string>;
+    const field = (key: string) => typeof req.query[key] === "string" ? req.query[key].trim().slice(0, 200) : "";
+    const category = field("category");
+    const sourceId = field("sourceId");
+    const q = field("q");
+    const page = Math.max(1, Math.min(10000, Math.floor(Number(field("page"))) || 1));
     const take = 24;
-    const skip = (Math.max(1, Number(page) || 1) - 1) * take;
+    const skip = (page - 1) * take;
     try {
       const where: any = {
         ...(sourceId ? { sourceId } : {}),
@@ -268,17 +167,23 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
           where,
           select: {
             id: true, title: true, summary: true, link: true, imageUrl: true, author: true,
-            publishedAt: true, fetchedAt: true, content: true, // fetched only to derive the flag below, stripped before sending
+            publishedAt: true, fetchedAt: true,
             source: { select: { id: true, name: true, category: true } },
           },
-          orderBy: [{ publishedAt: "desc" }, { fetchedAt: "desc" }], take, skip,
+          orderBy: [{ publishedAt: { sort: "desc", nulls: "last" } }, { fetchedAt: "desc" }, { id: "desc" }], take, skip,
         }),
         prisma.newsArticle.count({ where }),
       ]);
-      // Keep the list payload light: signal full-text availability with a flag
-      // instead of shipping every article's full HTML body up front.
-      const slim = items.map(({ content, ...rest }: any) => ({ ...rest, hasFullContent: !!content }));
-      res.json({ items: slim, total, page: Number(page) || 1, pageSize: take });
+      const available = await prisma.newsArticle.findMany({
+        where: { id: { in: items.map((item: { id: string }) => item.id) }, content: { not: null } },
+        select: { id: true },
+      });
+      const full = new Set(available.map((row: { id: string }) => row.id));
+      const slim = items.map((item: { id: string; link: string }) => {
+        const url = publicUrl(item.link);
+        return { ...item, hasFullContent: full.has(item.id), feedOnly: !url || feedOnly(new URL(url)) };
+      });
+      res.json({ items: slim, total, page, pageSize: take });
     } catch (err: any) {
       if (degrade(err, res, { items: [], total: 0, page: 1, pageSize: take })) return;
       logger.error("Error fetching news:", err);
@@ -301,7 +206,7 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
         seen.add(key);
         cats.push(s.category);
       }
-      res.json(cats);
+      res.json(cats.sort((a, b) => a.localeCompare(b)));
     } catch (err: any) {
       if (degrade(err, res, [])) return;
       logger.error("Error fetching news categories:", err);
@@ -321,7 +226,15 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
         include: { source: { select: { id: true, name: true, category: true } } },
       });
       if (!article) { res.status(404).json({ error: "Not found" }); return; }
-      res.json(article);
+      const link = publicUrl(article.link);
+      if (!link) { res.status(404).json({ error: "Invalid article address" }); return; }
+      if (article.content) {
+        if (!article.imageUrl) void read(article);
+        res.json({ ...article, link });
+        return;
+      }
+      const details = await read(article);
+      res.json({ ...article, ...details, link });
     } catch (err) {
       logger.error("Error fetching article:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -335,7 +248,11 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
         include: { _count: { select: { articles: true } } },
         orderBy: { name: "asc" },
       });
-      res.json(sources);
+      const totals = await prisma.newsArticle.groupBy({
+        by: ["sourceId"], where: { content: { not: null } }, _count: { _all: true },
+      });
+      const readable = new Map(totals.map((row: { sourceId: string; _count: { _all: number } }) => [row.sourceId, row._count._all]));
+      res.json(sources.map((source: { id: string }) => ({ ...source, fullArticles: readable.get(source.id) ?? 0 })));
     } catch (err: any) {
       if (degrade(err, res, [])) return;
       logger.error("Error fetching news sources:", err);
@@ -346,7 +263,10 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
   app.post("/api/news-sources", authMiddleware, requirePermission("manage_settings"), async (req, res) => {
     const jwtUser = user(req);
     const { name, feedUrl, category } = req.body || {};
-    if (!name || !feedUrl) { res.status(400).json({ error: "name and feedUrl are required" }); return; }
+    if (typeof name !== "string" || !name.trim() || !publicUrl(feedUrl)) {
+      res.status(400).json({ error: "Enter a source name and a public HTTP or HTTPS feed URL." });
+      return;
+    }
     try {
       const source = await prisma.newsSource.create({
         data: {
@@ -358,10 +278,8 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "CREATE", "NEWS_SOURCE", source.id,
         `News source '${name}' added.`, ipOf(req), uaOf(req), "SUCCESS");
-      // Populate immediately so the admin sees results without waiting for the
-      // next scheduled refresh.
-      refreshSource(source).catch(() => {});
-      res.status(201).json(source);
+      const result = await refreshSource(source);
+      res.status(201).json({ ...source, refresh: result });
     } catch (err: any) {
       if (err?.code === "P2002") { res.status(400).json({ error: "That feed URL is already added" }); return; }
       logger.error("Error creating news source:", err);
@@ -372,6 +290,11 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
   app.put("/api/news-sources/:id", authMiddleware, requirePermission("manage_settings"), async (req, res) => {
     const jwtUser = user(req);
     const { name, feedUrl, category, enabled } = req.body || {};
+    if ((name !== undefined && (typeof name !== "string" || !name.trim())) ||
+        (feedUrl !== undefined && !publicUrl(feedUrl)) || (enabled !== undefined && typeof enabled !== "boolean")) {
+      res.status(400).json({ error: "Invalid source name, public feed URL or status." });
+      return;
+    }
     try {
       const source = await prisma.newsSource.update({
         where: { id: req.params.id },
@@ -411,6 +334,7 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
     try {
       const source = await prisma.newsSource.findUnique({ where: { id: req.params.id } });
       if (!source) { res.status(404).json({ error: "Not found" }); return; }
+      if (!source.enabled) { res.status(409).json({ error: "Turn on this source before refreshing it." }); return; }
       const result = await refreshSource(source);
       res.json(result);
     } catch (err) {
@@ -422,19 +346,15 @@ export function registerNewsRoutes(deps: Deps): { refreshAllSources: () => Promi
   app.post("/api/news/refresh", authMiddleware, requirePermission("manage_settings"), async (req, res) => {
     const jwtUser = user(req);
     try {
-      await refreshAllSources();
+      const result = await refreshAllSources();
       await createAuditLog(jwtUser.userId, jwtUser.email, "REFRESH", "NEWS", null,
         "Manually triggered a full news refresh.", ipOf(req), uaOf(req), "SUCCESS");
-      res.json({ ok: true });
+      res.json({ ...result, ok: result.failed === 0 });
     } catch (err) {
       logger.error("Error refreshing news:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
-
-  // Add missing default sources without changing existing rows, then let the
-  // caller (server.ts) decide when to run the first real fetch.
-  ensureDefaultSources().catch(() => {});
 
   return { refreshAllSources };
 }

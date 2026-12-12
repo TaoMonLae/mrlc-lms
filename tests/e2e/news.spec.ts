@@ -40,7 +40,7 @@ async function setup(page: Page, failures: { pageTwo?: boolean; article?: boolea
       if (failures.article) return fail();
       return send(stories.find(s => u.pathname.endsWith(s.id)) || stories[0]);
     }
-    if (u.pathname === '/api/news-sources') return send([{ ...source, feedUrl: 'https://example.com/feed', enabled: false, lastError: 'Old fetch error', lastFetchedAt: null, _count: { articles: 5 } }]);
+    if (u.pathname === '/api/news-sources') return send([{ ...source, feedUrl: 'https://example.com/feed', enabled: false, lastError: 'Old fetch error', lastFetchedAt: null, fullArticles: 3, _count: { articles: 5 } }]);
     if (u.pathname === '/api/dictionary/lookup') return send({ word: 'Learning', entries: [{ posLabel: 'noun', definition: 'Gaining knowledge through study.', examples: [] }], translations: [], monMatches: [] });
     if (/settings|branding/.test(u.pathname)) return send({ name: 'Mon Refugee Learning Centre', logoUrl: '/icon-192.png' });
     return send([]);
@@ -142,8 +142,51 @@ test('source management labels its controls and prioritizes disabled status', as
   await setup(page);
   await page.goto('/settings/news-sources');
   await expect(page.getByRole('button', { name: 'Add source', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: `Refresh ${source.name}`, exact: true })).toBeAttached();
+  await expect(page.getByRole('button', { name: `Refresh ${source.name}`, exact: true })).toBeDisabled();
+  await expect(page.getByRole('cell', { name: '3 of 5', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: `Remove ${source.name}`, exact: true })).toBeAttached();
   await expect(page.getByRole('cell', { name: 'Turned off', exact: true })).toBeVisible();
   await expect(page.getByRole('cell', { name: /Last fetch failed/ })).toHaveCount(0);
+});
+
+test('publisher photos and sanitized article text stay inside Newsroom', async ({ page }) => {
+  await setup(page);
+  const story = {
+    ...stories[0], imageUrl: 'https://example.com/photo.jpg',
+    content: '<p onclick="alert(1)" style="display:none">Classroom field notes</p><script>bad()</script><iframe></iframe><a href="/notes">Notes</a><a href="javascript:alert(1)">Unsafe</a><img src="/photo.jpg"><img src="plot.jpg" alt="Plot">',
+  };
+  await page.route('https://example.com/*.jpg', route => route.fulfill({ path: 'public/icon-192.png', contentType: 'image/png' }));
+  await page.route('**/api/news/story-0', route => route.fulfill({ json: story }));
+  await page.goto('/news/story-0');
+  await expect(page.locator('.news-reader-photo img')).toHaveJSProperty('naturalWidth', 192);
+  const prose = page.locator('.news-prose');
+  await expect(prose.locator('p')).toHaveText('Classroom field notes');
+  await expect(prose.locator('iframe,script,[onclick],[style]')).toHaveCount(0);
+  await expect(prose.locator('a')).toHaveCount(1);
+  await expect(prose.locator('a')).toHaveAttribute('href', 'https://example.com/notes');
+  await expect(prose.locator('a')).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(prose.locator('img')).toHaveCount(1);
+  await expect(prose.locator('img')).toHaveAttribute('referrerpolicy', 'no-referrer');
+  await expect(prose.locator('img')).toHaveAttribute('src', 'https://example.com/plot.jpg');
+  await checkLayout(page);
+});
+
+test('Myanmar headlines, small photos and publisher-only summaries are readable', async ({ page }) => {
+  await setup(page);
+  const story = {
+    ...stories[0], title: 'ကျောင်းသားများအတွက် ပညာရေးသတင်း', imageUrl: 'https://example.com/thumb.jpg',
+    hasFullContent: false, content: null, feedOnly: true, source: { ...source, name: 'BBC Burmese', category: 'Myanmar' },
+  };
+  await page.route('https://example.com/thumb.jpg', route => route.fulfill({ path: 'public/icon-192.png', contentType: 'image/png' }));
+  await page.route('**/api/news?*', route => route.fulfill({ json: { items: [story], total: 1 } }));
+  await page.route('**/api/news/story-0', route => route.fulfill({ json: story }));
+  await page.goto('/news?category=Myanmar');
+  await expect(page.locator('.news-lead .is-thumbnail img')).toBeVisible();
+  await expect(page.locator('.news-lead .news-myanmar')).toHaveCSS('letter-spacing', 'normal');
+  await checkLayout(page);
+  await page.getByText('Read summary', { exact: true }).click();
+  await expect(page.locator('.news-summary')).toHaveText(story.summary);
+  await expect(page.getByRole('link', { name: 'Read at BBC Burmese' })).toHaveAttribute('href', story.link);
+  await expect(page.getByText('Full article', { exact: true })).toHaveCount(0);
+  await checkLayout(page);
 });

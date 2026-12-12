@@ -8,6 +8,8 @@ import { apiGet, apiSend } from '@/src/lib/api';
 import { toast } from 'sonner';
 import { SettingsPanelHeader } from './SettingsPanel';
 
+type RefreshResult = { ok: boolean; count: number; error?: string };
+
 interface NewsSource {
   id: string;
   name: string;
@@ -17,6 +19,7 @@ interface NewsSource {
   lastFetchedAt: string | null;
   lastError: string | null;
   _count: { articles: number };
+  fullArticles: number;
 }
 
 export default function NewsSources() {
@@ -47,12 +50,13 @@ export default function NewsSources() {
     if (!form.name.trim() || !form.feedUrl.trim()) { toast.error('Name and feed URL are required'); return; }
     setSaving(true);
     try {
-      await apiSend('/api/news-sources', 'POST', {
+      const { refresh } = await apiSend<{ refresh: RefreshResult }>('/api/news-sources', 'POST', {
         name: form.name.trim(),
         feedUrl: form.feedUrl.trim(),
         category: form.category.trim() || undefined,
       });
-      toast.success('Source added — fetching its articles now');
+      if (refresh.ok) toast.success(`Source added. Imported ${refresh.count} stories.`);
+      else toast.warning(`Source saved. ${refresh.error || 'Check the feed address and try again.'}`);
       setForm({ name: '', feedUrl: '', category: '' });
       await load();
     } catch (e: any) {
@@ -85,8 +89,8 @@ export default function NewsSources() {
   const handleRefresh = async (source: NewsSource) => {
     setRefreshingId(source.id);
     try {
-      const result = await apiSend<{ ok: boolean; count: number; error?: string }>(`/api/news-sources/${source.id}/refresh`, 'POST');
-      if (result.ok) toast.success(`Fetched ${result.count} article(s) from ${source.name}`);
+      const result = await apiSend<RefreshResult>(`/api/news-sources/${source.id}/refresh`, 'POST');
+      if (result.ok) toast.success(`Refreshed ${result.count} stories from ${source.name}`);
       else toast.error(result.error || 'Fetch failed');
       await load();
     } catch (e: any) {
@@ -98,7 +102,7 @@ export default function NewsSources() {
 
   return (
     <div>
-      <SettingsPanelHeader title="News sources" description="RSS feeds shown on the News page. Each article shows a headline, summary and link; students read the full story here when the publisher includes it." />
+      <SettingsPanelHeader title="News sources" description="Newsroom imports stories and photos from feeds and, where allowed, the original pages. Full articles can be read here. Summaries link to the publisher." />
       <div className="space-y-6 px-5 py-6 sm:px-7">
       <form onSubmit={handleAdd} className="grid grid-cols-1 gap-3 border border-border bg-muted/40 p-4 md:grid-cols-3">
         <div className="space-y-1.5">
@@ -133,7 +137,7 @@ export default function NewsSources() {
               <tr>
                 <th className="px-4 py-3 font-semibold">Source</th>
                 <th className="px-4 py-3 font-semibold">Category</th>
-                <th className="px-4 py-3 font-semibold">Articles</th>
+                <th className="px-4 py-3 font-semibold">Full articles</th>
                 <th className="px-4 py-3 font-semibold">Last fetched</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
                 <th className="px-4 py-3 font-semibold text-right">Actions</th>
@@ -151,7 +155,7 @@ export default function NewsSources() {
                     <div className="text-sm text-muted-foreground truncate max-w-[280px]" title={s.feedUrl}>{s.feedUrl}</div>
                   </td>
                   <td className="px-4 py-3 text-muted-foreground">{s.category || '—'}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{s._count.articles}</td>
+                  <td className="px-4 py-3 text-muted-foreground tabular-nums whitespace-nowrap">{s.fullArticles} of {s._count.articles}</td>
                   <td className="px-4 py-3 text-muted-foreground">
                     {s.lastFetchedAt ? formatDistanceToNow(new Date(s.lastFetchedAt), { addSuffix: true }) : 'Never'}
                   </td>
@@ -161,6 +165,8 @@ export default function NewsSources() {
                         <span className="flex items-center gap-1.5 font-medium"><AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> Last fetch failed</span>
                         <span className="mt-0.5 block break-words text-xs">{s.lastError}</span>
                       </div>
+                    ) : !s.lastFetchedAt ? (
+                      <span className="text-muted-foreground">Awaiting refresh</span>
                     ) : (
                       <div className="flex items-center gap-1.5 text-success">
                         <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" /> Working
@@ -169,13 +175,13 @@ export default function NewsSources() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex items-center justify-end gap-1">
-                      <Button variant="ghost" size="sm" className="h-11 min-w-11" aria-label={`Refresh ${s.name}`} onClick={() => handleRefresh(s)} disabled={refreshingId !== null}>
+                      <Button variant="ghost" size="sm" className="h-11 min-w-11" aria-label={`Refresh ${s.name}`} onClick={() => handleRefresh(s)} disabled={!s.enabled || refreshingId !== null || loading}>
                         <RefreshCw className={`h-3.5 w-3.5 ${refreshingId === s.id ? 'animate-spin' : ''}`} />
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-11 text-sm" aria-label={`${s.enabled ? 'Turn off' : 'Turn on'} ${s.name}`} onClick={() => handleToggle(s)}>
+                      <Button variant="ghost" size="sm" className="h-11 text-sm" aria-label={`${s.enabled ? 'Turn off' : 'Turn on'} ${s.name}`} disabled={refreshingId === s.id || loading} onClick={() => handleToggle(s)}>
                         {s.enabled ? 'Turn off' : 'Turn on'}
                       </Button>
-                      <Button variant="ghost" size="sm" className="h-11 min-w-11 text-destructive hover:text-destructive" aria-label={`Remove ${s.name}`} onClick={() => handleDelete(s)}>
+                      <Button variant="ghost" size="sm" className="h-11 min-w-11 text-destructive hover:text-destructive" aria-label={`Remove ${s.name}`} disabled={refreshingId === s.id || loading} onClick={() => handleDelete(s)}>
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>

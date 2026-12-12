@@ -1,44 +1,31 @@
 import { useState } from "react";
 import { format } from "date-fns";
-import { Newspaper } from "lucide-react";
 
 export function newsDate(value: string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? "Date unavailable"
-    : format(date, "d MMM yyyy");
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : format(date, "d MMM yyyy");
 }
 
-export function NewsImage({
-  src,
-  source,
-  priority = false,
-}: {
-  src: string | null;
-  source: string;
-  priority?: boolean;
-}) {
+export function headlineClass(title: string) {
+  return /[\u1000-\u109F\uAA60-\uAA7F]/.test(title) ? "news-headline news-myanmar" : "news-headline";
+}
+
+export function NewsImage({ src, priority = false }: { src: string | null; priority?: boolean }) {
   const [failed, setFailed] = useState(false);
+  const [small, setSmall] = useState(false);
+  if (!src || failed || !/^https?:\/\//i.test(src)) return null;
   return (
-    <div className={`news-image ${!src || failed ? "has-no-image" : ""}`}>
-      {src && !failed ? (
-        <img
-          src={src}
-          alt=""
-          loading={priority ? "eager" : "lazy"}
-          decoding="async"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <div className="news-image-fallback">
-          <Newspaper size={30} aria-hidden="true" />
-          <span>{source}</span>
-          <small>
-            From the news desk ·{" "}
-            {failed ? "Image unavailable" : "No image supplied"}
-          </small>
-        </div>
-      )}
+    <div className={small ? "news-image is-thumbnail" : "news-image"}>
+      <img
+        src={src.replace(/^http:/i, "https:")}
+        alt=""
+        loading={priority ? "eager" : "lazy"}
+        fetchPriority={priority ? "high" : "auto"}
+        decoding="async"
+        referrerPolicy="no-referrer"
+        onLoad={event => setSmall(event.currentTarget.naturalWidth < 440)}
+        onError={() => setFailed(true)}
+      />
     </div>
   );
 }

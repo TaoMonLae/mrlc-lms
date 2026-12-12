@@ -18,7 +18,7 @@ import AnimatedContent from "@/components/AnimatedContent";
 import { apiGet, apiSend } from "@/src/lib/api";
 import { usePermissions } from "@/src/lib/permissions";
 import { homeworkPrefillFor } from "@/src/lib/newsHomeworkPrefill";
-import { NewsImage, newsDate } from "./NewsPresentation";
+import { NewsImage, newsDate, headlineClass } from "./NewsPresentation";
 import { toast } from "sonner";
 import "./news.css";
 
@@ -32,6 +32,7 @@ interface NewsArticle {
   publishedAt: string | null;
   fetchedAt: string;
   hasFullContent: boolean;
+  feedOnly?: boolean;
   source: { id: string; name: string; category: string | null };
 }
 
@@ -62,10 +63,14 @@ export default function NewsFeed() {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const requestSeqRef = useRef(0);
+  const pending = useRef<AbortController | null>(null);
 
   const load = useCallback(
     async (nextPage = 1) => {
       const seq = ++requestSeqRef.current;
+      pending.current?.abort();
+      const controller = new AbortController();
+      pending.current = controller;
       setLoading(true);
       setError(null);
       try {
@@ -73,7 +78,7 @@ export default function NewsFeed() {
         if (category !== "ALL") request.set("category", category);
         if (query) request.set("q", query);
         const res = await apiGet<{ items: NewsArticle[]; total: number }>(
-          `/api/news?${request}`,
+          `/api/news?${request}`, { signal: controller.signal },
         );
         if (seq !== requestSeqRef.current) return;
         setArticles((prev) =>
@@ -121,6 +126,7 @@ export default function NewsFeed() {
     void load();
     return () => {
       requestSeqRef.current += 1;
+      pending.current?.abort();
     };
   }, [load]);
   useEffect(() => {
@@ -155,8 +161,10 @@ export default function NewsFeed() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await apiSend("/api/news/refresh", "POST");
-      toast.success("News refreshed");
+      const result = await apiSend<{ failed: number; sources: number; count: number }>("/api/news/refresh", "POST");
+      if (!result.sources) toast.info("Turn on a source to import stories.");
+      else if (result.failed) toast.warning(`${result.failed} of ${result.sources} feeds failed. Check Manage sources for details.`);
+      else toast.success(`${result.count} stories refreshed from ${result.sources} feeds`);
       await Promise.all([latestLoad.current(), loadCategories()]);
     } catch (err: any) {
       toast.error(err.message || "Refresh failed");
@@ -187,10 +195,10 @@ export default function NewsFeed() {
   );
   const footer = (article: NewsArticle) => (
     <div className="news-story-footer">
-      <span>
-        <BookOpenText size={13} />
-        {article.hasFullContent ? "Full article in app" : "Summary + source"}
-      </span>
+      <Link {...storyLink(article)} aria-label={`Read ${article.title}`} className="news-read-link">
+        <BookOpenText size={15} aria-hidden="true" />
+        {article.hasFullContent ? "Read in Newsroom" : article.feedOnly ? "Read summary" : "Open story"}
+      </Link>
       {(isAdmin || isTeacher) && (
         <button
           type="button"
@@ -260,7 +268,6 @@ export default function NewsFeed() {
           />
           <button className="news-search-submit" type="submit">
             Search
-            <ArrowUpRight size={15} />
           </button>
         </form>
         <div
@@ -366,11 +373,10 @@ export default function NewsFeed() {
                 <NewsImage
                   key={lead.imageUrl}
                   src={lead.imageUrl}
-                  source={lead.source.name}
                   priority
                 />
                 {meta(lead)}
-                <h2 className="news-headline">{lead.title}</h2>
+                <h2 className={headlineClass(lead.title)}>{lead.title}</h2>
               </Link>
               {lead.summary && (
                 <p className="news-lead-summary">{lead.summary}</p>
@@ -382,18 +388,14 @@ export default function NewsFeed() {
                 <span>The briefing</span>
                 <ArrowDown size={14} />
               </div>
-              {briefs.map((article, index) => (
+              {briefs.map(article => (
                 <article className="news-brief" key={article.id}>
-                  <span className="news-brief-number">
-                    {String(index + 2).padStart(2, "0")}
-                  </span>
-                  <div>
-                    {meta(article)}
-                    <Link {...storyLink(article)}>
-                      <h2 className="news-headline">{article.title}</h2>
-                    </Link>
-                    {footer(article)}
-                  </div>
+                  {meta(article)}
+                  <Link {...storyLink(article)}>
+                    <NewsImage key={article.imageUrl} src={article.imageUrl} />
+                    <h2 className={headlineClass(article.title)}>{article.title}</h2>
+                  </Link>
+                  {footer(article)}
                 </article>
               ))}
               <div className="news-reading-note">
@@ -437,11 +439,10 @@ export default function NewsFeed() {
                     <NewsImage
                       key={article.imageUrl}
                       src={article.imageUrl}
-                      source={article.source.name}
                     />
                     <div className="news-story-copy">
                       {meta(article)}
-                      <h3 className="news-headline">{article.title}</h3>
+                      <h3 className={headlineClass(article.title)}>{article.title}</h3>
                       {article.summary && <p>{article.summary}</p>}
                     </div>
                   </Link>
@@ -483,8 +484,7 @@ export default function NewsFeed() {
       <footer className="news-colophon">
         <strong>MRLC Newsroom</strong>
         <p>
-          Stories belong to their original publishers. Full text is shown when
-          supplied by the source; otherwise, follow the credited link.
+          Stories and images belong to their publishers. If only a summary is available, open the original source to continue reading.
         </p>
       </footer>
     </div>
