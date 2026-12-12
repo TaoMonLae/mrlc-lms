@@ -16,7 +16,7 @@ import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { formatMoney } from '../../lib/locale';
 import { apiSend } from '../../lib/api';
-import { localToday } from '../../lib/dates';
+import { PayBalanceDialog } from '../../components/financial/PayBalanceDialog';
 
 const statusColor: Record<string, string> = {
   PAID: 'bg-emerald-100 text-emerald-800',
@@ -149,7 +149,7 @@ export default function PaymentReceipt() {
             <ArrowLeft className="mr-2 h-4 w-4" />
             {backLabel}
           </Button>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Receipt {payment.receiptNumber}</h1>
+          <h1 className="text-2xl font-bold tracking-tight break-all text-foreground">Receipt {payment.receiptNumber}</h1>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -158,7 +158,7 @@ export default function PaymentReceipt() {
                Record Additional Payment
              </Button>
           )}
-          {canManageFees && payment.status !== 'WAIVED' && (
+          {canManageFees && !paidAmount && payment.status !== 'WAIVED' && (
             <Button variant="destructive" onClick={() => setVoidOpen(true)}>
               <Ban className="mr-2 h-4 w-4" /> Void Payment
             </Button>
@@ -173,7 +173,7 @@ export default function PaymentReceipt() {
       </div>
 
       {/* Receipt Paper */}
-      <div className="bg-white text-foreground border border-border shadow-sm p-4 sm:p-8 max-w-3xl mx-auto overflow-x-hidden print:border-none print:shadow-none print:p-0">
+      <div className="bg-card text-foreground border border-border p-4 sm:p-8 max-w-3xl mx-auto overflow-x-hidden print:border-none print:shadow-none print:p-0">
 
          {/* Header */}
          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 border-b border-border pb-6 mb-6">
@@ -195,7 +195,7 @@ export default function PaymentReceipt() {
               </div>
             </div>
             <div className="text-left sm:text-right shrink-0">
-               <h1 className="text-2xl sm:text-3xl font-bold text-slate-300 uppercase tracking-widest">RECEIPT</h1>
+               <h1 className="text-2xl sm:text-3xl font-bold text-muted-foreground uppercase tracking-widest">RECEIPT</h1>
                <div className="mt-2 text-sm text-muted-foreground break-all sm:break-normal">
                  <p><span className="font-medium">No:</span> {payment.receiptNumber}</p>
                  <p><span className="font-medium">Date:</span> {format(new Date(payment.paymentDate || payment.paidDate || payment.createdAt), 'dd MMM yyyy')}</p>
@@ -315,10 +315,9 @@ export default function PaymentReceipt() {
       `}</style>
 
       {payOpen && (
-        <RecordAdditionalPaymentDialog
+        <PayBalanceDialog
           payment={payment}
           currency={currency}
-          balance={balance}
           onClose={() => setPayOpen(false)}
           onPaid={() => { setPayOpen(false); fetchPayment(); }}
         />
@@ -375,64 +374,6 @@ function VoidPaymentDialog({ payment, onClose, onVoided }: { payment: any; onClo
           <Button variant="destructive" onClick={submit} disabled={submitting}>
             {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
             Void Payment
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function RecordAdditionalPaymentDialog({ payment, currency, balance, onClose, onPaid }: { payment: any; currency: string; balance: number; onClose: () => void; onPaid: () => void }) {
-  const [amount, setAmount] = useState(String(balance));
-  const [paymentMethod, setPaymentMethod] = useState(payment.paymentMethod || 'CASH');
-  const [paymentDate, setPaymentDate] = useState(localToday());
-  const [notes, setNotes] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const submit = async () => {
-    const value = Number(amount);
-    if (!value || value <= 0) {
-      toast.error('Enter an amount greater than 0');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await apiSend(`/api/fees/${payment.id}/pay`, 'POST', { amount: value, paymentMethod, paymentDate, notes: notes || undefined });
-      toast.success('Payment recorded');
-      onPaid();
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to record payment');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Record Additional Payment</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">Outstanding balance: <span className="font-semibold text-foreground">{formatMoney(balance, currency)}</span></p>
-          <div className="space-y-2">
-            <Label>Amount Received ({currency})</Label>
-            <Input type="number" min="0" step="0.01" max={balance} value={amount} onChange={(e) => setAmount(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Payment Date</Label>
-            <Input type="date" value={paymentDate} max={localToday()} onChange={(e) => setPaymentDate(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Notes (optional)</Label>
-            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting}>
-            {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            Record Payment
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -1,24 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { usePermissions } from '../../lib/permissions';
-import { ArrowLeft, FileText, Plus, Loader2 } from 'lucide-react';
+import { ArrowLeft, FileText, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Label } from '@/components/ui/label';
-import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter,
-} from '@/components/ui/dialog';
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from '@/components/ui/select';
+import { PayBalanceDialog } from '../../components/financial/PayBalanceDialog';
+import { RegisterSummary } from '../../components/financial/RegisterTools';
+import { LoadError } from '../../components/ui/load-error';
 import { format } from 'date-fns';
-import { toast } from 'sonner';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
-import { apiSend } from '../../lib/api';
-import { localToday } from '../../lib/dates';
+import { useFinanceRecord } from '../../hooks/useFinanceRecord';
 
 const statusBadge: Record<string, string> = {
   PAID: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400',
@@ -28,59 +20,41 @@ const statusBadge: Record<string, string> = {
   WAIVED: 'bg-muted text-muted-foreground',
 };
 
+type FeeRecord = {
+  id: string;
+  amount: number;
+  paidAmount: number;
+  balance: number;
+  discountAmount: number;
+  paidDate?: string;
+  createdAt: string;
+  receiptNumber?: string;
+  feeType?: string;
+  description: string;
+  currency: string;
+  status: string;
+  assignmentId?: string;
+};
+
+type FeeProfile = {
+  rows: FeeRecord[];
+  student: { preferredName?: string; studentCode: string; user?: { firstName: string; lastName: string } };
+};
+
 export default function StudentFeeProfile() {
   const { id } = useParams();
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [payments, setPayments] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [student, setStudent] = useState<any>(null);
-  const [payTarget, setPayTarget] = useState<any>(null);
-
-  const currency = payments.find((p) => p.currency)?.currency || systemSettings.currency || 'MYR';
+  const [payTarget, setPayTarget] = useState<FeeRecord | null>(null);
+  const currency = systemSettings.currency || 'MYR';
   const canManage = hasPermission('manage_fees');
+  const { record, loading, error, reload } = useFinanceRecord<FeeProfile>(`/api/fees?studentId=${id}&profile=1`);
+  const student = loading ? null : record?.student;
+  const payments = record?.rows ?? [];
+  useEffect(() => setPayTarget(null), [id]);
 
-  const fetchFeeData = async () => {
-    if (!id) return;
-    try {
-      const token = sessionStorage.getItem('auth_token');
-
-      const studentRes = await fetch(`/api/students/${id}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (studentRes.ok) {
-        setStudent(await studentRes.json());
-      }
-
-      // Fetch this student's real, itemized transaction history (passing
-      // studentId keeps the response as individual FeePayment rows with
-      // real ids, instead of the aggregated one-row-per-student dashboard
-      // overview, which has no receipt to link to).
-      const feesRes = await fetch(`/api/fees?studentId=${id}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-      if (feesRes.ok) {
-        const fees = await feesRes.json();
-        setPayments(Array.isArray(fees) ? fees : []);
-      }
-    } catch (error) {
-      console.error('Error fetching fee data:', error);
-      toast.error('Failed to load fee data');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    setLoading(true);
-    fetchFeeData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
-
-  const activePayments = payments.filter((p) => p.status !== 'WAIVED');
-  const totalDue = activePayments.reduce((sum, p) => sum + (p.amount || 0), 0);
-  const totalPaid = activePayments.reduce((sum, p) => sum + (p.paidAmount ?? (p.status === 'PAID' ? p.amount : 0)), 0);
-  const balance = Math.max(0, totalDue - totalPaid);
+  if (error) return <LoadError title="Fee Profile" message={error} onRetry={reload} />;
+  const currencies = [...new Set(payments.map(row => row.currency || currency))];
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-10">
@@ -92,13 +66,13 @@ export default function StudentFeeProfile() {
           </Button>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Fee Profile</h1>
           <p className="text-sm text-muted-foreground mt-1">
-            {student ? `${student.user?.firstName} ${student.user?.lastName} (${student.studentCode})` : `Student ID: ${id}`}
+            {student ? `${student.preferredName || [student.user?.firstName, student.user?.lastName].join(' ').trim()} (${student.studentCode})` : 'Loading student…'}
           </p>
         </div>
 
         {canManage && (
            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground" render={<Link to={`/fees/payments/new?studentId=${id}`} />} nativeButton={false}>
-             <Plus className="mr-2 h-4 w-4" /> Record Payment
+             <Plus className="mr-2 h-4 w-4" /> New charge
            </Button>
         )}
       </div>
@@ -110,29 +84,21 @@ export default function StudentFeeProfile() {
         </div>
       ) : (
         <>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="bg-card border border-border p-6 rounded-sm shadow-sm text-center">
-          <p className="text-sm font-medium text-muted-foreground">Total Due</p>
-          <p className="text-3xl font-bold text-foreground mt-2">{formatMoney(totalDue, currency)}</p>
-        </div>
-        <div className="bg-card border border-border p-6 rounded-sm shadow-sm text-center">
-           <p className="text-sm font-medium text-muted-foreground">Total Paid</p>
-           <p className="text-3xl font-bold text-foreground mt-2">{formatMoney(totalPaid, currency)}</p>
-        </div>
-        <div className="bg-card border border-border p-6 rounded-sm shadow-sm text-center">
-           <p className="text-sm font-medium text-muted-foreground">Outstanding Balance</p>
-           <p className={`text-3xl font-bold mt-2 ${balance === 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
-             {formatMoney(balance, currency)}
-           </p>
-        </div>
-      </div>
-
+        {currencies.map(code => {
+          const active = payments.filter(p => p.status !== 'WAIVED' && (p.currency || currency) === code);
+          const total = active.reduce((sum, row) => sum + row.amount, 0);
+          const paid = active.reduce((sum, row) => sum + row.paidAmount, 0);
+          return <RegisterSummary key={code} loading={loading} items={[
+            ['Total due', formatMoney(total, code)], ['Paid', formatMoney(paid, code)],
+            ['Outstanding', formatMoney(Math.max(0, total - paid), code)],
+          ]} />;
+        })}
       <div className="bg-card rounded-sm border border-border shadow-sm overflow-hidden mt-8">
         <div className="p-6 border-b border-border flex justify-between items-center">
            <h2 className="text-lg font-semibold text-foreground">Payment History</h2>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
+          <table className="finance-register text-left">
             <thead className="text-xs text-muted-foreground bg-muted/50 uppercase">
               <tr>
                 <th className="px-6 py-4 font-medium">Date</th>
@@ -149,42 +115,42 @@ export default function StudentFeeProfile() {
               {payments.map((payment) => {
                 const paid = payment.status === 'WAIVED' ? 0 : (payment.paidAmount ?? (payment.status === 'PAID' ? payment.amount : 0));
                 const bal = payment.status === 'WAIVED' ? 0 : (payment.balance ?? Math.max(0, (payment.amount || 0) - paid));
-                const isRealCharge = typeof payment.id === 'string' && !payment.id.startsWith('assignment-');
+                const isRealCharge = !payment.id.startsWith('assignment-');
                 return (
                 <tr key={payment.id} className="hover:bg-muted/50 transition-colors">
-                  <td className="px-6 py-4 text-muted-foreground">
+                  <td data-label="Date" className="px-6 py-4 text-muted-foreground">
                     {(() => { const d = payment.paidDate || payment.createdAt; return d ? format(new Date(d), 'MMM d, yyyy') : 'N/A'; })()}
                   </td>
-                  <td className="px-6 py-4 font-medium text-foreground">
+                  <td data-label="Receipt" className="px-6 py-4 font-medium text-foreground">
                     {payment.receiptNumber || 'N/A'}
                   </td>
-                  <td className="px-6 py-4 text-muted-foreground">
+                  <td data-label="Description" className="px-6 py-4 text-muted-foreground">
                      {payment.feeType || payment.description || 'Fee Payment'}
                      {payment.discountAmount > 0 && (
                        <span className="block text-xs text-muted-foreground">Discount applied: {formatMoney(payment.discountAmount, payment.currency || currency)}</span>
                      )}
                   </td>
-                  <td className="px-6 py-4">
+                  <td data-label="Status" className="px-6 py-4">
                     <Badge className={`border-0 ${statusBadge[payment.status] || ''}`} variant="outline">{payment.status === 'WAIVED' ? 'VOIDED' : payment.status}</Badge>
                   </td>
-                  <td className="px-6 py-4 font-medium text-foreground text-right">
+                  <td data-label="Amount due" className="px-6 py-4 font-medium text-foreground text-right">
                     {formatMoney(payment.amount || 0, payment.currency || currency)}
                   </td>
-                  <td className="px-6 py-4 text-muted-foreground text-right">
+                  <td data-label="Paid" className="px-6 py-4 text-muted-foreground text-right">
                     {formatMoney(paid, payment.currency || currency)}
                   </td>
-                  <td className={`px-6 py-4 text-right font-medium ${bal > 0 ? 'text-red-600' : 'text-muted-foreground'}`}>
+                  <td data-label="Balance" className={`px-6 py-4 text-right font-medium ${bal > 0 ? 'text-red-600' : 'text-muted-foreground'}`}>
                     {formatMoney(bal, payment.currency || currency)}
                   </td>
-                  <td className="px-6 py-4 text-right">
+                  <td data-label="Actions" className="px-6 py-4 text-right">
                     <div className="flex items-center justify-end gap-1">
                       {payment.receiptNumber && (
                         <Button variant="ghost" size="sm" render={<Link to={`/fees/receipts/${payment.id}`} />} nativeButton={false}>
                              <FileText className="mr-2 h-4 w-4" /> Receipt
                         </Button>
                       )}
-                      {canManage && isRealCharge && bal > 0 && (
-                        <Button variant="outline" size="sm" onClick={() => setPayTarget(payment)}>
+                      {canManage && bal > 0 && (
+                        <Button variant="outline" size="sm" onClick={() => setPayTarget(isRealCharge ? payment : { ...payment, assignmentId: payment.id.slice('assignment-'.length) })}>
                           Pay Balance
                         </Button>
                       )}
@@ -210,81 +176,11 @@ export default function StudentFeeProfile() {
       {payTarget && (
         <PayBalanceDialog
           payment={payTarget}
-          currency={currency}
+          currency={payTarget.currency || currency}
           onClose={() => setPayTarget(null)}
-          onPaid={() => { setPayTarget(null); fetchFeeData(); }}
+          onPaid={() => { setPayTarget(null); reload(); }}
         />
       )}
     </div>
-  );
-}
-
-function PayBalanceDialog({ payment, currency, onClose, onPaid }: { payment: any; currency: string; onClose: () => void; onPaid: () => void }) {
-  const balance = payment.balance ?? Math.max(0, (payment.amount || 0) - (payment.paidAmount || 0));
-  const [amount, setAmount] = useState(String(balance));
-  const [paymentMethod, setPaymentMethod] = useState(payment.paymentMethod || 'CASH');
-  const [paymentDate, setPaymentDate] = useState(localToday());
-  const [notes, setNotes] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const submit = async () => {
-    const value = Number(amount);
-    if (!value || value <= 0) {
-      toast.error('Enter an amount greater than 0');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      await apiSend(`/api/fees/${payment.id}/pay`, 'POST', { amount: value, paymentMethod, paymentDate, notes: notes || undefined });
-      toast.success('Payment recorded');
-      onPaid();
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to record payment');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Record Payment Toward Balance</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-4">
-          <p className="text-sm text-muted-foreground">Outstanding balance: <span className="font-semibold text-foreground">{formatMoney(balance, currency)}</span></p>
-          <div className="space-y-2">
-            <Label>Amount Received ({currency})</Label>
-            <Input type="number" min="0" step="0.01" max={balance} value={amount} onChange={(e) => setAmount(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Payment Method</Label>
-            <Select value={paymentMethod} onValueChange={setPaymentMethod}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="CASH">Cash</SelectItem>
-                <SelectItem value="BANK_TRANSFER">Bank Transfer</SelectItem>
-                <SelectItem value="OTHER">Other</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label>Payment Date</Label>
-            <Input type="date" value={paymentDate} max={localToday()} onChange={(e) => setPaymentDate(e.target.value)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Notes (optional)</Label>
-            <Textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} />
-          </div>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting}>
-            {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
-            Record Payment
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

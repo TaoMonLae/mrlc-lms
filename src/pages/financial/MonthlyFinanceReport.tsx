@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { usePermissions } from "@/src/lib/permissions";
+import { useState } from "react";
+import { useSearchParams } from "react-router";
+import { useFinanceRecord } from "../../hooks/useFinanceRecord";
+import { LoadError } from "../../components/ui/load-error";
 import {
   Bar,
   BarChart,
@@ -55,48 +57,17 @@ function csvCell(value: string | number) {
 }
 
 export default function MonthlyFinanceReport() {
-  const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<CashFlowData | null>(null);
+  const [params] = useSearchParams();
+  const selectedYear = Number(params.get('year'));
+  const [year, setYear] = useState(REPORT_YEARS.includes(selectedYear) ? selectedYear : new Date().getFullYear());
   const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
+  const [selectedMonth, setSelectedMonth] = useState(year === now.getFullYear() ? now.getMonth() + 1 : 1);
   const [reportView, setReportView] = useState<ReportView>("income");
-  const [error, setError] = useState<string | null>(null);
   const currency = systemSettings.currency || "MYR";
-
-  useEffect(() => {
-    if (!hasPermission("view_financial_reports") && !hasPermission("view_budgets")) {
-      setError("You don't have permission to view financial reports");
-      setLoading(false);
-      return;
-    }
-
-    const controller = new AbortController();
-    const fetchReport = async () => {
-      try {
-        setLoading(true);
-        setError(null);
-        const token = sessionStorage.getItem("auth_token");
-        const response = await fetch(
-          `/api/financial-reports/cash-flow?startDate=${year}-01-01&endDate=${year}-12-31`,
-          { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal },
-        );
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(body.error || "Failed to fetch report data");
-        setData(body);
-      } catch (err: any) {
-        if (err?.name === "AbortError") return;
-        setError(err?.message || "Failed to load monthly finance report");
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    };
-
-    void fetchReport();
-    return () => controller.abort();
-  }, [year, hasPermission]);
+  const { record: data, loading, error, reload } = useFinanceRecord<CashFlowData>(
+    `/api/financial-reports/cash-flow?startDate=${year}-01-01&endDate=${year}-12-31&currency=${currency}`
+  );
 
   const downloadCsv = () => {
     if (!data) return;
@@ -197,9 +168,7 @@ export default function MonthlyFinanceReport() {
     if (options) exportReportToExcel(options);
   };
 
-  if (error) {
-    return <div className="flex h-96 items-center justify-center"><Card className="w-full max-w-md"><CardContent className="pt-6"><p className="text-center text-red-600">{error}</p></CardContent></Card></div>;
-  }
+  if (error) return <LoadError title="Financial report" message={error} onRetry={reload} />;
   if (loading) {
     return <div className="flex h-96 items-center justify-center"><div className="h-12 w-12 animate-spin rounded-full border-b-2 border-foreground" /></div>;
   }
@@ -230,11 +199,11 @@ export default function MonthlyFinanceReport() {
             setYear(nextYear);
             setSelectedMonth(nextYear === now.getFullYear() ? now.getMonth() + 1 : 1);
           }}>
-            <SelectTrigger className="w-full sm:w-28"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label="Fiscal year" className="w-full sm:w-28"><SelectValue /></SelectTrigger>
             <SelectContent>{REPORT_YEARS.map((option) => <SelectItem key={option} value={String(option)}>{option}</SelectItem>)}</SelectContent>
           </Select>
           <Select value={String(selectedMonth)} onValueChange={(value) => setSelectedMonth(Number(value))}>
-            <SelectTrigger className="w-full sm:w-32"><SelectValue /></SelectTrigger>
+            <SelectTrigger aria-label="Month" className="w-full sm:w-32"><SelectValue /></SelectTrigger>
             <SelectContent>{MONTH_LABELS.map((label, index) => <SelectItem key={label} value={String(index + 1)}>{label}</SelectItem>)}</SelectContent>
           </Select>
           <Button onClick={downloadCsv} variant="outline"><Download className="mr-2 h-4 w-4" />{reportView === "income" ? "Income CSV" : "Expense CSV"}</Button>

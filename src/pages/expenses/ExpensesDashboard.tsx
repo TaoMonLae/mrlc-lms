@@ -1,6 +1,9 @@
+import { RegisterResults, RegisterSummary } from '../../components/financial/RegisterTools';
+import { useFinanceFilters } from '../../hooks/useFinanceFilters';
 import React, { useState, useEffect, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router';
-import { Plus, Search, DollarSign, TrendingUp, AlertCircle, CheckCircle2, Receipt, Building2, Wallet, Printer, FileSpreadsheet, Pencil, Trash2, CalendarDays } from 'lucide-react';
+import { LoadError } from '../../components/ui/load-error';
+import { Link } from 'react-router';
+import { Plus, Search, Receipt, Printer, FileSpreadsheet, Pencil, Trash2, CalendarDays } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,7 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card } from '@/components/ui/card';
 import { usePermissions } from '../../lib/permissions';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
@@ -28,17 +31,28 @@ const expensePaidAmount = (expense: any) => Array.isArray(expense.payments)
 export default function ExpensesDashboard() {
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
+  const { filter, change, reset } = useFinanceFilters();
   const [searchTerm, setSearchTerm] = useState('');
-  const [searchParams] = useSearchParams();
-  const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'ALL');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const [sourceFilter, setSourceFilter] = useState('ALL');
-  const [monthFilter, setMonthFilter] = useState('ALL');
+  const clearFilters = reset || searchTerm ? () => { setSearchTerm(''); reset?.(); } : undefined;
+  const vendorId = filter('vendorId', '');
+  const budgetId = filter('budgetId', '');
+  const year = filter('year', '');
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const statusFilter = filter('status');
+  const setStatusFilter = change('status');
+  const categoryFilter = filter('category');
+  const setCategoryFilter = change('category');
+  const sourceFilter = filter('source');
+  const setSourceFilter = change('source');
+  const monthFilter = filter('month');
+  const setMonthFilter = change('month', 'year');
   const [expenses, setExpenses] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const monthOptions = useMemo(() => feeMonthOptions(new Date(), 36, 12), []);
 
-  const currency = systemSettings.currency || 'MYR';
+  const currencies = [...new Set([systemSettings.currency || 'MYR', ...expenses.map(e => e.currency)])];
+  const currency = currencies.includes(filter('currency')) ? filter('currency') : currencies[0];
 
   useEffect(() => {
     const controller = new AbortController();
@@ -48,24 +62,23 @@ export default function ExpensesDashboard() {
     const loadExpenses = async () => {
       try {
         setLoading(true);
-        const firstResponse = await fetch('/api/expenses?limit=100&page=1', { headers, signal: controller.signal });
-        const firstPage = await firstResponse.json().catch(() => ({}));
-        if (!firstResponse.ok) throw new Error(firstPage.error || 'Failed to load expenses');
-
-        const totalPages = firstPage.pagination?.totalPages || 1;
-        const remainingPages = await Promise.all(
-          Array.from({ length: Math.max(0, totalPages - 1) }, async (_, index) => {
-            const response = await fetch(`/api/expenses?limit=100&page=${index + 2}`, { headers, signal: controller.signal });
-            const body = await response.json().catch(() => ({}));
-            if (!response.ok) throw new Error(body.error || 'Failed to load expenses');
-            return body.data || [];
-          }),
-        );
-        setExpenses([...(firstPage.data || []), ...remainingPages.flat()]);
+        setError('');
+        const all = [];
+        let page = 1;
+        let totalPages = 1;
+        do {
+          const response = await fetch(`/api/expenses?limit=100&page=${page}&summary=false`, { headers, signal: controller.signal });
+          const body = await response.json();
+          if (!response.ok || !Array.isArray(body.data)) throw new Error(body.error || 'Failed to load expenses');
+          all.push(...body.data);
+          totalPages = body.pagination?.totalPages || 1;
+          page++;
+        } while (page <= totalPages);
+        if (!controller.signal.aborted) setExpenses(all);
       } catch (error: any) {
         if (error?.name === 'AbortError') return;
         setExpenses([]);
-        toast.error(error?.message || 'Failed to load expenses');
+        setError(error?.message || 'Failed to load expenses');
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -73,18 +86,20 @@ export default function ExpensesDashboard() {
 
     void loadExpenses();
     return () => controller.abort();
-  }, []);
+  }, [revision]);
 
   const filteredExpenses = expenses.filter(e => {
+    if (e.currency !== currency || (vendorId && e.vendorId !== vendorId) || (budgetId && e.budgetId !== budgetId)) return false;
+    if (year && !e.expenseDate.startsWith(year + '-')) return false;
     const studentName = `${e.student?.user?.firstName || ''} ${e.student?.user?.lastName || ''}`.trim();
-    const matchesSearch = e.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          (e.vendor?.name && e.vendor.name.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (e.merchantName && e.merchantName.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (studentName && studentName.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (e.student?.preferredName && e.student.preferredName.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (e.student?.studentCode && e.student.studentCode.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (e.receiptReference && e.receiptReference.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (e.vendorInvoiceNo && e.vendorInvoiceNo.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSearch = e.title.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
+                          (e.vendor?.name && e.vendor.name.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (e.merchantName && e.merchantName.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (studentName && studentName.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (e.student?.preferredName && e.student.preferredName.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (e.student?.studentCode && e.student.studentCode.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (e.receiptReference && e.receiptReference.toLowerCase().includes(searchTerm.trim().toLowerCase())) ||
+                          (e.vendorInvoiceNo && e.vendorInvoiceNo.toLowerCase().includes(searchTerm.trim().toLowerCase()));
     const matchesStatus = statusFilter === 'ALL' || e.status === statusFilter;
     const matchesCategory = categoryFilter === 'ALL' || e.category === categoryFilter;
     const matchesMonth = monthFilter === 'ALL' || String(e.expenseDate || '').slice(0, 7) === monthFilter;
@@ -182,7 +197,11 @@ export default function ExpensesDashboard() {
     }
   };
 
-  const activeFilters: Record<string, string> = {};
+  if (error) return <LoadError title="Expenses" message={error} onRetry={() => setRevision(value => value + 1)} />;
+  const activeFilters: Record<string, string> = { Currency: currency };
+  if (vendorId) activeFilters.Vendor = expenses.find(e => e.vendorId === vendorId)?.vendor?.name || 'Selected vendor';
+  if (budgetId) activeFilters.Budget = expenses.find(e => e.budgetId === budgetId)?.budget?.name || 'Selected budget';
+  if (year) activeFilters.Year = year;
   if (searchTerm) activeFilters['Search'] = searchTerm;
   if (statusFilter !== 'ALL') activeFilters['Status'] = statusFilter.replace('_', ' ');
   if (categoryFilter !== 'ALL') activeFilters['Category'] = getCategoryLabel(categoryFilter);
@@ -190,86 +209,49 @@ export default function ExpensesDashboard() {
   if (sourceFilter !== 'ALL') activeFilters['Source'] = sourceFilter === 'STUDENT_DUTY' ? 'Student duty' : 'Finance';
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4">
       <div className="print:hidden flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Expenses</h1>
           <p className="text-sm text-muted-foreground mt-1">Track and manage school expenses.</p>
         </div>
-        <div className="flex flex-wrap gap-2 w-full sm:w-auto">
-          {hasPermission('view_budgets') && (
-            <Button variant="outline" className="w-full sm:w-auto" render={<Link to="/budgets" />} nativeButton={false}>
-                <Wallet className="mr-2 h-4 w-4" /> Budgets
-              </Button>
-          )}
-          {hasPermission('manage_vendors') && (
-            <Button variant="outline" className="w-full sm:w-auto" render={<Link to="/vendors" />} nativeButton={false}>
-                <Building2 className="mr-2 h-4 w-4" /> Vendors
-              </Button>
-          )}
-          <Button variant="outline" className="w-full sm:w-auto" onClick={handleExportExcel}>
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+          <Button variant="outline" className="w-full sm:w-auto" disabled={!filteredExpenses.length} onClick={handleExportExcel}>
             <FileSpreadsheet className="mr-2 h-4 w-4" /> Excel
           </Button>
-          <Button variant="outline" className="w-full sm:w-auto" onClick={() => window.print()}>
+          <Button variant="outline" className="w-full sm:w-auto" disabled={!filteredExpenses.length} onClick={() => window.print()}>
             <Printer className="mr-2 h-4 w-4" /> Print / PDF
           </Button>
           {hasPermission('manage_expenses') && (
-            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground w-full sm:w-auto" render={<Link to="/expenses/new" />} nativeButton={false}>
+            <Button className="col-span-2" render={<Link to="/expenses/new" />} nativeButton={false}>
                 <Plus className="mr-2 h-4 w-4" /> New Expense
               </Button>
           )}
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="print:hidden grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Expenses</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatMoney(totalAmount, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Paid</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{formatMoney(paidAmount, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Outstanding</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-amber-600">{formatMoney(pendingAmount, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Awaiting Approval</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{pendingApproval}</div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <div className="print:hidden flex flex-col sm:flex-row gap-4">
-        <div className="relative flex-1">
+      <RegisterSummary loading={loading} items={[
+        ['Gross expenses', formatMoney(totalAmount, currency)],
+        ['Paid', formatMoney(paidAmount, currency)],
+        ['Outstanding', formatMoney(pendingAmount, currency)],
+        ['Awaiting approval', pendingApproval],
+      ]} />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 print:hidden">
+        <div className="relative col-span-2 lg:col-span-4">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search expenses..."
+            aria-label="Search expenses" placeholder="Search expenses..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="pl-10"
           />
         </div>
+        {currencies.length > 1 && <Select value={currency} onValueChange={change('currency')}>
+          <SelectTrigger aria-label="Currency"><SelectValue /></SelectTrigger>
+          <SelectContent>{currencies.map(code => <SelectItem key={code} value={code}>{code}</SelectItem>)}</SelectContent>
+        </Select>}
         <Select value={monthFilter} onValueChange={setMonthFilter}>
-          <SelectTrigger className="w-full sm:w-[190px]">
+          <SelectTrigger aria-label="Month" className="w-full min-w-0">
             <CalendarDays className="mr-2 h-4 w-4 text-muted-foreground" />
             <SelectValue placeholder="Expense month" />
           </SelectTrigger>
@@ -281,7 +263,7 @@ export default function ExpensesDashboard() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label="Status" className="w-full min-w-0">
             <SelectValue placeholder="All Status" />
           </SelectTrigger>
           <SelectContent>
@@ -296,7 +278,7 @@ export default function ExpensesDashboard() {
           </SelectContent>
         </Select>
         <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
+          <SelectTrigger aria-label="Category" className="w-full min-w-0">
             <SelectValue placeholder="All Categories" />
           </SelectTrigger>
           <SelectContent>
@@ -307,7 +289,7 @@ export default function ExpensesDashboard() {
           </SelectContent>
         </Select>
         <Select value={sourceFilter} onValueChange={setSourceFilter}>
-          <SelectTrigger className="w-full sm:w-[170px]">
+          <SelectTrigger aria-label="Source" className="w-full min-w-0">
             <SelectValue placeholder="All Sources" />
           </SelectTrigger>
           <SelectContent>
@@ -319,12 +301,14 @@ export default function ExpensesDashboard() {
       </div>
 
       {/* Expenses Table */}
-      <Card className="print:hidden">
+      <RegisterResults count={filteredExpenses.length} loading={loading} reset={clearFilters}
+        scope={[currency, year, activeFilters.Vendor, activeFilters.Budget].filter(Boolean).join(' · ')} />
+      <Card className="py-0 print:hidden">
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className="finance-register">
             <thead>
               <tr className="border-b border-border">
-                <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Title</th>
+                <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Expense</th>
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Category</th>
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Source</th>
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Payee</th>
@@ -342,7 +326,7 @@ export default function ExpensesDashboard() {
               ) : filteredExpenses.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="text-center py-8 text-muted-foreground">
-                    {searchTerm || statusFilter !== 'ALL' || categoryFilter !== 'ALL' || monthFilter !== 'ALL' || sourceFilter !== 'ALL'
+                    {clearFilters
                       ? 'No expenses found matching your filters.'
                       : 'No expenses yet. Create your first expense to get started.'}
                   </td>
@@ -351,17 +335,17 @@ export default function ExpensesDashboard() {
                 filteredExpenses.map(expense => (
                   <tr key={expense.id} className="border-b border-border hover:bg-muted/50">
                     <td className="py-3 px-4">
-                      <div className="font-medium text-foreground">{expense.title}</div>
+                      <Link className="font-semibold text-primary hover:underline" to={`/expenses/${expense.id}`}>{expense.title}</Link>
                       {expense.vendorInvoiceNo && (
                         <div className="text-xs text-muted-foreground">{expense.vendorInvoiceNo}</div>
                       )}
                     </td>
-                    <td className="py-3 px-4">
+                    <td data-label="Category" className="py-3 px-4">
                       <Badge variant="outline" className="text-xs">
                         {getCategoryLabel(expense.category)}
                       </Badge>
                     </td>
-                    <td className="py-3 px-4">
+                    <td data-label="Source" className="py-3 px-4">
                       {expense.source === 'STUDENT_DUTY' ? (
                         <div>
                           <Badge variant="outline" className="border-academic-teal/30 bg-academic-teal/10 text-academic-teal">Student duty</Badge>
@@ -369,18 +353,18 @@ export default function ExpensesDashboard() {
                         </div>
                       ) : <span className="text-sm text-muted-foreground">Finance office</span>}
                     </td>
-                    <td className="py-3 px-4 text-muted-foreground">
+                    <td data-label="Payee" className="py-3 px-4 text-muted-foreground">
                       {expense.vendor?.name || expense.merchantName || '—'}
                     </td>
-                    <td className="py-3 px-4 text-muted-foreground">
+                    <td data-label="Date" className="py-3 px-4 text-muted-foreground">
                       {new Date(expense.expenseDate).toLocaleDateString()}
                     </td>
-                    <td className="py-3 px-4 text-right font-medium text-foreground">
+                    <td data-label="Amount" className="py-3 px-4 text-right font-medium text-foreground">
                       {formatMoney(expenseGrossAmount(expense), expense.currency || currency)}
                     </td>
-                    <td className="py-3 px-4 text-center">
-                      <Badge className={getStatusColor(expense.status)}>
-                        {expense.status.replace('_', ' ')}
+                    <td data-label="Status" className="py-3 px-4 text-center">
+                      <Badge className={`capitalize ${getStatusColor(expense.status)}`}>
+                        {expense.status.toLowerCase().replace('_', ' ')}
                       </Badge>
                     </td>
                     <td className="py-3 px-4 text-center">
@@ -388,7 +372,7 @@ export default function ExpensesDashboard() {
                         <Button aria-label="View expense" variant="ghost" size="sm" className="h-8 w-8 p-0" render={<Link to={`/expenses/${expense.id}`} />} nativeButton={false}>
                             <Receipt className="h-4 w-4" />
                           </Button>
-                        {hasPermission('manage_expenses') && (
+                        {hasPermission('manage_expenses') && expense.status === 'DRAFT' && (
                           <>
                             <Button aria-label="Edit" variant="ghost" size="sm" className="h-8 w-8 p-0" render={<Link to={`/expenses/${expense.id}/edit`} />} nativeButton={false}>
                                 <Pencil className="h-4 w-4" />
@@ -438,7 +422,7 @@ export default function ExpensesDashboard() {
           <table className="w-full text-sm">
             <thead>
               <tr>
-                <th className="text-left p-2">Title</th>
+                <th className="text-left p-2">Expense</th>
                 <th className="text-left p-2">Category</th>
                 <th className="text-left p-2">Student / payee</th>
                 <th className="text-left p-2">Date</th>
@@ -464,7 +448,7 @@ export default function ExpensesDashboard() {
                     <td className="p-2">{expense.source === 'STUDENT_DUTY' && <div>Student duty · {expense.student?.preferredName || `${expense.student?.user?.firstName || ''} ${expense.student?.user?.lastName || ''}`.trim()} {expense.student?.studentCode}</div>}{expense.merchantName || expense.vendor?.name || '-'}</td>
                     <td className="p-2">{new Date(expense.expenseDate).toLocaleDateString()}</td>
                     <td className="text-right p-2">{formatMoney(expenseGrossAmount(expense), expense.currency || currency)}</td>
-                    <td className="p-2">{expense.status.replace('_', ' ')}</td>
+                    <td className="p-2">{expense.status.toLowerCase().replace('_', ' ')}</td>
                   </tr>
                 ))
               )}

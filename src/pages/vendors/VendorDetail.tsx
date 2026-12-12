@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useFinanceRecord } from '../../hooks/useFinanceRecord';
+import { LoadError } from '../../components/ui/load-error';
+
 import { useParams, useNavigate, Link } from 'react-router';
 import { ArrowLeft, Edit, Trash2, Building2, Mail, Phone, MapPin, DollarSign, FileText, Calendar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,25 +16,9 @@ export default function VendorDetail() {
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [vendor, setVendor] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const { record: vendor, loading, error, reload } = useFinanceRecord<any>(`/api/vendors/${id}`);
 
   const currency = systemSettings.currency || 'MYR';
-
-  useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    fetch(`/api/vendors/${id}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(r => r.json())
-      .then(data => {
-        setVendor(data);
-      })
-      .catch(() => {
-        toast.error('Failed to load vendor');
-      })
-      .finally(() => setLoading(false));
-  }, [id]);
 
   const handleDelete = async () => {
     if (!confirm('Are you sure you want to delete this vendor?')) return;
@@ -56,6 +42,7 @@ export default function VendorDetail() {
     }
   };
 
+  if (error) return <LoadError title="Vendor" message={error} onRetry={reload} />;
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
@@ -66,13 +53,13 @@ export default function VendorDetail() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4">
           <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/vendors" />} nativeButton={false}>
               <ArrowLeft className="h-4 w-4" />
             </Button>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">{vendor.name}</h1>
+            <h1 className="break-words text-2xl font-bold tracking-tight text-foreground">{vendor.name}</h1>
             <div className="flex items-center gap-3 mt-1">
               {vendor.code && <p className="text-sm text-muted-foreground">{vendor.code}</p>}
               <Badge variant={vendor.isActive ? 'default' : 'secondary'}>
@@ -88,10 +75,10 @@ export default function VendorDetail() {
                   <Edit className="h-4 w-4 mr-2" />
                   Edit
                 </Button>
-              <Button variant="outline" size="sm" className="text-red-600 hover:text-red-700" onClick={handleDelete}>
+              {!vendor.expenses?.length && <Button variant="outline" size="sm" className="text-destructive" onClick={handleDelete}>
                 <Trash2 className="h-4 w-4 mr-2" />
                 Delete
-              </Button>
+              </Button>}
             </>
           )}
         </div>
@@ -218,9 +205,9 @@ export default function VendorDetail() {
         {/* Performance Metrics */}
         <Card className="md:col-span-2">
           <CardHeader>
-            <CardTitle>Purchase History</CardTitle>
+            <CardTitle>Approved purchases ({currency}, including tax)</CardTitle>
           </CardHeader>
-          <CardContent className="grid grid-cols-3 gap-6">
+          <CardContent className="grid gap-4 sm:grid-cols-3">
             <div className="text-center">
               <p className="text-sm text-muted-foreground">Total Purchases</p>
               <p className="text-2xl font-bold text-foreground">
@@ -228,7 +215,7 @@ export default function VendorDetail() {
               </p>
             </div>
             <div className="text-center">
-              <p className="text-sm text-muted-foreground">Total Transactions</p>
+              <p className="text-sm text-muted-foreground">Approved invoices</p>
               <p className="text-2xl font-bold text-foreground">
                 {vendor.purchaseCount || 0}
               </p>
@@ -262,12 +249,12 @@ export default function VendorDetail() {
                     </p>
                   </div>
                   <p className="font-semibold text-foreground">
-                    {formatMoney(expense.amount, expense.currency || currency)}
+                    {formatMoney(expense.amount + (expense.taxAmount || 0), expense.currency || currency)}
                   </p>
                 </div>
               ))}
             </div>
-            {vendor.expenses.length === 10 && (
+            {vendor.expenses.length > 0 && (
               <div className="text-center pt-4">
                 <Button variant="outline" size="sm" render={<Link to={`/expenses?vendorId=${id}`} />} nativeButton={false}>View All Expenses</Button>
               </div>

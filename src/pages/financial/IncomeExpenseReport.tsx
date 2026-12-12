@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
-import { usePermissions } from "@/src/lib/permissions";
+import { useState } from "react";
+import { useSearchParams } from "react-router";
+import { useFinanceRecord } from "../../hooks/useFinanceRecord";
+import { LoadError } from "../../components/ui/load-error";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -66,53 +68,14 @@ interface IncomeExpenseData {
 }
 
 export default function IncomeExpenseReport() {
-  const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [loading, setLoading] = useState(true);
-  const [data, setData] = useState<IncomeExpenseData | null>(null);
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [error, setError] = useState<string | null>(null);
+  const [params] = useSearchParams();
+  const selectedYear = Number(params.get('year'));
+  const [year, setYear] = useState(REPORT_YEARS.includes(selectedYear) ? selectedYear : new Date().getFullYear());
   const currency = systemSettings.currency || "MYR";
-
-  useEffect(() => {
-    if (!hasPermission("view_financial_reports") && !hasPermission("view_budgets")) {
-      setError("You don't have permission to view financial reports");
-      setLoading(false);
-      return;
-    }
-
-    fetchReport();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [year, hasPermission]);
-
-  const fetchReport = async () => {
-    try {
-      setLoading(true);
-      setError(null);
-
-      const startDate = `${year}-01-01`;
-      const endDate = `${year}-12-31`;
-      const token = sessionStorage.getItem('auth_token');
-
-      const response = await fetch(
-        `/api/financial-reports/income-expense?startDate=${startDate}&endDate=${endDate}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body.error || "Failed to fetch report data");
-      }
-
-      const reportData = await response.json();
-      setData(reportData);
-    } catch (err: any) {
-      console.error("Error fetching report:", err);
-      setError(err.message || "Failed to load financial report");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const { record: data, loading, error, reload } = useFinanceRecord<IncomeExpenseData>(
+    `/api/financial-reports/income-expense?startDate=${year}-01-01&endDate=${year}-12-31&currency=${currency}`
+  );
 
   const handleExportCsv = () => {
     if (!data) return;
@@ -212,18 +175,7 @@ export default function IncomeExpenseReport() {
     });
   };
 
-  if (error) {
-    return (
-      <div className="flex items-center justify-center h-96">
-        <Card className="w-full max-w-md">
-          <CardContent className="pt-6">
-            <p className="text-center text-red-600">{error}</p>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
-
+  if (error) return <LoadError title="Financial report" message={error} onRetry={reload} />;
   if (loading) {
     return (
       <div className="flex items-center justify-center h-96">
@@ -260,7 +212,7 @@ export default function IncomeExpenseReport() {
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <Select value={year.toString()} onValueChange={(value) => setYear(parseInt(value))}>
-            <SelectTrigger className="w-28">
+            <SelectTrigger aria-label="Fiscal year" className="w-28">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

@@ -48,10 +48,13 @@ const paymentSchema = z
     notes: z.string().optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.discountAmount > 0 && !data.notes?.trim()) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['notes'], message: 'Enter the reason and approval reference for the discount' });
+    }
     if (data.discountAmount > data.totalAmount) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['discountAmount'], message: 'Discount cannot exceed the total amount' });
     }
-    const net = Math.max(0, data.totalAmount - data.discountAmount);
+    const net = Math.max(0, Math.round(data.totalAmount * 100) - Math.round(data.discountAmount * 100)) / 100;
     if (data.amountPaid != null && (isNaN(data.amountPaid) || data.amountPaid < 0)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['amountPaid'], message: 'Amount paid cannot be negative' });
     }
@@ -128,7 +131,7 @@ export default function PaymentNew() {
 
   const totalAmount = Number(watch('totalAmount')) || 0;
   const discountAmount = Number(watch('discountAmount')) || 0;
-  const netAmount = Math.max(0, totalAmount - discountAmount);
+  const netAmount = Math.max(0, Math.round(totalAmount * 100) - Math.round(discountAmount * 100)) / 100;
   const amountPaidRaw = watch('amountPaid');
   // Leaving "Amount Received Now" blank records this as fully paid, same
   // as the old one-step behavior -- entering a smaller number is what
@@ -169,7 +172,7 @@ export default function PaymentNew() {
         throw new Error(err.error || 'Failed to record payment');
       }
       const fee = await res.json();
-      toast.success(fee.status === 'PARTIAL' ? 'Partial payment recorded' : 'Payment recorded successfully');
+      toast.success(fee.status === 'PENDING' ? 'Unpaid charge saved' : fee.status === 'PARTIAL' ? 'Partial payment recorded' : 'Payment recorded successfully');
       navigate(`/fees/receipts/${fee.id}`);
     } catch (error: any) {
       toast.error(error.message || 'Failed to record payment');
@@ -193,7 +196,7 @@ export default function PaymentNew() {
             <div className="space-y-2 md:col-span-2">
               <Label htmlFor="studentId">Student *</Label>
               <Select value={watch('studentId')} onValueChange={(val) => setValue('studentId', val)}>
-                <SelectTrigger>
+                <SelectTrigger id="studentId">
                   <SelectValue placeholder="Select Student" />
                 </SelectTrigger>
                 <SelectContent>
@@ -212,9 +215,9 @@ export default function PaymentNew() {
             </div>
 
             <div className="space-y-2">
-              <Label>Payment Month *</Label>
+              <Label htmlFor="paymentMonth">Payment Month *</Label>
               <Select value={watch('paymentMonth')} onValueChange={(val: any) => setValue('paymentMonth', val)}>
-                <SelectTrigger>
+                <SelectTrigger id="paymentMonth">
                   <SelectValue placeholder="Month" />
                 </SelectTrigger>
                 <SelectContent>
@@ -236,9 +239,9 @@ export default function PaymentNew() {
             </div>
 
             <div className="space-y-2">
-              <Label>Payment Year *</Label>
+              <Label htmlFor="paymentYear">Payment Year *</Label>
               <Select value={watch('paymentYear')} onValueChange={(val: any) => setValue('paymentYear', val)}>
-                <SelectTrigger>
+                <SelectTrigger id="paymentYear">
                   <SelectValue placeholder="Year" />
                 </SelectTrigger>
                 <SelectContent>
@@ -303,9 +306,9 @@ export default function PaymentNew() {
 
          <div className="border-t border-border pt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-2">
-              <Label>Payment Method *</Label>
+              <Label htmlFor="paymentMethod">Payment Method *</Label>
               <Select value={watch('paymentMethod')} onValueChange={(val: any) => setValue('paymentMethod', val)}>
-                <SelectTrigger>
+                <SelectTrigger id="paymentMethod">
                   <SelectValue placeholder="Method" />
                 </SelectTrigger>
                 <SelectContent>
@@ -329,8 +332,9 @@ export default function PaymentNew() {
             </div>
 
             <div className="space-y-2 md:col-span-2">
-              <Label htmlFor="notes">Notes (Optional)</Label>
+              <Label htmlFor="notes">{discountAmount > 0 ? 'Discount reason and approval reference *' : 'Notes (optional)'}</Label>
               <Textarea id="notes" {...register('notes')} placeholder="Additional references, cheque numbers, etc." rows={3} />
+              {errors.notes && <p role="alert" className="text-sm text-destructive">{errors.notes.message}</p>}
             </div>
          </div>
 

@@ -438,6 +438,7 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
       ]);
       const money = (amount: number) => Math.round(amount * 100) / 100;
       const rows = overview
+        .filter(r => r.currency === (profile?.currency || "MYR"))
         .filter((r) => !classId || classId === "all" || r.student.classId === classId)
         .map((r) => ({
           studentId: r.student.id,

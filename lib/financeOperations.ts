@@ -10,9 +10,10 @@ export async function financeTransaction<T>(db: PrismaClient, work: (tx: Prisma.
   for (let attempt = 0; ; attempt++) {
     try { return await db.$transaction(work, { isolationLevel: 'Serializable' }); }
     catch (error: any) {
-      if (error?.code === 'P2034' && attempt < 3) continue;
-      if (error?.code === 'P2034') throw new FinanceControlError('Another finance officer changed this record. Refresh and try again.');
-      throw error;
+      const conflict = error?.code === 'P2034' || error?.code === '40001' ||
+        (error?.cause?.kind === 'TransactionWriteConflict' && error.cause.originalCode === '40001');
+      if (!conflict) throw error;
+      if (attempt >= 3) throw new FinanceControlError('Another finance officer changed this record. Refresh and try again.');
     }
   }
 }
@@ -64,26 +65,112 @@ export async function recordExpensePayment(db: PrismaClient, id: string, actor: 
   });
 }
 
-export async function collectSchoolFee(db: PrismaClient, id: string, actor: Actor, input: { amount: number; paymentDate?: string; paymentMethod?: string; notes?: string }) {
+type CollectionInput = { amount: number; paymentDate?: string; paymentMethod?: string; notes?: string };
+
+export async function collectSchoolFee(db: PrismaClient, id: string, actor: Actor, input: CollectionInput) {
+  return financeTransaction(db, tx => postFeeCollection(tx, id, actor, input));
+}
+
+export async function collectAssignment(db: PrismaClient, id: string, actor: Actor, input: Partial<CollectionInput>) {
   return financeTransaction(db, async tx => {
-    const fee = await tx.feePayment.findUnique({ where: { id } });
-    if (!fee) throw new FinanceControlError('Fee record not found', 404);
-    if (['PAID', 'WAIVED'].includes(fee.status)) throw new FinanceControlError('This fee is already paid or waived');
-    const amount = validateMoney(Number(input.amount));
-    const balance = moneyMinor(fee.amount) - moneyMinor(fee.paidAmount);
-    if (moneyMinor(amount) > balance) throw new FinanceControlError(`Payment exceeds the remaining fee balance of ${(balance / 100).toFixed(2)}`, 400);
-    const date = input.paymentDate ? new Date(input.paymentDate) : new Date();
-    if (Number.isNaN(date.getTime()) || isAfterSchoolToday(input.paymentDate || date)) throw new FinanceControlError('Payment date cannot be in the future', 400);
-    await tx.feeCollection.create({ data: { feePaymentId: id, amount, currency: fee.currency, paymentDate: date, paymentMethod: input.paymentMethod || fee.paymentMethod, notes: input.notes } });
-    const paidAmount = (moneyMinor(fee.paidAmount) + moneyMinor(amount)) / 100;
-    const result = await tx.feePayment.update({ where: { id }, data: { paidAmount, status: moneyMinor(amount) === balance ? 'PAID' : 'PARTIAL', paidDate: fee.paidDate && fee.paidDate > date ? fee.paidDate : date, paymentMethod: input.paymentMethod || fee.paymentMethod }, include: { student: { include: { user: true, class: true } } } });
-    await tx.auditLog.create({ data: { userId: actor.userId, userName: actor.email, action: 'PAY', entityType: 'PAYMENT', entityId: id, description: `Fee receipt: ${amount} ${fee.currency}. ${input.notes || ''}` } });
-    return result;
+    const assignment = await tx.feeAssignment.findUnique({ where: { id }, include: { feeItem: true, feePayment: true } });
+    if (!assignment) throw new FinanceControlError('Assignment not found', 404);
+    if (['PAID', 'WAIVED'].includes(assignment.status) || assignment.outstandingAmount <= 0) {
+      throw new FinanceControlError('This assignment has no outstanding balance');
+    }
+    const fee = assignment.feePayment ?? await tx.feePayment.create({
+      data: {
+        assignmentId: id, studentId: assignment.studentId, amount: assignment.totalAmount,
+        paidAmount: assignment.paidAmount, discountAmount: assignment.discountAmount,
+        currency: assignment.feeItem.currency, description: assignment.feeItem.name,
+        billingMonth: assignment.dueDate.toISOString().slice(0, 7), dueDate: assignment.dueDate,
+        receiptNumber: `RCP-${randomUUID()}`, notes: input.notes,
+      },
+    });
+    return postFeeCollection(tx, fee.id, actor, { ...input, amount: input.amount ?? assignment.outstandingAmount });
   });
+}
+
+async function postFeeCollection(tx: Prisma.TransactionClient, id: string, actor: Actor, input: CollectionInput) {
+  const fee = await tx.feePayment.findUnique({ where: { id } });
+  if (!fee) throw new FinanceControlError('Fee record not found', 404);
+  if (['PAID', 'WAIVED'].includes(fee.status)) throw new FinanceControlError('This fee is already paid or waived');
+  const amount = validateMoney(Number(input.amount));
+  const balance = moneyMinor(fee.amount) - moneyMinor(fee.paidAmount);
+  if (moneyMinor(amount) > balance) throw new FinanceControlError(`Payment exceeds the remaining fee balance of ${(balance / 100).toFixed(2)}`, 400);
+  const date = input.paymentDate ? new Date(input.paymentDate) : new Date();
+  if (Number.isNaN(date.getTime()) || isAfterSchoolToday(input.paymentDate || date)) throw new FinanceControlError('Payment date cannot be in the future', 400);
+  await tx.feeCollection.create({ data: { feePaymentId: id, amount, currency: fee.currency, paymentDate: date, paymentMethod: input.paymentMethod || fee.paymentMethod, notes: input.notes } });
+  const paidAmount = (moneyMinor(fee.paidAmount) + moneyMinor(amount)) / 100;
+  const result = await tx.feePayment.update({ where: { id }, data: { paidAmount, status: moneyMinor(amount) === balance ? 'PAID' : 'PARTIAL', paidDate: fee.paidDate && fee.paidDate > date ? fee.paidDate : date, paymentMethod: input.paymentMethod || fee.paymentMethod }, include: { student: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } }, class: { select: { name: true } } } } } });
+  if (fee.assignmentId) {
+    await tx.feeAssignment.update({
+      where: { id: fee.assignmentId },
+      data: {
+        feePaymentId: id, paidAmount, paidDate: result.paidDate, status: result.status,
+        outstandingAmount: (balance - moneyMinor(amount)) / 100,
+      },
+    });
+  }
+  await tx.auditLog.create({ data: { userId: actor.userId, userName: actor.email, action: 'PAY', entityType: 'PAYMENT', entityId: id, description: `Fee receipt: ${amount} ${fee.currency}. ${input.notes || ''}` } });
+  return result;
 }
 
 export async function syncDonationCampaign(tx: Prisma.TransactionClient, id?: string | null) {
   if (!id) return;
   const donations = await tx.donation.findMany({ where: { campaignId: id, status: { in: ['RECEIVED', 'PROCESSED'] }, donationType: { not: 'IN_KIND' } } });
   await tx.donationCampaign.update({ where: { id }, data: { raisedAmount: donations.reduce((total, gift) => total + moneyMinor(gift.amount), 0) / 100, donorCount: new Set(donations.map(gift => gift.donorId)).size } });
+}
+
+export async function assignStructure(db: PrismaClient, id: string, actor: Actor) {
+  return financeTransaction(db, async tx => {
+    const structure = await tx.feeStructure.findUnique({
+      where: { id }, include: { items: { where: { isActive: true } } },
+    });
+    if (!structure) throw new FinanceControlError('Fee structure not found', 404);
+    if (structure.status !== 'ACTIVE') throw new FinanceControlError('Activate the structure before assigning fees');
+    if (!structure.items.length) throw new FinanceControlError('Add an active fee item first');
+    if (structure.applyToClasses && structure.items.some(item => !item.classIds.length)) {
+      throw new FinanceControlError('Select classes for every fee item before assigning this structure');
+    }
+    const students = await tx.student.findMany({
+      where: {
+        status: 'ACTIVE',
+        boardingType: structure.applyToBoarders === structure.applyToDayStudents
+          ? undefined : structure.applyToBoarders ? 'BOARDING' : 'DAY',
+      },
+      select: { id: true, classId: true, boardingType: true },
+    });
+    const existing = await tx.feeAssignment.findMany({
+      where: { feeStructureId: id },
+      select: { studentId: true, feeItemId: true },
+    });
+    const assigned = new Set(existing.map(row => `${row.studentId}:${row.feeItemId}`));
+    const charges: Prisma.FeeAssignmentCreateManyInput[] = [];
+    let skipped = 0;
+    for (const item of structure.items) {
+      const dueDate = item.dueDate ?? new Date(structure.effectiveFromDate);
+      if (!item.dueDate && item.dueDaysAfterStart) dueDate.setUTCDate(dueDate.getUTCDate() + item.dueDaysAfterStart);
+      for (const student of students) {
+        if (item.classIds.length && !item.classIds.includes(student.classId ?? '')) continue;
+        if (item.applicableTo === 'BOARDING_STUDENTS' && student.boardingType !== 'BOARDING') continue;
+        if (item.applicableTo === 'DAY_STUDENTS' && student.boardingType !== 'DAY') continue;
+        if (assigned.has(`${student.id}:${item.id}`)) {
+          skipped++;
+          continue;
+        }
+        charges.push({
+          studentId: student.id, feeItemId: item.id, feeStructureId: id, dueDate,
+          baseAmount: item.amount, totalAmount: item.amount, outstandingAmount: item.amount,
+        });
+      }
+    }
+    if (charges.length) await tx.feeAssignment.createMany({ data: charges });
+    const message = `Created ${charges.length} fee assignments, skipped ${skipped} already assigned`;
+    await tx.auditLog.create({ data: {
+      userId: actor.userId, userName: actor.email, action: 'ASSIGN', entityType: 'FEE_STRUCTURE',
+      entityId: id, description: message,
+    } });
+    return { count: charges.length, skipped, message };
+  });
 }

@@ -3,7 +3,22 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { collectSchoolFee, recordExpensePayment, reviewExpense } from '../../lib/financeOperations';
+import { assignStructure, collectSchoolFee, financeTransaction, recordExpensePayment, reviewExpense } from '../../lib/financeOperations';
+
+test('finance retries confirmed serialization rollbacks and propagates unknown errors', async () => {
+  const rollback = { cause: { kind: 'TransactionWriteConflict', originalCode: '40001' } };
+  const disconnected = new Error('Connection dropped');
+  const failures = [rollback, { code: 'P2034' }, null, disconnected];
+  const db = {
+    async $transaction() {
+      const failure = failures.shift();
+      if (failure) throw failure;
+      return 42;
+    },
+  } as unknown as PrismaClient;
+  assert.equal(await financeTransaction(db, async () => 42), 42);
+  await assert.rejects(financeTransaction(db, async () => 42), error => error === disconnected);
+});
 
 const url = process.env.FINANCE_TEST_DATABASE_URL;
 // Opt-in integration suite: never uses DATABASE_URL or school records.
@@ -44,6 +59,34 @@ test('finance controls against isolated PostgreSQL', { skip: !enabled }, async t
       const results = await Promise.allSettled([a, b].map(e => reviewExpense(db, e.id, actor, 'APPROVED')));
       assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
       assert.equal((await db.budget.findUniqueOrThrow({ where: { id: budget.id } })).spentAmount, 60);
+    });
+    await t.test('structure and item restrictions use student boarding status and require class selection', async () => {
+      const students = await db.student.createManyAndReturn({ data: ['BOARDING', 'DAY'].map(boardingType => ({
+        studentCode: 'TEST-' + randomUUID(), boardingType, status: 'ACTIVE',
+      })) });
+      const studentIds = students.map(student => student.id);
+      const structure = await db.feeStructure.create({ data: {
+        name: 'Residence', academicYear: 2026, status: 'ACTIVE', effectiveFromDate: new Date('2026-01-01'),
+        applyToBoarders: true, applyToClasses: true,
+        items: { create: [{ name: 'Housing', amount: 100 }, { name: 'Travel', amount: 25, applicableTo: 'DAY_STUDENTS' }] },
+      } });
+      const feeStructureId = structure.id;
+      try {
+        await assert.rejects(assignStructure(db, feeStructureId, actor), /Select classes/);
+        await db.feeStructure.update({ where: { id: feeStructureId }, data: { applyToClasses: false } });
+        await assignStructure(db, feeStructureId, actor);
+        const charges = await db.feeAssignment.findMany({
+          where: { feeStructureId, studentId: { in: studentIds } },
+          select: { totalAmount: true, student: { select: { boardingType: true } } },
+        });
+        assert.deepEqual(charges, [{ totalAmount: 100, student: { boardingType: 'BOARDING' } }]);
+      } finally {
+        await db.auditLog.deleteMany({ where: { entityId: feeStructureId } });
+        await db.feeAssignment.deleteMany({ where: { feeStructureId } });
+        await db.feeItem.deleteMany({ where: { feeStructureId } });
+        await db.feeStructure.delete({ where: { id: feeStructureId } });
+        await db.student.deleteMany({ where: { id: { in: studentIds } } });
+      }
     });
     await t.test('concurrent fee collections cannot overpay a school charge', async () => {
       const student = await db.student.create({ data: { studentCode: 'TEST-' + randomUUID() } });

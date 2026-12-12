@@ -731,12 +731,16 @@ export default function App() {
                 </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="view_vendors" />}>
-                  <Route path="/vendors" element={<VendorsPage />} />
-                  <Route path="/vendors/:id" element={<VendorDetail />} />
+                  <Route element={<FinanceWorkspace />}>
+                    <Route path="/vendors" element={<VendorsPage />} />
+                    <Route path="/vendors/:id" element={<VendorDetail />} />
+                  </Route>
                 </Route>
                 <Route element={<ProtectedRoute requiredPermission="manage_vendors" />}>
-                  <Route path="/vendors/new" element={<VendorNew />} />
-                  <Route path="/vendors/:id/edit" element={<VendorEdit />} />
+                  <Route element={<FinanceWorkspace />}>
+                    <Route path="/vendors/new" element={<VendorNew />} />
+                    <Route path="/vendors/:id/edit" element={<VendorEdit />} />
+                  </Route>
                 </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="view_budgets" />}>
@@ -754,14 +758,18 @@ export default function App() {
                 </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="view_fee_structures" />}>
-                  <Route path="/fee-structures" element={<FeeStructuresDashboard />} />
-                  <Route path="/fee-structures/:id" element={<FeeStructureDetail />} />
+                  <Route element={<FinanceWorkspace />}>
+                    <Route path="/fee-structures" element={<FeeStructuresDashboard />} />
+                    <Route path="/fee-structures/:id" element={<FeeStructureDetail />} />
+                  </Route>
                 </Route>
                 <Route element={<ProtectedRoute requiredPermission="manage_fee_structures" />}>
-                  <Route path="/fee-structures/new" element={<FeeStructureNew />} />
-                  <Route path="/fee-structures/:id/edit" element={<FeeStructureEdit />} />
-                  <Route path="/fee-assignments" element={<FeeAssignmentsPage />} />
-                  <Route path="/fee-discounts" element={<FeeDiscountsPage />} />
+                  <Route element={<FinanceWorkspace />}>
+                    <Route path="/fee-structures/new" element={<FeeStructureNew />} />
+                    <Route path="/fee-structures/:id/edit" element={<FeeStructureEdit />} />
+                    <Route path="/fee-assignments" element={<FeeAssignmentsPage />} />
+                    <Route path="/fee-discounts" element={<FeeDiscountsPage />} />
+                  </Route>
                 </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="view_financial_reports" />}>

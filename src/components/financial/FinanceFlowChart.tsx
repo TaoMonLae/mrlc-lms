@@ -73,10 +73,9 @@ export function FinanceFlowChart({ data, currency, year }: FinanceFlowChartProps
   };
 
   return (
-    <section className="min-w-0 border border-foreground bg-card" aria-labelledby="cash-movement-heading">
-      <header className="flex flex-col gap-4 border-b border-foreground px-5 py-5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
+    <section className="min-w-0 border border-border bg-card" aria-labelledby="cash-movement-heading">
+      <header className="flex flex-col gap-4 border-b border-border px-5 py-5 sm:flex-row sm:items-start sm:justify-between sm:px-6">
         <div>
-          <p className="font-mono text-xs uppercase tracking-[0.12em] text-academic-teal">12-month cash movement</p>
           <h2 id="cash-movement-heading" className="mt-1 text-lg font-semibold tracking-[-0.02em]">Receipts against paid expenses</h2>
           <p className="mt-1 text-xs leading-5 text-muted-foreground">Actual collections and bill payments for fiscal year {year}.</p>
         </div>
@@ -155,7 +154,7 @@ export function FinanceFlowChart({ data, currency, year }: FinanceFlowChartProps
 
           {activeIndex !== null && selected && (
             <div
-              className="pointer-events-none absolute top-2 z-10 min-w-40 -translate-x-1/2 border border-foreground bg-card px-3 py-2 text-xs shadow-none"
+              className="pointer-events-none absolute top-2 z-10 min-w-40 -translate-x-1/2 border border-border bg-card px-3 py-2 text-xs shadow-none"
               style={{ left: `${Math.min(88, Math.max(12, (x(activeIndex) / VIEW.width) * 100))}%` }}
             >
               <p className="font-semibold">{selected.label} {year}</p>
@@ -169,7 +168,7 @@ export function FinanceFlowChart({ data, currency, year }: FinanceFlowChartProps
         </div>
       </div>
 
-      <div className="grid border-t border-foreground sm:grid-cols-3">
+      <div className="grid border-t border-border sm:grid-cols-3">
         {stats.map((stat, index) => (
           <div key={stat.label} className={`px-5 py-4 ${index ? 'border-t border-border sm:border-l sm:border-t-0' : ''}`}>
             <p className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">{stat.label}</p>

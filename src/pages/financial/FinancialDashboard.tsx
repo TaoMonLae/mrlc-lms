@@ -49,6 +49,7 @@ interface BudgetRow {
   spentAmount: number;
   remainingAmount: number;
   status: string;
+  alertThreshold: number;
 }
 
 interface PendingExpense {
@@ -99,7 +100,7 @@ function LedgerLink({ to, icon: Icon, title, detail }: {
       to={to}
       className="group grid grid-cols-[36px_1fr_auto] items-center gap-3 border-t border-border px-4 py-4 first:border-t-0 hover:bg-muted/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-academic-teal"
     >
-      <span className="grid h-9 w-9 place-items-center border border-foreground bg-background" aria-hidden="true">
+      <span className="grid h-9 w-9 place-items-center border border-border bg-background" aria-hidden="true">
         <Icon className="h-4 w-4" />
       </span>
       <span className="min-w-0">
@@ -113,13 +114,13 @@ function LedgerLink({ to, icon: Icon, title, detail }: {
 
 function LoadingLedger() {
   return (
-    <div className="space-y-5" aria-label="Loading financial dashboard" aria-busy="true">
-      <div className="grid animate-pulse border border-foreground bg-card sm:grid-cols-4">
+    <div className="space-y-5" role="status" aria-label="Loading financial dashboard" aria-busy="true">
+      <div className="grid animate-pulse border border-border bg-card sm:grid-cols-4">
         {Array.from({ length: 4 }).map((_, index) => (
-          <div key={index} className="h-28 border-t border-foreground first:border-t-0 sm:border-l sm:border-t-0 sm:first:border-l-0" />
+          <div key={index} className="h-28 border-t border-border first:border-t-0 sm:border-l sm:border-t-0 sm:first:border-l-0" />
         ))}
       </div>
-      <div className="h-[430px] animate-pulse border border-foreground bg-card" />
+      <div className="h-[430px] animate-pulse border border-border bg-card" />
     </div>
   );
 }
@@ -190,6 +191,7 @@ export default function FinancialDashboard() {
 
   const budgetRows = useMemo(() => {
     return [...(data?.budgets || [])]
+      .filter(budget => budget.status !== 'ARCHIVED')
       .sort((a, b) => {
         const aUse = a.allocatedAmount > 0 ? a.spentAmount / a.allocatedAmount : 0;
         const bUse = b.allocatedAmount > 0 ? b.spentAmount / b.allocatedAmount : 0;
@@ -204,18 +206,17 @@ export default function FinancialDashboard() {
   const inflowShare = movementTotal > 0 ? ((summary?.income.total || 0) / movementTotal) * 100 : 0;
 
   return (
-    <div className="mx-auto max-w-[1500px] space-y-6 pb-12">
-      <header className="flex flex-col gap-5 border-b border-foreground pb-5 lg:flex-row lg:items-end lg:justify-between">
+    <div className="mx-auto max-w-7xl space-y-6 pb-12">
+      <header className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <p className="font-mono text-xs uppercase tracking-[0.14em] text-academic-teal">Finance / Operating ledger</p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-[-0.035em] sm:text-3xl">Finance overview</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Finance overview</h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
-            Review cash movement, support school fee collection, and follow every expense from submission to payment.
+            Cash receipts, payments and commitments in {currency} for {year}.
           </p>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-wrap gap-2">
           <Select value={String(year)} onValueChange={(value) => setYear(Number(value))}>
-            <SelectTrigger aria-label="Fiscal year" className="h-10 min-w-36 rounded-none border-foreground bg-background font-mono text-xs">
+            <SelectTrigger aria-label="Fiscal year" className="h-10 min-w-32 rounded-md border-border bg-background font-mono text-xs">
               <Calendar className="mr-2 h-4 w-4" />
               <SelectValue />
             </SelectTrigger>
@@ -223,8 +224,8 @@ export default function FinancialDashboard() {
               {yearOptions.map((option) => <SelectItem key={option} value={String(option)}>FY {option}</SelectItem>)}
             </SelectContent>
           </Select>
-          <Button variant="outline" className="h-10 rounded-none border-foreground" render={<Link to="/financial/reports/monthly" />} nativeButton={false}>
-            Monthly evidence <ArrowRight className="ml-2 h-4 w-4" />
+          <Button variant="outline" className="h-10 rounded-md border-border" render={<Link to={`/financial/reports/monthly?year=${year}`} />} nativeButton={false}>
+            Monthly report <ArrowRight className="ml-2 h-4 w-4" />
           </Button>
         </div>
       </header>
@@ -236,7 +237,7 @@ export default function FinancialDashboard() {
           <AlertTriangle className="mx-auto h-6 w-6 text-academic-coral" />
           <h2 className="mt-3 text-lg font-semibold">The financial ledger is unavailable</h2>
           <p className="mx-auto mt-2 max-w-xl text-sm text-muted-foreground">{error}</p>
-          <Button className="mt-5 rounded-none" onClick={() => setReloadKey((key) => key + 1)}>
+          <Button className="mt-5 rounded-md" onClick={() => setReloadKey((key) => key + 1)}>
             <RefreshCw className="mr-2 h-4 w-4" /> Retry records
           </Button>
         </section>
@@ -245,22 +246,22 @@ export default function FinancialDashboard() {
       {!loading && !error && summary && data && (
         <>
           <FinanceMetricStrip items={[
-            { label: 'Cash received', value: formatMoney(summary.income.total, currency), note: `${summary.income.feePayments + summary.income.donationCount} cash receipts · excludes gifts in kind` },
+            { label: 'Cash received', value: formatMoney(summary.income.total, currency), note: `${summary.income.feePayments + summary.income.donationCount} receipt${summary.income.feePayments + summary.income.donationCount === 1 ? '' : 's'} · excludes gifts in kind` },
             { label: 'Cash paid out', value: formatMoney(summary.expenses.total, currency), note: `${summary.expenses.paidExpenses} payment records, including instalments` },
-            { label: 'Unpaid school fees', value: formatMoney(summary.accountsReceivable.outstanding, currency), note: `Charges due in ${year} · ${summary.accountsReceivable.count} open balances`, attention: summary.accountsReceivable.outstanding > 0 },
+            { label: 'Unpaid school fees', value: formatMoney(summary.accountsReceivable.outstanding, currency), note: `Charges due in ${year} · ${summary.accountsReceivable.count} open balance${summary.accountsReceivable.count === 1 ? '' : 's'}`, attention: summary.accountsReceivable.outstanding > 0 },
             { label: 'Budget committed', value: `${summary.budget.utilization.toFixed(1)}%`, note: `${formatMoney(summary.budget.remaining, currency)} available for approval`, attention: summary.budget.utilization >= 100 },
           ]} />
 
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(320px,0.75fr)]">
+          <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1.85fr)_minmax(320px,0.75fr)]">
             <FinanceFlowChart data={chartData} currency={currency} year={year} />
 
-            <aside className="border border-foreground bg-[#0c2538] text-white">
+            <aside className="border border-border bg-[#0c2538] text-white">
               <div className="border-b border-white/35 px-5 py-5">
                 <p className="font-mono text-xs uppercase tracking-[0.13em] text-[#6dd4cb]">Net cash movement</p>
                 <p className={`mt-3 font-mono text-3xl font-semibold tabular-nums tracking-[-0.04em] ${net < 0 ? 'text-[#ff9b86]' : 'text-white'}`}>
                   {net >= 0 ? '+' : ''}{formatMoney(net, currency)}
                 </p>
-                <p className="mt-2 text-xs leading-5 text-white/65">Receipts less payments in the selected period. This is not a bank balance; no opening balance or reconciliation is included.</p>
+                <p className="mt-2 text-xs leading-5 text-white/65">Receipts less payments. Excludes opening balances and reconciliation adjustments.</p>
               </div>
 
               <div className="px-5 py-5">
@@ -293,26 +294,25 @@ export default function FinancialDashboard() {
           </div>
 
           <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(360px,0.8fr)]">
-            <section className="border border-foreground bg-card" aria-labelledby="action-ledger-heading">
-              <header className="flex items-start justify-between gap-4 border-b border-foreground px-5 py-5">
+            <section className="border border-border bg-card" aria-labelledby="action-ledger-heading">
+              <header className="flex items-start justify-between gap-4 border-b border-border px-5 py-5">
                 <div>
-                  <p className="font-mono text-xs uppercase tracking-[0.12em] text-academic-coral">Needs attention</p>
                   <h2 id="action-ledger-heading" className="mt-1 text-lg font-semibold">Review & follow up</h2>
                 </div>
-                <span className="border border-foreground px-2 py-1 font-mono text-xs uppercase tracking-[0.08em]">Live</span>
+                <span className="border border-border px-2 py-1 font-mono text-xs uppercase tracking-[0.08em]">Live</span>
               </header>
 
               <div className="divide-y divide-border">
-                <Link to="/expenses?status=PENDING_APPROVAL" className="group grid gap-3 px-5 py-4 hover:bg-muted/45 sm:grid-cols-[1fr_auto] sm:items-center">
+                <Link to={`/expenses?status=PENDING_APPROVAL&year=${year}&currency=${currency}`} className="group grid gap-3 px-5 py-4 hover:bg-muted/45 sm:grid-cols-[1fr_auto] sm:items-center">
                   <div>
                     <p className="text-sm font-semibold">Expense approvals</p>
-                    <p className="mt-1 text-xs text-muted-foreground">{data.pendingExpenseCount ? `${data.pendingExpenseCount} submissions await a decision` : 'No submissions waiting for approval'}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{data.pendingExpenseCount ? `${data.pendingExpenseCount} submission${data.pendingExpenseCount === 1 ? ' awaits' : 's await'} a decision` : 'No submissions waiting for approval'}</p>
                   </div>
                   <span className="inline-flex items-center gap-2 font-mono text-sm font-semibold tabular-nums">
                     {data.pendingExpenseCount} <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </span>
                 </Link>
-                <Link to="/fees" className="group grid gap-3 px-5 py-4 hover:bg-muted/45 sm:grid-cols-[1fr_auto] sm:items-center">
+                {hasPermission('manage_fees') && <Link to={`/fees?year=${year}&basis=due&status=OPEN&currency=${currency}`} className="group grid gap-3 px-5 py-4 hover:bg-muted/45 sm:grid-cols-[1fr_auto] sm:items-center">
                   <div>
                     <p className="text-sm font-semibold">Open fee balances</p>
                     <p className="mt-1 text-xs text-muted-foreground">Follow up on unpaid and partially paid charges due in {year}</p>
@@ -320,11 +320,11 @@ export default function FinancialDashboard() {
                   <span className="inline-flex items-center gap-2 font-mono text-sm font-semibold tabular-nums text-academic-coral">
                     {formatMoney(summary.accountsReceivable.outstanding, currency)} <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" />
                   </span>
-                </Link>
+                </Link>}
               </div>
 
               {data.pendingExpenses.length > 0 && (
-                <div className="border-t border-foreground">
+                <div className="border-t border-border">
                   <div className="grid grid-cols-[1fr_auto] bg-muted/35 px-5 py-2 font-mono text-xs uppercase tracking-[0.08em] text-muted-foreground">
                     <span>Latest expense submissions</span><span>Gross amount</span>
                   </div>
@@ -344,19 +344,18 @@ export default function FinancialDashboard() {
               )}
             </section>
 
-            <section className="border border-foreground bg-card" aria-labelledby="budget-watch-heading">
-              <header className="flex items-start justify-between gap-4 border-b border-foreground px-5 py-5">
+            <section className="border border-border bg-card" aria-labelledby="budget-watch-heading">
+              <header className="flex items-start justify-between gap-4 border-b border-border px-5 py-5">
                 <div>
-                  <p className="font-mono text-xs uppercase tracking-[0.12em] text-academic-teal">Allocation pressure</p>
                   <h2 id="budget-watch-heading" className="mt-1 text-lg font-semibold">Budget watch</h2>
                 </div>
-                <Link to="/budgets" className="inline-flex items-center gap-1 text-xs font-semibold text-academic-teal hover:underline">All budgets <ArrowRight className="h-3.5 w-3.5" /></Link>
+                <Link to={`/budgets?year=${year}&currency=${currency}`} className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline">View budgets <ArrowRight className="h-3.5 w-3.5" /></Link>
               </header>
               {budgetRows.length ? (
                 <div>
                   {budgetRows.map((budget, index) => {
                     const used = budget.allocatedAmount > 0 ? (budget.spentAmount / budget.allocatedAmount) * 100 : 0;
-                    const barTone = used >= 100 ? 'bg-academic-coral' : used >= 80 ? 'bg-academic-gold' : 'bg-action-solid';
+                    const barTone = used >= 100 ? 'bg-academic-coral' : used >= budget.alertThreshold * 100 ? 'bg-academic-gold' : 'bg-action-solid';
                     return (
                       <Link key={budget.id} to={`/budgets/${budget.id}`} className={`block px-5 py-4 hover:bg-muted/45 ${index ? 'border-t border-border' : ''}`}>
                         <div className="flex items-start justify-between gap-4">
@@ -371,21 +370,21 @@ export default function FinancialDashboard() {
                     );
                   })}
                 </div>
-              ) : <p className="px-5 py-8 text-sm text-muted-foreground">No budgets are registered for {year}.</p>}
+              ) : <p className="px-5 py-8 text-sm text-muted-foreground">No current budgets are registered for {year}.</p>}
             </section>
           </div>
 
-          <section className="grid border border-foreground bg-card lg:grid-cols-2" aria-label="Finance workspace shortcuts">
-            <div className="border-b border-foreground lg:border-b-0 lg:border-r">
+          <section className="grid border border-border bg-card lg:grid-cols-2" aria-label="Finance workspace shortcuts">
+            <div className="border-b border-border lg:border-b-0 lg:border-r">
               <header className="px-4 py-4">
                 <p className="text-sm font-semibold">Record and manage</p>
                 <p className="mt-1 text-xs text-muted-foreground">Enter source documents and maintain finance registers.</p>
               </header>
-              <div className="border-t border-foreground">
-                {hasPermission('manage_fees') && <LedgerLink to="/fees/payments/new" icon={DollarSign} title="Record a fee payment" detail="Post a receipt against a student balance" />}
+              <div className="border-t border-border">
+                {hasPermission('manage_fees') && <LedgerLink to="/fees/payments/new" icon={DollarSign} title="Record a fee payment" detail="Create a new charge and record the amount received" />}
                 {hasPermission('manage_expenses') && <LedgerLink to="/expenses/new" icon={ReceiptText} title="Enter an expense" detail="Capture an invoice and approval trail" />}
                 {hasPermission('manage_donations') && <LedgerLink to="/donations/new" icon={Wallet} title="Record a donation" detail="Add a donor receipt or campaign gift" />}
-                {hasPermission('view_budgets') && <LedgerLink to="/budgets" icon={PiggyBank} title="Budget register" detail="Review allocations, commitments, and headroom" />}
+                {hasPermission('view_budgets') && <LedgerLink to={`/budgets?year=${year}&currency=${currency}`} icon={PiggyBank} title="Budget register" detail="Review allocations, commitments, and headroom" />}
               </div>
             </div>
             <div>
@@ -393,10 +392,10 @@ export default function FinancialDashboard() {
                 <p className="text-sm font-semibold">Reports and evidence</p>
                 <p className="mt-1 text-xs text-muted-foreground">Trace movement from summary to report-ready detail.</p>
               </header>
-              <div className="border-t border-foreground">
-                <LedgerLink to="/financial/reports/monthly" icon={Calendar} title="Monthly finance report" detail="Cash, fees, donations, and commitments by month" />
-                <LedgerLink to="/financial/reports/income-expense" icon={BarChart3} title="Income and expense" detail="Source and category analysis with transaction detail" />
-                <LedgerLink to="/financial/reports/budget-vs-actual" icon={FileBarChart} title="Budget versus actual" detail="Variance and utilization by approved budget" />
+              <div className="border-t border-border">
+                <LedgerLink to={`/financial/reports/monthly?year=${year}`} icon={Calendar} title="Monthly finance report" detail="Cash, fees, donations, and commitments by month" />
+                <LedgerLink to={`/financial/reports/income-expense?year=${year}`} icon={BarChart3} title="Income and expense" detail="Source and category analysis with transaction detail" />
+                <LedgerLink to={`/financial/reports/budget-vs-actual?year=${year}`} icon={FileBarChart} title="Budget versus actual" detail="Variance and utilization by approved budget" />
                 {hasPermission('view_fee_structures') && <LedgerLink to="/fee-structures" icon={Users} title="Fee structures" detail="Inspect the charging rules behind receivables" />}
               </div>
             </div>

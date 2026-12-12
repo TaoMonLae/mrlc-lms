@@ -74,6 +74,7 @@ export function registerFinancialReportRoutes(app: Express, ctx: FinancialReport
       const budgets = await prisma.budget.findMany({
         where: {
           currency,
+          status: { not: "ARCHIVED" },
           startDate: { lte: dateFilter.lte },
           endDate: { gte: dateFilter.gte },
         },
@@ -88,11 +89,18 @@ export function registerFinancialReportRoutes(app: Express, ctx: FinancialReport
       const outstandingFees = await prisma.feePayment.findMany({
         where: {
           status: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
-          dueDate: dateFilter, currency,
+          dueDate: dateFilter, currency, assignmentId: null,
         },
         select: { amount: true, paidAmount: true },
       });
-      const outstandingBalance = sumOutstandingFeeBalance(outstandingFees);
+      const assigned = await prisma.feeAssignment.aggregate({
+        where: {
+          status: { in: ['PENDING', 'OVERDUE', 'PARTIAL'] },
+          outstandingAmount: { gt: 0 }, dueDate: dateFilter, feeItem: { currency },
+        },
+        _sum: { outstandingAmount: true }, _count: true,
+      });
+      const outstandingBalance = sumOutstandingFeeBalance(outstandingFees) + (assigned._sum.outstandingAmount ?? 0);
 
       // Pending commitments belong to the selected reporting period and use
       // gross invoice value so tax is not silently omitted.
@@ -139,7 +147,7 @@ export function registerFinancialReportRoutes(app: Express, ctx: FinancialReport
         },
         accountsReceivable: {
           outstanding: outstandingBalance,
-          count: outstandingFees.length,
+          count: outstandingFees.length + assigned._count,
         },
       });
     } catch (error: any) {

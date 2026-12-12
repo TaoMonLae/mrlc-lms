@@ -1,5 +1,7 @@
+import { useFinanceRecord } from '../../hooks/useFinanceRecord';
+import { LoadError } from '../../components/ui/load-error';
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate, Link } from 'react-router';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router';
 import { ArrowLeft, Edit, Trash2, Users, Calendar, DollarSign, Plus, Play, Archive, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -32,25 +34,13 @@ export default function FeeStructureDetail() {
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [structure, setStructure] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const { record: structure, loading, error, reload } = useFinanceRecord<any>(`/api/fee-structures/${id}`);
+  const [params] = useSearchParams();
   const [assigning, setAssigning] = useState(false);
   const [archiving, setArchiving] = useState(false);
 
-  const currency = systemSettings.currency || 'MYR';
+  const currency = structure?.currency || systemSettings.currency || 'MYR';
   const canManage = hasPermission('manage_fee_structures');
-
-  const reload = () => {
-    return apiGet(`/api/fee-structures/${id}`).then((data) => setStructure(data));
-  };
-
-  useEffect(() => {
-    setLoading(true);
-    reload()
-      .catch(() => toast.error('Failed to load fee structure'))
-      .finally(() => setLoading(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
 
   const handleAssignFees = async () => {
     if (!confirm('This will assign fee items to all applicable students. Continue?')) return;
@@ -58,7 +48,7 @@ export default function FeeStructureDetail() {
     try {
       const data = await apiSend<{ message?: string }>(`/api/fee-structures/${id}/assign`, 'POST');
       toast.success(data.message || 'Fees assigned successfully');
-      await reload();
+      reload();
     } catch (error: any) {
       toast.error(error.message || 'Failed to assign fees');
     } finally {
@@ -78,12 +68,12 @@ export default function FeeStructureDetail() {
   };
 
   const handleArchive = async () => {
-    if (!confirm('Archive this fee structure? It will stop applying to new students, and you can edit or delete it again.')) return;
+    if (!confirm('Archive this fee structure? New assignments will stop. Existing balances will stay on student accounts.')) return;
     setArchiving(true);
     try {
       await apiSend(`/api/fee-structures/${id}`, 'PUT', { status: 'ARCHIVED' });
       toast.success('Fee structure archived');
-      await reload();
+      reload();
     } catch (error: any) {
       toast.error(error.message || 'Failed to archive fee structure');
     } finally {
@@ -91,6 +81,7 @@ export default function FeeStructureDetail() {
     }
   };
 
+  if (error) return <LoadError title="Fee structure" message={error} onRetry={reload} />;
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
@@ -118,18 +109,20 @@ export default function FeeStructureDetail() {
     return labels[frequency] || frequency;
   };
 
-  const totalAmount = structure.items?.reduce((sum: number, item: any) => sum + item.amount, 0) || 0;
+  const assignedItems = new Set(structure.assignments.map((row: { feeItemId: string }) => row.feeItemId));
+  const activeItems = structure.items.filter((item: { isActive: boolean }) => item.isActive);
+  const totalAmount = activeItems.reduce((sum: number, item: { amount: number }) => sum + item.amount, 0);
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       {/* Header */}
-      <div className="flex justify-between items-start">
+      <div className="flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-start">
         <div className="flex items-center gap-4">
           <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/fee-structures" />} nativeButton={false}>
               <ArrowLeft className="h-4 w-4" />
             </Button>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">{structure.name}</h1>
+            <h1 className="break-words text-2xl font-bold tracking-tight text-foreground">{structure.name}</h1>
             <div className="flex items-center gap-3 mt-1">
               {structure.description && <p className="text-sm text-muted-foreground">{structure.description}</p>}
               <Badge className={getStatusColor(structure.status)} variant="outline">
@@ -143,7 +136,7 @@ export default function FeeStructureDetail() {
             <>
               {structure.status === 'ACTIVE' && (
                 <>
-                  <Button variant="outline" size="sm" onClick={handleAssignFees} disabled={assigning || !structure.items?.length}>
+                  <Button variant="outline" size="sm" onClick={handleAssignFees} disabled={assigning || !activeItems.length}>
                     <Play className="h-4 w-4 mr-2" />
                     {assigning ? 'Assigning...' : 'Assign Fees'}
                   </Button>
@@ -159,7 +152,7 @@ export default function FeeStructureDetail() {
                     Edit
                   </Button>
               )}
-              {structure.status !== 'ACTIVE' && (
+              {structure.status !== 'ACTIVE' && !structure.assignments.length && !structure.paymentPlans.length && (
                 <Button variant="outline" size="sm" className="text-red-600" onClick={handleDelete}>
                   <Trash2 className="h-4 w-4 mr-2" />
                   Delete
@@ -170,9 +163,9 @@ export default function FeeStructureDetail() {
         </div>
       </div>
 
-      {structure.status === 'ACTIVE' && !structure.items?.length && (
+      {structure.status === 'ACTIVE' && !activeItems.length && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-900 px-4 py-3 text-sm text-amber-800 dark:text-amber-300">
-          This structure has no fee items yet, so "Assign Fees" won't create anything. Archive it, add at least one item, then reactivate it from the Edit page.
+          This structure has no active fee items, so "Assign Fees" won't create anything. Archive it, add at least one item, then reactivate it from the Edit page.
         </div>
       )}
 
@@ -222,8 +215,8 @@ export default function FeeStructureDetail() {
       </div>
 
       {/* Tabs */}
-      <Tabs defaultValue="items">
-        <TabsList>
+      <Tabs defaultValue={params.get('tab') === 'discounts' ? 'discounts' : 'items'}>
+        <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
           <TabsTrigger value="items">Fee Items</TabsTrigger>
           <TabsTrigger value="assignments">Assignments</TabsTrigger>
           <TabsTrigger value="discounts">Discounts</TabsTrigger>
@@ -236,7 +229,7 @@ export default function FeeStructureDetail() {
               <div className="flex justify-between items-center">
                 <CardTitle>Fee Items</CardTitle>
                 {canManage && structure.status !== 'ACTIVE' && (
-                  <AddItemDialog structureId={id!} defaultCurrency={structure.currency || currency} onCreated={reload} />
+                  <AddItemDialog requireClasses={structure.applyToClasses} structureId={id!} defaultCurrency={structure.currency || currency} onCreated={reload} />
                 )}
               </div>
             </CardHeader>
@@ -249,9 +242,9 @@ export default function FeeStructureDetail() {
               ) : (
                 <div className="space-y-3">
                   {structure.items.map((item: any) => (
-                    <div key={item.id} className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
+                    <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 p-4 [overflow-wrap:anywhere]">
                       <div className="flex-1">
-                        <div className="flex items-center gap-3">
+                        <div className="flex flex-wrap items-center gap-3">
                           <div className="font-medium text-foreground">{item.name}</div>
                           {!item.isActive && (
                             <Badge variant="outline" className="text-xs">Inactive</Badge>
@@ -276,8 +269,8 @@ export default function FeeStructureDetail() {
                             {formatMoney(item.amount, item.currency || currency)}
                           </div>
                         </div>
-                        {canManage && structure.status !== 'ACTIVE' && (
-                          <Button aria-label="Delete"
+                        {canManage && structure.status !== 'ACTIVE' && !assignedItems.has(item.id) && (
+                          <Button aria-label={`Delete ${item.name}`}
                             variant="ghost"
                             size="sm"
                             className="text-red-600"
@@ -317,10 +310,10 @@ export default function FeeStructureDetail() {
               ) : (
                 <div className="space-y-3">
                   {structure.assignments.map((assignment: any) => (
-                    <div key={assignment.id} className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
+                    <div key={assignment.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 p-4 [overflow-wrap:anywhere]">
                       <div className="flex-1">
                         <div className="font-medium text-foreground">
-                          {assignment.student?.preferredName || `${assignment.student?.user?.name || 'Student'}`}
+                          {assignment.student?.preferredName || assignment.student?.studentCode}
                         </div>
                         <div className="text-sm text-muted-foreground">
                           {assignment.feeItem?.name} • Due: {new Date(assignment.dueDate).toLocaleDateString()}
@@ -328,7 +321,7 @@ export default function FeeStructureDetail() {
                       </div>
                       <div className="text-right">
                         <div className="font-semibold">
-                          {formatMoney(assignment.outstandingAmount, currency)}
+                          {formatMoney(assignment.outstandingAmount, assignment.feeItem.currency)}
                         </div>
                         <Badge className={
                           assignment.status === 'PAID' ? 'bg-green-100 text-green-800 text-xs mt-1' : 'bg-amber-100 text-amber-800 text-xs mt-1'
@@ -360,7 +353,7 @@ export default function FeeStructureDetail() {
               ) : (
                 <div className="space-y-3">
                   {structure.discounts.map((discount: any) => (
-                    <div key={discount.id} className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
+                    <div key={discount.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 p-4 [overflow-wrap:anywhere]">
                       <div className="flex-1">
                         <div className="font-medium text-foreground">{discount.name}</div>
                         {discount.description && (
@@ -431,9 +424,16 @@ export default function FeeStructureDetail() {
   );
 }
 
-function AddItemDialog({ structureId, defaultCurrency, onCreated }: { structureId: string; defaultCurrency: string; onCreated: () => Promise<void> | void }) {
+function AddItemDialog({ structureId, defaultCurrency, requireClasses, onCreated }: { requireClasses: boolean; structureId: string; defaultCurrency: string; onCreated: () => Promise<void> | void }) {
   const [open, setOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
+  const [classIds, setClassIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (open && requireClasses) {
+      apiGet('/api/finance/classes').then(setClasses).catch(error => toast.error(error.message));
+    }
+  }, [open, requireClasses]);
   const [form, setForm] = useState({
     name: '', description: '', amount: '', frequency: 'ONE_TIME', applicableTo: 'ALL', dueDate: '',
   });
@@ -452,8 +452,10 @@ function AddItemDialog({ structureId, defaultCurrency, onCreated }: { structureI
         currency: defaultCurrency,
         frequency: form.frequency,
         applicableTo: form.applicableTo,
+        classIds,
         dueDate: form.dueDate || null,
       });
+      setClassIds([]);
       toast.success('Fee item added');
       setOpen(false);
       setForm({ name: '', description: '', amount: '', frequency: 'ONE_TIME', applicableTo: 'ALL', dueDate: '' });
@@ -477,22 +479,22 @@ function AddItemDialog({ structureId, defaultCurrency, onCreated }: { structureI
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Name *</Label>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., Tuition Fee" />
+            <Label htmlFor="item-name">Name *</Label>
+            <Input id="item-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., Tuition Fee" />
           </div>
           <div className="space-y-2">
-            <Label>Description</Label>
-            <Textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={2} />
+            <Label htmlFor="item-description">Description</Label>
+            <Textarea id="item-description" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={2} />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Amount ({defaultCurrency}) *</Label>
-              <Input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
+              <Label htmlFor="item-amount">Amount ({defaultCurrency}) *</Label>
+              <Input id="item-amount" type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>Frequency</Label>
+              <Label htmlFor="item-frequency">Frequency</Label>
               <Select value={form.frequency} onValueChange={(v) => setForm({ ...form, frequency: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="item-frequency"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ONE_TIME">One Time</SelectItem>
                   <SelectItem value="MONTHLY">Monthly</SelectItem>
@@ -504,9 +506,9 @@ function AddItemDialog({ structureId, defaultCurrency, onCreated }: { structureI
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Applies To</Label>
+              <Label htmlFor="item-applies">Applies To</Label>
               <Select value={form.applicableTo} onValueChange={(v) => setForm({ ...form, applicableTo: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="item-applies"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ALL">All Students</SelectItem>
                   <SelectItem value="BOARDING_STUDENTS">Boarding Students</SelectItem>
@@ -515,14 +517,23 @@ function AddItemDialog({ structureId, defaultCurrency, onCreated }: { structureI
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>Due Date</Label>
-              <Input type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
+              <Label htmlFor="item-due">Due Date</Label>
+              <Input id="item-due" type="date" value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} />
             </div>
           </div>
+          {requireClasses && <fieldset className="max-h-40 overflow-y-auto">
+            <legend className="text-sm font-medium">Classes *</legend>
+            {!classes.length && <p className="text-sm text-muted-foreground">No classes available</p>}
+            {classes.map(row => <label key={row.id} className="flex min-h-10 items-center gap-2 text-sm">
+              <input type="checkbox" checked={classIds.includes(row.id)} onChange={event =>
+                setClassIds(event.target.checked ? [...classIds, row.id] : classIds.filter(value => value !== row.id))} />
+              {row.name}
+            </label>)}
+          </fieldset>}
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>Cancel</Button>
-          <Button onClick={submit} disabled={submitting}>
+          <Button onClick={submit} disabled={submitting || (requireClasses && !classIds.length)}>
             {submitting && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
             Add Item
           </Button>
@@ -578,14 +589,14 @@ function AddDiscountDialog({ structureId, onCreated }: { structureId: string; on
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Name *</Label>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., Sibling Discount" />
+            <Label htmlFor="discount-name">Name *</Label>
+            <Input id="discount-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., Sibling Discount" />
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Type</Label>
+              <Label htmlFor="discount-type">Type</Label>
               <Select value={form.discountType} onValueChange={(v) => setForm({ ...form, discountType: v })}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectTrigger id="discount-type"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="PERCENTAGE">Percentage</SelectItem>
                   <SelectItem value="FIXED_AMOUNT">Fixed Amount</SelectItem>
@@ -596,18 +607,18 @@ function AddDiscountDialog({ structureId, onCreated }: { structureId: string; on
               </Select>
             </div>
             <div className="space-y-2">
-              <Label>Value {form.discountType === 'PERCENTAGE' ? '(%)' : ''} *</Label>
-              <Input type="number" min="0" step="0.01" value={form.value} onChange={(e) => setForm({ ...form, value: e.target.value })} />
+              <Label htmlFor="discount-value">Value {form.discountType === 'PERCENTAGE' ? '(%)' : ''} *</Label>
+              <Input id="discount-value" type="number" min="0" step="0.01" value={form.value} onChange={(e) => setForm({ ...form, value: e.target.value })} />
             </div>
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Valid From</Label>
-              <Input type="date" value={form.validFrom} onChange={(e) => setForm({ ...form, validFrom: e.target.value })} />
+              <Label htmlFor="discount-start">Valid From</Label>
+              <Input id="discount-start" type="date" value={form.validFrom} onChange={(e) => setForm({ ...form, validFrom: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label>Valid To</Label>
-              <Input type="date" value={form.validTo} onChange={(e) => setForm({ ...form, validTo: e.target.value })} />
+              <Label htmlFor="discount-end">Valid To</Label>
+              <Input id="discount-end" type="date" value={form.validTo} onChange={(e) => setForm({ ...form, validTo: e.target.value })} />
             </div>
           </div>
         </div>
@@ -684,13 +695,13 @@ function CreatePlanDialog({ structureId, defaultCurrency, onCreated }: { structu
         </DialogHeader>
         <div className="space-y-4">
           <div className="space-y-2">
-            <Label>Plan Name *</Label>
-            <Input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., 2026 Installment Plan" />
+            <Label htmlFor="plan-name">Plan Name *</Label>
+            <Input id="plan-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="e.g., 2026 Installment Plan" />
           </div>
           <div className="space-y-2">
-            <Label>Student *</Label>
+            <Label htmlFor="plan-student">Student *</Label>
             <Select value={form.studentId} onValueChange={(v) => setForm({ ...form, studentId: v })}>
-              <SelectTrigger><SelectValue placeholder="Select a student" /></SelectTrigger>
+              <SelectTrigger id="plan-student"><SelectValue placeholder="Select a student" /></SelectTrigger>
               <SelectContent>
                 {students.map((s) => (
                   <SelectItem key={s.id} value={s.id}>{s.name}{s.code ? ` (${s.code})` : ''}</SelectItem>
@@ -700,17 +711,17 @@ function CreatePlanDialog({ structureId, defaultCurrency, onCreated }: { structu
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
-              <Label>Total Amount ({defaultCurrency}) *</Label>
-              <Input type="number" min="0" step="0.01" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
+              <Label htmlFor="plan-total">Total Amount ({defaultCurrency}) *</Label>
+              <Input id="plan-total" type="number" min="0" step="0.01" value={form.totalAmount} onChange={(e) => setForm({ ...form, totalAmount: e.target.value })} />
             </div>
             <div className="space-y-2">
-              <Label># Installments *</Label>
-              <Input type="number" min="2" step="1" value={form.numberOfInstallments} onChange={(e) => setForm({ ...form, numberOfInstallments: e.target.value })} />
+              <Label htmlFor="plan-count"># Installments *</Label>
+              <Input id="plan-count" type="number" min="2" step="1" value={form.numberOfInstallments} onChange={(e) => setForm({ ...form, numberOfInstallments: e.target.value })} />
             </div>
           </div>
           <div className="space-y-2">
-            <Label>First Installment Due *</Label>
-            <Input type="date" value={form.firstInstallmentDue} onChange={(e) => setForm({ ...form, firstInstallmentDue: e.target.value })} />
+            <Label htmlFor="plan-start">First Installment Due *</Label>
+            <Input id="plan-start" type="date" value={form.firstInstallmentDue} onChange={(e) => setForm({ ...form, firstInstallmentDue: e.target.value })} />
           </div>
         </div>
         <DialogFooter>

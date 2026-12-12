@@ -174,7 +174,7 @@ export default function FeeStructureEdit() {
               <div className="space-y-2">
                 <Label htmlFor="academicYear">Academic Year *</Label>
                 <Select value={formData.academicYear.toString()} onValueChange={(value) => setFormData({ ...formData, academicYear: Number(value) })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="academicYear">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -196,7 +196,7 @@ export default function FeeStructureEdit() {
               <div className="space-y-2">
                 <Label htmlFor="status">Status</Label>
                 <Select value={formData.status} onValueChange={(value) => setFormData({ ...formData, status: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="status">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -209,7 +209,7 @@ export default function FeeStructureEdit() {
               <div className="space-y-2">
                 <Label htmlFor="currency">Currency</Label>
                 <Select value={formData.currency} onValueChange={(value) => setFormData({ ...formData, currency: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="currency">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -248,13 +248,13 @@ export default function FeeStructureEdit() {
                 checked={formData.applyToClasses}
                 onCheckedChange={(checked) => setFormData({ ...formData, applyToClasses: checked })}
               />
-              <Label htmlFor="applyToClasses" className="cursor-pointer">Apply to specific classes only</Label>
+              <Label htmlFor="applyToClasses" className="cursor-pointer">Require a class selection for each fee item</Label>
             </div>
             <div className="flex items-center gap-4">
               <Switch
                 id="applyToBoarders"
                 checked={formData.applyToBoarders}
-                onCheckedChange={(checked) => setFormData({ ...formData, applyToBoarders: checked })}
+                onCheckedChange={(checked) => setFormData({ ...formData, applyToBoarders: checked, applyToDayStudents: checked ? false : formData.applyToDayStudents })}
               />
               <Label htmlFor="applyToBoarders" className="cursor-pointer">Apply to boarding students only</Label>
             </div>
@@ -262,7 +262,7 @@ export default function FeeStructureEdit() {
               <Switch
                 id="applyToDayStudents"
                 checked={formData.applyToDayStudents}
-                onCheckedChange={(checked) => setFormData({ ...formData, applyToDayStudents: checked })}
+                onCheckedChange={(checked) => setFormData({ ...formData, applyToDayStudents: checked, applyToBoarders: checked ? false : formData.applyToBoarders })}
               />
               <Label htmlFor="applyToDayStudents" className="cursor-pointer">Apply to day students only</Label>
             </div>
@@ -289,7 +289,7 @@ export default function FeeStructureEdit() {
               <div className="space-y-2">
                 <Label htmlFor="effectiveToDate">Effective To (Optional)</Label>
                 <Input
-                  id="effectiveToDate"
+                  id="effectiveToDate" min={formData.effectiveFromDate}
                   type="date"
                   value={formData.effectiveToDate}
                   onChange={(e) => setFormData({ ...formData, effectiveToDate: e.target.value })}

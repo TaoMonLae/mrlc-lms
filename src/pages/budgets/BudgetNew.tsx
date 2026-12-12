@@ -32,7 +32,7 @@ export default function BudgetNew() {
     allocatedAmount: '',
     currency: 'MYR',
     category: '',
-    alertThreshold: 0.8,
+    alertThreshold: '80',
     strictLimit: false,
     notes: '',
     tags: '',
@@ -58,7 +58,7 @@ export default function BudgetNew() {
           ...formData,
           allocatedAmount: Number(formData.allocatedAmount),
           fiscalYear: Number(formData.fiscalYear),
-          alertThreshold: Number(formData.alertThreshold),
+          alertThreshold: Number(formData.alertThreshold) / 100,
           tags: formData.tags ? formData.tags.split(',').map(t => t.trim()) : [],
         }),
       });
@@ -126,7 +126,7 @@ export default function BudgetNew() {
               <div className="space-y-2">
                 <Label htmlFor="fiscalYear">Fiscal Year *</Label>
                 <Select value={formData.fiscalYear.toString()} onValueChange={(value) => setFormData({ ...formData, fiscalYear: Number(value) })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="fiscalYear">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -203,7 +203,7 @@ export default function BudgetNew() {
               <div className="space-y-2">
                 <Label htmlFor="currency">Currency</Label>
                 <Select value={formData.currency} onValueChange={(value) => setFormData({ ...formData, currency: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="currency">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -219,7 +219,7 @@ export default function BudgetNew() {
               <div className="space-y-2">
                 <Label htmlFor="category">Category</Label>
                 <Select value={formData.category} onValueChange={(value) => setFormData({ ...formData, category: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="category">
                     <SelectValue placeholder="Select category" />
                   </SelectTrigger>
                   <SelectContent>
@@ -237,10 +237,10 @@ export default function BudgetNew() {
                   type="number"
                   step="0.01"
                   min="0"
-                  max="1"
+                  max="100" required
                   value={formData.alertThreshold}
-                  onChange={(e) => setFormData({ ...formData, alertThreshold: Number(e.target.value) })}
-                  placeholder="0.8"
+                  onChange={(e) => setFormData({ ...formData, alertThreshold: e.target.value })}
+                  placeholder="80"
                 />
                 <p className="text-xs text-muted-foreground">Alert when budget usage exceeds this percentage</p>
               </div>

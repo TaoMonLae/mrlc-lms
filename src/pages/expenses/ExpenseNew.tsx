@@ -50,9 +50,9 @@ export default function ExpenseNew() {
       apiGet('/api/budgets'),
     ]).then(([vendorsData, budgetsData]) => {
       setVendors(Array.isArray(vendorsData) ? vendorsData.filter((v: any) => v.isActive) : []);
-      setBudgets(Array.isArray(budgetsData) ? budgetsData.filter((b: any) => b.status === 'ACTIVE') : []);
+      setBudgets(Array.isArray(budgetsData) ? budgetsData.filter((b: any) => b.status === 'ACTIVE' && b.currency === currency) : []);
     }).catch((error) => toast.error(error.message || 'Failed to load vendors and budgets'));
-  }, []);
+  }, [currency]);
 
   const totalAmount = (Number(formData.amount) || 0) + (Number(formData.taxAmount) || 0);
 
@@ -80,6 +80,8 @@ export default function ExpenseNew() {
         },
         body: JSON.stringify({
           ...formData,
+          dueDate: formData.dueDate || undefined,
+          currency,
           amount: Number(formData.amount),
           taxAmount: Number(formData.taxAmount),
         }),
@@ -157,7 +159,7 @@ export default function ExpenseNew() {
               <div className="space-y-2">
                 <Label htmlFor="category">Category *</Label>
                 <Select value={formData.category} onValueChange={(value) => setFormData({ ...formData, category: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="category">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -255,7 +257,7 @@ export default function ExpenseNew() {
               <div className="space-y-2">
                 <Label htmlFor="vendor">Vendor</Label>
                 <Select value={formData.vendorId} onValueChange={(value) => setFormData({ ...formData, vendorId: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="vendor">
                     <SelectValue placeholder="Select vendor" />
                   </SelectTrigger>
                   <SelectContent>
@@ -279,7 +281,7 @@ export default function ExpenseNew() {
             <div className="space-y-2">
               <Label htmlFor="paymentMethod">Payment Method</Label>
               <Select value={formData.paymentMethod} onValueChange={(value) => setFormData({ ...formData, paymentMethod: value })}>
-                <SelectTrigger>
+                <SelectTrigger id="paymentMethod">
                   <SelectValue placeholder="Select payment method" />
                 </SelectTrigger>
                 <SelectContent>
@@ -303,7 +305,7 @@ export default function ExpenseNew() {
               <div className="space-y-2">
                 <Label htmlFor="budget">Budget</Label>
                 <Select value={formData.budgetId} onValueChange={(value) => setFormData({ ...formData, budgetId: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="budget">
                     <SelectValue placeholder="Select budget" />
                   </SelectTrigger>
                   <SelectContent>

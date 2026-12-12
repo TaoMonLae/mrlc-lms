@@ -1,242 +1,157 @@
-import { useApiList } from '../../hooks/useApiList';
-import { LoadError } from '../../components/ui/load-error';
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { Plus, Search, Building2, Mail, Phone, MapPin, Edit, Trash2, DollarSign } from 'lucide-react';
+import { Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { RegisterResults, RegisterSummary } from '../../components/financial/RegisterTools';
+import { LoadError } from '../../components/ui/load-error';
+import { useApiList } from '../../hooks/useApiList';
+import { useFinanceFilters } from '../../hooks/useFinanceFilters';
 import { usePermissions } from '../../lib/permissions';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
-import { toast } from 'sonner';
+import { apiSend } from '../../lib/api';
+
+interface Vendor {
+  id: string;
+  name: string;
+  code: string;
+  category?: string;
+  contactPerson?: string;
+  phone?: string;
+  email?: string;
+  city?: string;
+  isActive: boolean;
+  purchaseCurrency: string;
+  totalPurchases: number;
+  purchaseCount: number;
+  _count: { expenses: number };
+}
 
 export default function VendorsPage() {
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [searchTerm, setSearchTerm] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('ALL');
-  const { data: vendors, setData: setVendors, loading, error, reload } = useApiList<any>('/api/vendors');
-  const [deleteDialog, setDeleteDialog] = useState<string | null>(null);
-
-  const currency = systemSettings.currency || 'MYR';
-
-
-
-  const filteredVendors = vendors.filter(v => {
-    const matchesSearch = v.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          (v.code && v.code.toLowerCase().includes(searchTerm.toLowerCase())) ||
-                          (v.email && v.email.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesCategory = categoryFilter === 'ALL' || v.category === categoryFilter;
-    return matchesSearch && matchesCategory;
+  const canManage = hasPermission('manage_vendors');
+  const { data: vendors, setData, loading, error, reload } = useApiList<Vendor>('/api/vendors');
+  const [search, setSearch] = useState('');
+  const { filter, change, reset } = useFinanceFilters();
+  const [target, setTarget] = useState<Vendor | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const currency = vendors[0]?.purchaseCurrency || systemSettings.currency || 'MYR';
+  const categories = [...new Set(vendors.map(v => v.category).filter(Boolean))].sort();
+  const query = search.trim().toLowerCase();
+  const rows = vendors.filter(vendor => {
+    if (filter('category') !== 'ALL' && vendor.category !== filter('category')) return false;
+    if (filter('status') !== 'ALL' && vendor.isActive !== (filter('status') === 'active')) return false;
+    return [vendor.name, vendor.code, vendor.email, vendor.contactPerson, vendor.phone, vendor.city]
+      .some(value => value?.toLowerCase().includes(query));
   });
 
-  const handleDelete = async (id: string) => {
-    if (!confirm('Are you sure you want to delete this vendor?')) return;
-
-    const token = sessionStorage.getItem('auth_token');
+  async function deleteVendor() {
+    if (!target || deleting) return;
+    setDeleting(true);
     try {
-      const response = await fetch(`/api/vendors/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Failed to delete vendor');
-      }
-
-      setVendors(vendors.filter(v => v.id !== id));
-      toast.success('Vendor deleted successfully');
-      setDeleteDialog(null);
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to delete vendor');
+      await apiSend(`/api/vendors/${target.id}`, 'DELETE');
+      setData(previous => previous.filter(row => row.id !== target.id));
+      toast.success(`${target.name} deleted`);
+      setTarget(null);
+    } catch (reason) {
+      toast.error(reason instanceof Error ? reason.message : 'Could not delete vendor');
+    } finally {
+      setDeleting(false);
     }
-  };
-
-  const categoryOptions = Array.from(new Set(vendors.map((v) => v.category).filter(Boolean)));
+  }
 
   if (error) return <LoadError title="Vendors" message={error} onRetry={reload} />;
 
-  return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Vendors</h1>
-          <p className="text-sm text-muted-foreground mt-1">Manage suppliers and service providers.</p>
-        </div>
-        <div className="flex gap-2 w-full sm:w-auto">
-          {hasPermission('manage_expenses') && (
-            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground w-full sm:w-auto" render={<Link to="/vendors/new" />} nativeButton={false}>
-                <Plus className="mr-2 h-4 w-4" /> Add Vendor
-              </Button>
-          )}
-        </div>
+  return <div className="space-y-4">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">Vendors</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Suppliers and service providers. Purchases include approved expenses and tax in {currency}.</p>
       </div>
-
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Vendors</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{vendors.length}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Active Vendors</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">
-              {vendors.filter(v => v.isActive).length}
-            </div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Purchases</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {formatMoney(vendors.reduce((sum, v) => sum + (v.totalPurchases || 0), 0), currency)}
-            </div>
-          </CardContent>
-        </Card>
+      {canManage && <Button render={<Link to="/vendors/new" />} nativeButton={false}><Plus />Add Vendor</Button>}
+    </header>
+    <RegisterSummary loading={loading} items={[
+      ['Vendors', rows.length],
+      ['Active', rows.filter(v => v.isActive).length],
+      ['Approved invoices', rows.reduce((sum, v) => sum + v.purchaseCount, 0)],
+      ['Purchases', formatMoney(rows.reduce((sum, v) => sum + v.totalPurchases, 0), currency)],
+    ]} />
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="relative col-span-2">
+        <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <Input aria-label="Search vendors" placeholder="Search by vendor, code or contact" value={search} onChange={event => setSearch(event.target.value)} className="pl-10" />
       </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search vendors..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10"
-          />
-        </div>
-        <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-          <SelectTrigger className="w-full sm:w-[180px]">
-            <SelectValue placeholder="All Categories" />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="ALL">All Categories</SelectItem>
-            {categoryOptions.map(cat => (
-              <SelectItem key={cat} value={cat}>{cat}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      {/* Vendors Grid */}
-      {loading ? (
-        <div className="text-center py-8 text-muted-foreground">Loading...</div>
-      ) : filteredVendors.length === 0 ? (
-        <div className="text-center py-8 text-muted-foreground">
-          {searchTerm || categoryFilter !== 'ALL'
-            ? 'No vendors found matching your filters.'
-            : 'No vendors yet. Add your first vendor to get started.'}
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredVendors.map(vendor => (
-            <Card key={vendor.id} className="relative">
-              <CardHeader className="pb-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <CardTitle className="text-lg">{vendor.name}</CardTitle>
-                    {vendor.code && (
-                      <p className="text-xs text-muted-foreground mt-1">{vendor.code}</p>
-                    )}
-                  </div>
-                  <Badge variant={vendor.isActive ? 'default' : 'secondary'}>
-                    {vendor.isActive ? 'Active' : 'Inactive'}
-                  </Badge>
-                </div>
-              </CardHeader>
-              <CardContent className="space-y-3">
-                {vendor.description && (
-                  <p className="text-sm text-muted-foreground line-clamp-2">
-                    {vendor.description}
-                  </p>
-                )}
-
-                <div className="space-y-2 text-sm">
-                  {vendor.contactPerson && (
-                    <div className="flex items-center gap-2 text-muted-foreground">
-                      <Building2 className="h-4 w-4 text-muted-foreground" />
-                  <span>{vendor.contactPerson}</span>
-                </div>
-              )}
-              {vendor.email && (
-                <div className="flex items-center gap-2 text-muted-foreground">
-                  <Mail className="h-4 w-4 text-muted-foreground" />
-                  <span className="truncate">{vendor.email}</span>
-                </div>
-              )}
-              {vendor.phone && (
-                <div className="flex items-center gap-2 text-muted-foreground">
-                  <Phone className="h-4 w-4 text-muted-foreground" />
-                  <span>{vendor.phone}</span>
-                </div>
-              )}
-              {vendor.city && (
-                <div className="flex items-center gap-2 text-muted-foreground">
-                  <MapPin className="h-4 w-4 text-muted-foreground" />
-                  <span>{vendor.city}{vendor.state && `, ${vendor.state}`}</span>
-                </div>
-              )}
-                </div>
-
-                <div className="pt-3 border-t border-border">
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">Total Purchases</span>
-                    <span className="font-semibold">
-                      {formatMoney(vendor.totalPurchases || 0, currency)}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between text-sm">
-                    <span className="text-muted-foreground">Expense Count</span>
-                    <span className="font-semibold">{vendor.purchaseCount || 0}</span>
-                  </div>
-                </div>
-
-                <div className="flex gap-2 pt-3">
-                  <Button variant="outline" size="sm" className="flex-1" render={<Link to={`/vendors/${vendor.id}`} />} nativeButton={false}>
-                      <DollarSign className="h-4 w-4 mr-1" />
-                      View
-                    </Button>
-                  {hasPermission('manage_vendors') && (
-                    <>
-                      <Button aria-label="Edit" variant="ghost" size="sm" className="h-8 w-8 p-0" render={<Link to={`/vendors/${vendor.id}/edit`} />} nativeButton={false}>
-                          <Edit className="h-4 w-4" />
-                        </Button>
-                      <Button aria-label="Delete"
-                        variant="ghost"
-                        size="sm"
-                        className="h-8 w-8 p-0 text-red-600 hover:text-red-700 hover:bg-red-50"
-                        onClick={() => setDeleteDialog(vendor.id)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      )}
+      <Select value={filter('category')} onValueChange={change('category')}>
+        <SelectTrigger aria-label="Category" className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="ALL">All categories</SelectItem>
+          {categories.map(category => <SelectItem key={category} value={category}>{category}</SelectItem>)}
+        </SelectContent>
+      </Select>
+      <Select value={filter('status')} onValueChange={change('status')}>
+        <SelectTrigger aria-label="Vendor status" className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="ALL">All statuses</SelectItem>
+          <SelectItem value="active">Active</SelectItem>
+          <SelectItem value="inactive">Inactive</SelectItem>
+        </SelectContent>
+      </Select>
     </div>
-  );
+    <RegisterResults count={rows.length} loading={loading} reset={search || reset ? () => { setSearch(''); reset?.(); } : undefined} />
+    <div className="overflow-x-auto rounded-lg border border-border bg-card">
+      <table className="finance-register text-left">
+        <thead><tr>
+          <th>Vendor</th><th>Contact</th><th>Status</th><th className="text-right">Purchases</th>
+          <th className="text-right">Expenses</th><th className="text-right">Actions</th>
+        </tr></thead>
+        <tbody className="divide-y divide-border">
+          {!rows.length && <tr><td colSpan={6} className="text-center text-muted-foreground">
+            {loading ? 'Loading vendors…' : vendors.length ? 'No vendors match these filters.' : 'No vendors yet.'}
+          </td></tr>}
+          {rows.map(v => <tr key={v.id} className="hover:bg-muted/40">
+            <td><div>
+              <Link className="font-semibold text-primary hover:underline" to={`/vendors/${v.id}`}>{v.name}</Link>
+              <div className="text-xs text-muted-foreground">{[v.code, v.category, v.city].filter(Boolean).join(' · ')}</div>
+            </div></td>
+            <td data-label="Contact"><div>
+              {v.contactPerson}
+              {v.email && <a className="block text-primary hover:underline" href={`mailto:${v.email}`}>{v.email}</a>}
+              {v.phone && <a className="block text-muted-foreground hover:underline" href={`tel:${v.phone}`}>{v.phone}</a>}
+              {!v.contactPerson && !v.email && !v.phone && '—'}
+            </div></td>
+            <td data-label="Status"><Badge variant={v.isActive ? 'outline' : 'secondary'}>{v.isActive ? 'Active' : 'Inactive'}</Badge></td>
+            <td data-label="Purchases" className="text-right font-medium">{formatMoney(v.totalPurchases, currency)}</td>
+            <td data-label="Expenses" className="text-right">
+              {v._count.expenses ? <Link className="text-primary underline underline-offset-4" to={`/expenses?vendorId=${v.id}`}>{v._count.expenses} {v._count.expenses === 1 ? 'expense' : 'expenses'}</Link> : '—'}
+            </td>
+            <td className="text-right"><div className="flex justify-end gap-1">
+              <Button variant="ghost" size="sm" render={<Link to={`/vendors/${v.id}`} />} nativeButton={false}>View</Button>
+              {canManage && <>
+                <Button aria-label={`Edit ${v.name}`} variant="ghost" size="icon-sm" render={<Link to={`/vendors/${v.id}/edit`} />} nativeButton={false}><Pencil /></Button>
+                {!v._count.expenses && <Button aria-label={`Delete ${v.name}`} variant="ghost" size="icon-sm" className="text-destructive" onClick={() => setTarget(v)}><Trash2 /></Button>}
+              </>}
+            </div></td>
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <Dialog open={!!target} onOpenChange={open => { if (!open && !deleting) setTarget(null); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Delete {target?.name}?</DialogTitle>
+          <DialogDescription>This permanently removes the vendor and their contact details.</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button variant="outline" disabled={deleting} onClick={() => setTarget(null)}>Cancel</Button>
+          <Button variant="destructive" disabled={deleting} onClick={deleteVendor}>{deleting ? 'Deleting…' : 'Delete vendor'}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </div>;
 }

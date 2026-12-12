@@ -1,64 +1,37 @@
 import { useApiList } from '../../hooks/useApiList';
 import { LoadError } from '../../components/ui/load-error';
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router';
+import { Link } from 'react-router';
 import { DollarSign, Calendar, User, CheckCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { usePermissions } from '../../lib/permissions';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
-import { toast } from 'sonner';
+import { RegisterSummary } from '../../components/financial/RegisterTools';
+import { PayBalanceDialog } from '../../components/financial/PayBalanceDialog';
 
 export default function FeeAssignmentsPage() {
-  const navigate = useNavigate();
+  const [target, setTarget] = useState<any>(null);
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const { data: assignments, setData: setAssignments, loading, error, reload } = useApiList<any>('/api/fee-assignments');
+  const { data: assignments, loading, error, reload } = useApiList<any>('/api/fee-assignments');
   const [filter, setFilter] = useState('ALL');
 
   const currency = systemSettings.currency || 'MYR';
 
 
 
-  const handlePayment = async (assignmentId: string) => {
-    const token = sessionStorage.getItem('auth_token');
-    try {
-      const response = await fetch(`/api/fee-assignments/${assignmentId}/pay`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ paymentMethod: 'OTHER' }),
-      });
-
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Failed to record payment');
-      }
-
-      toast.success('Payment recorded successfully');
-      setAssignments(assignments.map(a => a.id === assignmentId ? { ...a, status: 'PAID' } : a));
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to record payment');
-    }
-  };
-
-  const filteredAssignments = assignments.filter(a => filter === 'ALL' || a.status === filter);
-
-  const stats = {
-    total: assignments.length,
-    pending: assignments.filter(a => a.status === 'PENDING').length,
-    paid: assignments.filter(a => a.status === 'PAID').length,
-    outstanding: assignments.reduce((sum, a) => sum + (a.status !== 'PAID' ? a.outstandingAmount : 0), 0),
-  };
+  const isOpen = (row: any) => !['PAID', 'WAIVED'].includes(row.status) && row.outstandingAmount > 0;
+  const open = assignments.filter(isOpen);
+  const outstanding = open.filter(row => row.feeItem.currency === currency).reduce((sum, row) => sum + row.outstandingAmount, 0);
+  const filteredAssignments = assignments.filter(row => filter === 'ALL' || (filter === 'OPEN' ? isOpen(row) : row.status === filter));
 
   if (error) return <LoadError title="Fee Assignments" message={error} onRetry={reload} />;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="space-y-4">
       <div className="flex justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Fee Assignments</h1>
@@ -66,67 +39,35 @@ export default function FeeAssignmentsPage() {
         </div>
       </div>
 
-      {/* Statistics */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Assignments</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.total}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Pending</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-amber-600">{stats.pending}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Paid</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{stats.paid}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Outstanding</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatMoney(stats.outstanding, currency)}</div>
-          </CardContent>
-        </Card>
+      <RegisterSummary loading={loading} items={[
+        ['Assignments', assignments.length], ['Open', open.length],
+        ['Paid', assignments.filter(row => row.status === 'PAID').length],
+        [`Outstanding (${currency})`, formatMoney(outstanding, currency)],
+      ]} />
+      <div className="flex flex-wrap gap-2">
+        {['ALL', 'OPEN', 'PAID'].map(option => <Button key={option} aria-pressed={filter === option}
+          variant={filter === option ? 'default' : 'outline'} size="sm" onClick={() => setFilter(option)}>
+          {option === 'ALL' ? 'All' : option === 'OPEN' ? 'Open balances' : 'Paid'}
+        </Button>)}
       </div>
-
-      {/* Filter */}
-      <Card>
-        <CardContent className="pt-6">
-          <div className="flex gap-2">
-            <Button variant={filter === 'ALL' ? 'default' : 'outline'} size="sm" onClick={() => setFilter('ALL')}>All</Button>
-            <Button variant={filter === 'PENDING' ? 'default' : 'outline'} size="sm" onClick={() => setFilter('PENDING')}>Pending</Button>
-            <Button variant={filter === 'PAID' ? 'default' : 'outline'} size="sm" onClick={() => setFilter('PAID')}>Paid</Button>
-          </div>
-        </CardContent>
-      </Card>
+      {target && <PayBalanceDialog
+        payment={{ assignmentId: target.id, balance: target.outstandingAmount, description: `${target.student.studentCode} · ${target.feeItem.name}` }}
+        currency={target.feeItem.currency} onClose={() => setTarget(null)} onPaid={() => { setTarget(null); reload(); }} />}
 
       {loading ? (
         <div className="flex justify-center items-center h-64">Loading...</div>
       ) : (
-        <Card>
-          <CardContent className="p-0">
+        <Card className="py-0">
+          <CardContent className="overflow-x-auto p-0">
             {filteredAssignments.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">No assignments found</div>
             ) : (
-              <table className="w-full">
+              <table className="finance-register">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Student</th>
                     <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Fee Item</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Amount</th>
+                    <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Balance</th>
                     <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Due Date</th>
                     <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Status</th>
                     <th className="px-6 py-3 text-right text-xs font-medium text-muted-foreground uppercase">Actions</th>
@@ -139,21 +80,21 @@ export default function FeeAssignmentsPage() {
                         <div className="flex items-center gap-2">
                           <User className="h-4 w-4 text-muted-foreground" />
                           <span className="font-medium text-foreground">
-                            {assignment.student?.preferredName || assignment.student?.user?.name || 'Student'}
+                            {assignment.student?.preferredName || assignment.student?.studentCode}
                           </span>
                         </div>
                       </td>
-                      <td className="px-6 py-4 text-sm text-muted-foreground">{assignment.feeItem?.name}</td>
-                      <td className="px-6 py-4">
-                        <div className="font-semibold">{formatMoney(assignment.outstandingAmount, currency)}</div>
+                      <td data-label="Fee item" className="px-6 py-4 text-sm text-muted-foreground">{assignment.feeItem?.name}</td>
+                      <td data-label="Balance" className="px-6 py-4">
+                        <div className="font-semibold">{formatMoney(assignment.outstandingAmount, assignment.feeItem.currency)}</div>
                       </td>
-                      <td className="px-6 py-4 text-sm text-muted-foreground">
+                      <td data-label="Due date" className="px-6 py-4 text-sm text-muted-foreground">
                         <div className="flex items-center gap-2">
                           <Calendar className="h-4 w-4" />
                           {new Date(assignment.dueDate).toLocaleDateString()}
                         </div>
                       </td>
-                      <td className="px-6 py-4">
+                      <td data-label="Status" className="px-6 py-4">
                         <Badge className={
                           assignment.status === 'PAID' ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'
                         } variant="outline">
@@ -161,8 +102,9 @@ export default function FeeAssignmentsPage() {
                         </Badge>
                       </td>
                       <td className="px-6 py-4 text-right">
-                        {hasPermission('manage_fee_structures') && assignment.status === 'PENDING' && (
-                          <Button variant="outline" size="sm" onClick={() => handlePayment(assignment.id)}>
+                        {assignment.feePaymentId && <Button variant="ghost" size="sm" render={<Link to={`/fees/receipts/${assignment.feePaymentId}`} />} nativeButton={false}>Receipt</Button>}
+                        {hasPermission('manage_fee_structures') && isOpen(assignment) && (
+                          <Button variant="outline" size="sm" onClick={() => setTarget(assignment)}>
                             <CheckCircle className="h-4 w-4 mr-2" />
                             Record Payment
                           </Button>

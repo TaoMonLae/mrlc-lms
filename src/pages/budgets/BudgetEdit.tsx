@@ -36,7 +36,7 @@ export default function BudgetEdit() {
     currency: 'MYR',
     category: '',
     status: 'ACTIVE',
-    alertThreshold: '0.8',
+    alertThreshold: '80',
     strictLimit: false,
     notes: '',
     tags: '',
@@ -64,7 +64,7 @@ export default function BudgetEdit() {
             currency: data.currency || 'MYR',
             category: data.category || '',
             status: data.status === 'ARCHIVED' ? 'ARCHIVED' : 'ACTIVE',
-            alertThreshold: data.alertThreshold?.toString() || '0.8',
+            alertThreshold: String(Number(((data.alertThreshold ?? 0.8) * 100).toFixed(2))),
             strictLimit: data.strictLimit || false,
             notes: data.notes || '',
             tags: data.tags ? data.tags.join(', ') : '',
@@ -97,7 +97,7 @@ export default function BudgetEdit() {
           ...formData,
           allocatedAmount: Number(formData.allocatedAmount),
           fiscalYear: Number(formData.fiscalYear),
-          alertThreshold: Number(formData.alertThreshold),
+          alertThreshold: Number(formData.alertThreshold) / 100,
           tags: formData.tags ? formData.tags.split(',').map((t: string) => t.trim()) : [],
         }),
       });
@@ -192,7 +192,7 @@ export default function BudgetEdit() {
                 <div className="space-y-2">
                   <Label htmlFor="fiscalYear">Fiscal Year *</Label>
                   <Select value={formData.fiscalYear.toString()} onValueChange={(value) => setFormData({ ...formData, fiscalYear: Number(value) })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="fiscalYear">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -205,7 +205,7 @@ export default function BudgetEdit() {
                 <div className="space-y-2">
                   <Label htmlFor="status">Status</Label>
                   <Select value={formData.status} onValueChange={(value) => setFormData({ ...formData, status: value })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="status">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -294,7 +294,7 @@ export default function BudgetEdit() {
                 <div className="space-y-2">
                   <Label htmlFor="currency">Currency</Label>
                   <Select value={formData.currency} onValueChange={(value) => setFormData({ ...formData, currency: value })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="currency">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -310,7 +310,7 @@ export default function BudgetEdit() {
                 <div className="space-y-2">
                   <Label htmlFor="category">Category</Label>
                   <Select value={formData.category} onValueChange={(value) => setFormData({ ...formData, category: value })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="category">
                       <SelectValue placeholder="Select category" />
                     </SelectTrigger>
                     <SelectContent>
@@ -328,10 +328,10 @@ export default function BudgetEdit() {
                     type="number"
                     step="0.01"
                     min="0"
-                    max="1"
+                    max="100" required
                     value={formData.alertThreshold}
                     onChange={(e) => setFormData({ ...formData, alertThreshold: e.target.value })}
-                    placeholder="0.8"
+                    placeholder="80"
                   />
                 </div>
               </div>

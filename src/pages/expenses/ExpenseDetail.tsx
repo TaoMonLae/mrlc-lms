@@ -1,7 +1,9 @@
+import { useFinanceRecord } from '../../hooks/useFinanceRecord';
+import { LoadError } from '../../components/ui/load-error';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { paymentPosition } from '../../../shared/financeControls';
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router';
 import { ArrowLeft, Edit, CheckCircle2, XCircle, DollarSign, FileText, Calendar, Building2, Wallet, ReceiptText, UserRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,8 +21,7 @@ export default function ExpenseDetail() {
   const { hasPermission } = usePermissions();
   const { user } = useUser();
   const { systemSettings } = useSettings();
-  const [expense, setExpense] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const { record: expense, setRecord: setExpense, loading, error, reload } = useFinanceRecord<any>(`/api/expenses/${id}`);
   const [actionLoading, setActionLoading] = useState(false);
 
   const currency = expense?.currency || systemSettings.currency || 'MYR';
@@ -35,21 +36,6 @@ export default function ExpenseDetail() {
     const body = await response.json().catch(() => ({}));
     return new Error(body.error || 'The finance action could not be completed');
   };
-
-  useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    fetch(`/api/expenses/${id}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(async r => { if (!r.ok) throw await responseError(r); return r.json(); })
-      .then(data => {
-        setExpense(data);
-      })
-      .catch(() => {
-        toast.error('Failed to load expense');
-      })
-      .finally(() => setLoading(false));
-  }, [id]);
 
   const handleSubmit = async () => {
     setActionLoading(true);
@@ -142,6 +128,7 @@ export default function ExpenseDetail() {
       const payment = await response.json();
       setExpense((previous: any) => ({ ...previous, status: position.status, payments: [...(previous.payments || []), payment] }));
       setPaymentOpen(false);
+      setPaymentForm(previous => ({ ...previous, amount: '', paymentReference: '', notes: '' }));
       toast.success('Payment recorded. Receipt retained in the payment history.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not record payment');
@@ -176,6 +163,7 @@ export default function ExpenseDetail() {
     return labels[category] || category;
   };
 
+  if (error) return <LoadError title="Expense" message={error} onRetry={reload} />;
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
@@ -186,13 +174,13 @@ export default function ExpenseDetail() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4">
           <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/expenses" />} nativeButton={false}>
               <ArrowLeft className="h-4 w-4" />
             </Button>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">{expense.title}</h1>
+            <h1 className="break-words text-2xl font-bold tracking-tight text-foreground">{expense.title}</h1>
             <p className="text-sm text-muted-foreground">Expense Details</p>
           </div>
         </div>
@@ -232,12 +220,12 @@ export default function ExpenseDetail() {
       <section className="grid gap-px border border-border bg-border sm:grid-cols-3" aria-label="Expense payment position">
         {[['Invoice including tax', expense.amount + (expense.taxAmount || 0)], ['Payments recorded', paid], ['Still to pay', outstanding]].map(([label, value]) => <div key={String(label)} className="bg-card p-5"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums">{formatMoney(Number(value), currency)}</p></div>)}
       </section>
-      {ownSubmission && expense.status === 'PENDING_APPROVAL' && <p className="border-l-4 border-academic-gold bg-muted p-4 text-sm">A different finance officer must review your submission. Check the invoice, budget, and supporting evidence before approval.</p>}
+      {ownSubmission && expense.status === 'PENDING_APPROVAL' && <p className="border border-border bg-muted p-4 text-sm">A different finance officer must review your submission. Check the invoice, budget, and supporting evidence before approval.</p>}
       {rejectOpen && <form onSubmit={event => { event.preventDefault(); void handleReject(); }} className="space-y-4 border border-border bg-card p-5" aria-label="Reject expense">
         <Label htmlFor="rejection-reason">Reason for rejection</Label><Input id="rejection-reason" value={reason} onChange={e => setReason(e.target.value)} required autoFocus />
         <div className="flex gap-2"><Button type="submit" disabled={actionLoading || !reason.trim()}>Confirm rejection</Button><Button type="button" variant="outline" onClick={() => setRejectOpen(false)}>Cancel</Button></div>
       </form>}
-      {paymentOpen && <form onSubmit={handlePay} className="space-y-5 border border-foreground bg-card p-5" aria-label="Record expense payment">
+      {paymentOpen && <form onSubmit={handlePay} className="space-y-5 border border-border bg-card p-5" aria-label="Record expense payment">
         <div><h2 className="text-lg font-semibold">Record a payment</h2><p className="mt-1 text-sm text-muted-foreground">Record money already paid. You can pay part of the outstanding {formatMoney(outstanding, currency)}.</p></div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2"><Label htmlFor="payment-amount">Amount ({currency})</Label><Input id="payment-amount" type="number" min="0.01" step="0.01" max={outstanding} required value={paymentForm.amount} onChange={e => setPaymentForm({ ...paymentForm, amount: e.target.value })} autoFocus /></div>

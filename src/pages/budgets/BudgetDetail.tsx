@@ -1,4 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import { useFinanceRecord } from '../../hooks/useFinanceRecord';
+import { LoadError } from '../../components/ui/load-error';
+
 import { useParams, useNavigate, Link } from 'react-router';
 import { ArrowLeft, Edit, Trash2, Wallet, Calendar, TrendingUp, PieChart, AlertTriangle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -15,25 +17,9 @@ export default function BudgetDetail() {
   const navigate = useNavigate();
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
-  const [budget, setBudget] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const { record: budget, loading, error, reload } = useFinanceRecord<any>(`/api/budgets/${id}`);
 
   const currency = systemSettings.currency || 'MYR';
-
-  useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    fetch(`/api/budgets/${id}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    })
-      .then(r => r.json())
-      .then(data => {
-        setBudget(data);
-      })
-      .catch(() => {
-        toast.error('Failed to load budget');
-      })
-      .finally(() => setLoading(false));
-  }, [id]);
 
   const handleDelete = async () => {
     if (!confirm('Are you sure you want to delete this budget?')) return;
@@ -57,6 +43,7 @@ export default function BudgetDetail() {
     }
   };
 
+  if (error) return <LoadError title="Budget" message={error} onRetry={reload} />;
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
@@ -69,7 +56,7 @@ export default function BudgetDetail() {
     ? (budget.spentAmount / budget.allocatedAmount) * 100
     : 0;
   const isOverBudget = percentUsed > 100;
-  const isNearLimit = percentUsed >= 80 && percentUsed <= 100;
+  const isNearLimit = percentUsed >= budget.alertThreshold * 100 && percentUsed < 100;
   const remainingPercent = Math.max(0, 100 - percentUsed);
 
   const getCategoryLabel = (category: string) => {
@@ -100,13 +87,13 @@ export default function BudgetDetail() {
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-4">
           <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/budgets" />} nativeButton={false}>
               <ArrowLeft className="h-4 w-4" />
             </Button>
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">{budget.name}</h1>
+            <h1 className="break-words text-2xl font-bold tracking-tight text-foreground">{budget.name}</h1>
             <div className="flex items-center gap-3 mt-1">
               {budget.code && <p className="text-sm text-muted-foreground">{budget.code}</p>}
               <Badge className={getStatusColor(budget.status)} variant="outline">
@@ -204,7 +191,7 @@ export default function BudgetDetail() {
             <div className="flex items-center gap-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg">
               <AlertTriangle className="h-4 w-4 text-amber-600" />
               <span className="text-sm text-amber-800 dark:text-amber-200">
-                Budget is approaching limit ({budget.alertThreshold * 100}%)
+                Budget usage reached the {(budget.alertThreshold * 100).toFixed(0)}% alert threshold.
               </span>
             </div>
           )}
@@ -281,7 +268,7 @@ export default function BudgetDetail() {
                   </div>
                   <div className="text-right">
                     <p className="font-semibold text-foreground">
-                      {formatMoney(expense.amount, expense.currency || currency)}
+                      {formatMoney(expense.amount + (expense.taxAmount || 0), expense.currency || currency)}
                     </p>
                     <Badge variant="outline" className="text-xs mt-1">
                       {expense.status.replace('_', ' ')}
@@ -290,7 +277,7 @@ export default function BudgetDetail() {
                 </div>
               ))}
             </div>
-            {budget.expenses.length > 10 && (
+            {budget.expenses.length > 0 && (
               <div className="text-center pt-4">
                 <Button variant="outline" size="sm" render={<Link to={`/expenses?budgetId=${id}`} />} nativeButton={false}>View All Expenses</Button>
               </div>

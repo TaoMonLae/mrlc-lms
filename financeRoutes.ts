@@ -2,14 +2,15 @@
 import type { Express } from "express";
 import type { PrismaClient } from "@prisma/client";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
-import { collectSchoolFee, financeTransaction, syncDonationCampaign, reviewExpense, recordExpensePayment } from "./lib/financeOperations";
-import { FinanceControlError, validateMoney } from "./shared/financeControls";
+import { assignStructure, collectAssignment, collectSchoolFee, financeTransaction, syncDonationCampaign, reviewExpense, recordExpensePayment } from "./lib/financeOperations";
+import { isAfterSchoolToday } from "./shared/schoolTime";
+import { FinanceControlError, moneyMinor, validateMoney } from "./shared/financeControls";
 import crypto from "crypto";
 import { isBoardingStudent, dutyExpenseRosterEligible, dutyExpenseAssignmentEligible, dutyExpenseMatchesAssignmentDate, dutyExpenseIsNotFuture } from "./shared/dutyExpenses";
 import { getExpenseGrossAmount, resolveUtcReportRange, ReportRangeError } from "./shared/financialReports";
 import type { JwtPayload, authMiddleware, createAuditLog, logger, schemas, syncBudgetSpending, validate } from "./server";
 
-export type FeeOverviewPeriod = { month?: string; year?: number };
+export type FeeOverviewPeriod = { month?: string; year?: number; byDueDate?: boolean };
 
 export type FinanceRoutesContext = {
   authMiddleware: typeof authMiddleware;
@@ -22,7 +23,13 @@ export type FinanceRoutesContext = {
 };
 
 export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
-  const { authMiddleware, createAuditLog, logger, prisma, schemas, syncBudgetSpending, validate } = ctx;
+  const { authMiddleware, createAuditLog, logger, prisma, schemas, validate } = ctx;
+
+  const feeStudent = {
+    id: true, studentCode: true, classId: true, preferredName: true,
+    user: { select: { firstName: true, lastName: true } },
+    class: { select: { name: true } },
+  } as const;
 
   // ── Fees API ────────────────────────────────────────────────────────────────
   const feeReceiptPayload = (fee: any, fallbackCurrency = "MYR") => {
@@ -52,21 +59,6 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     };
   };
 
-  // Builds one row per student combining BOTH ways a fee can be tracked in
-  // this app: (a) structured FeeAssignment obligations (created via Fee
-  // Structures > Assign Fees, which stay PENDING/OVERDUE with a real
-  // outstandingAmount until someone pays them), and (b) ad-hoc FeePayment
-  // records with no assignmentId (created via the simple "Record Payment"
-  // form, which always writes status "PAID" immediately since it has no
-  // separate invoice step).
-  //
-  // Previously this endpoint (and /api/reports/fees) only ever looked at
-  // FeePayment. Since NEITHER of the two code paths that create a
-  // FeePayment ever writes anything other than status "PAID", a student
-  // who had been assigned a fee but hadn't paid it yet had zero rows to
-  // show under any status -- "Unpaid"/"Partial" were structurally
-  // impossible to see, not just empty by coincidence.
-
   const buildStudentFeeOverview = async (period: FeeOverviewPeriod = {}) => {
     const monthRange = period.month ? feeMonthRange(period.month) : null;
     const yearRange = period.year != null ? feeYearRange(period.year) : null;
@@ -77,7 +69,9 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     if (dueDateFilter) assignmentWhere.dueDate = dueDateFilter;
 
     const orphanPaymentWhere: any = { assignmentId: null };
-    if (period.month && dueDateFilter) {
+    if (period.byDueDate && dueDateFilter) {
+      orphanPaymentWhere.dueDate = dueDateFilter;
+    } else if (period.month && dueDateFilter) {
       // billingMonth is authoritative for new rows. The dueDate fallback
       // keeps this endpoint safe during a rolling deploy and for any legacy
       // row that predates the backfill migration.
@@ -93,26 +87,21 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     const [assignments, orphanPayments] = await Promise.all([
-      prisma.feeAssignment.findMany({ where: assignmentWhere, include: { student: { include: { user: true, class: true } }, feeItem: true } }),
-      // assignmentId is unique+optional: null means this payment wasn't
-      // recorded against a structured assignment (the ad-hoc flow).
-      // Cast: discountAmount/paidAmount are new columns (see the
-      // add_fee_payment_discount_and_partial migration) not yet reflected
-      // in this environment's generated Prisma client typings; the real
-      // runtime client is regenerated from schema.prisma before deploy.
-      prisma.feePayment.findMany({ where: orphanPaymentWhere, include: { student: { include: { user: true, class: true } } } }) as Promise<any[]>,
+      prisma.feeAssignment.findMany({ where: assignmentWhere, include: { student: { select: feeStudent }, feeItem: true } }),
+      prisma.feePayment.findMany({ where: orphanPaymentWhere, include: { student: { select: feeStudent } } }) as Promise<any[]>,
     ]);
 
     const byStudent = new Map<string, {
-      student: any; expected: number; paid: number; lastPaymentDate: Date | null;
+      student: any; currency: string; expected: number; paid: number; lastPaymentDate: Date | null;
     }>();
-    const ensure = (student: any) => {
-      if (!byStudent.has(student.id)) byStudent.set(student.id, { student, expected: 0, paid: 0, lastPaymentDate: null });
-      return byStudent.get(student.id)!;
+    const ensure = (student: any, currency: string) => {
+      const key = `${student.id}:${currency}`;
+      if (!byStudent.has(key)) byStudent.set(key, { student, currency, expected: 0, paid: 0, lastPaymentDate: null });
+      return byStudent.get(key)!;
     };
     for (const a of assignments) {
       if (!a.student) continue;
-      const row = ensure(a.student);
+      const row = ensure(a.student, a.feeItem.currency);
       row.expected += a.totalAmount;
       row.paid += a.paidAmount;
       if (a.paidDate && (!row.lastPaymentDate || a.paidDate > row.lastPaymentDate)) row.lastPaymentDate = a.paidDate;
@@ -120,21 +109,23 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     for (const p of orphanPayments) {
       if (!p.student) continue;
       if (p.status === "WAIVED") continue;
-      const row = ensure(p.student);
+      const row = ensure(p.student, p.currency);
       // p.amount is the net amount owed for this manually-recorded charge
       // (after any discount); p.paidAmount is how much of that has
       // actually been paid so far -- these can now differ for a charge
       // recorded as a partial payment, so don't assume amount === paid.
       row.expected += p.amount;
       row.paid += p.paidAmount ?? (p.status === "PAID" ? p.amount : 0);
-      const d = p.paidDate || p.createdAt;
+      const d = p.paidDate || (p.paidAmount > 0 ? p.createdAt : null);
       if (d && (!row.lastPaymentDate || d > row.lastPaymentDate)) row.lastPaymentDate = d;
     }
 
-    return Array.from(byStudent.values()).map(({ student, expected, paid, lastPaymentDate }) => {
-      const balance = Math.max(0, expected - paid);
-      const status = expected > 0 && balance <= 0 ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID";
-      return { student, expected, paid, balance, status, lastPaymentDate };
+    return Array.from(byStudent.values()).map(({ student, currency, expected, paid, lastPaymentDate }) => {
+      expected = moneyMinor(expected) / 100;
+      paid = moneyMinor(paid) / 100;
+      const balance = Math.max(0, moneyMinor(expected) - moneyMinor(paid)) / 100;
+      const status = balance <= 0 ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID";
+      return { student, currency, expected, paid, balance, status, lastPaymentDate };
     });
   };
 
@@ -206,7 +197,14 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         // to.
         const { studentId } = req.query as { studentId?: string };
         if (studentId) {
-          res.json(await buildStudentTransactionRows(studentId, fallbackCurrency));
+          const rows = await buildStudentTransactionRows(studentId, fallbackCurrency);
+          if (req.query.profile === "1") {
+            const student = await prisma.student.findUnique({ where: { id: studentId }, select: feeStudent });
+            if (!student) { res.status(404).json({ error: "Student not found" }); return; }
+            res.json({ student, rows });
+            return;
+          }
+          res.json(rows);
           return;
         }
         const requestedMonth = req.query.month;
@@ -226,10 +224,11 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
           return;
         }
         const overview = await buildStudentFeeOverview({
+          byDueDate: req.query.basis === "due",
           ...(month ? { month } : {}),
           ...(requestedYear != null ? { year: Number(requestedYear) } : {}),
         });
-        res.json(overview.map(({ student, expected, paid, balance, status, lastPaymentDate }) => ({
+        res.json(overview.map(({ student, currency, expected, paid, balance, status, lastPaymentDate }) => ({
           id: student.id,
           studentId: student.id,
           student,
@@ -237,14 +236,13 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
           totalPaid: paid,
           balance,
           status,
-          currency: fallbackCurrency,
+          currency,
           paidDate: lastPaymentDate,
         })));
       } else {
         res.status(403).json({ error: "Forbidden" });
       }
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json([]); return; }
       logger.error("Error fetching fees:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -256,7 +254,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const fee = await prisma.feePayment.findUnique({
         where: { id },
-        include: { student: { include: { user: true, class: true } } }
+        include: { student: { select: feeStudent } }
       });
       const profile = await prisma.schoolProfile.findFirst();
       if (!fee) {
@@ -307,7 +305,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
       res.status(400).json({ error: "discountAmount cannot exceed totalAmount" });
       return;
     }
-    const netAmount = Math.max(0, gross - discount);
+    const netAmount = (moneyMinor(gross) - moneyMinor(discount)) / 100;
     // Omitting amountPaid preserves the historical one-step "record a
     // completed payment" behavior; providing a smaller number records a
     // partial payment instead.
@@ -316,11 +314,11 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
     if (discount > 0 && !notes?.trim()) { res.status(400).json({ error: "Record the reason and approval reference for a fee discount or scholarship in notes" }); return; }
     const paidNow = amountPaid == null ? netAmount : Number(amountPaid);
-    // PARTIAL, discountAmount and paidAmount are new (see the
-    // add_fee_payment_discount_and_partial migration) and not yet reflected
-    // in this environment's generated Prisma client typings -- cast so this
-    // still compiles here; the real client is regenerated before deploy.
-    const status: any = paidNow <= 0 ? "PENDING" : paidNow >= netAmount ? "PAID" : "PARTIAL";
+    if (paidNow > 0 && paymentDate && isAfterSchoolToday(paymentDate)) {
+      res.status(400).json({ error: "Payment date cannot be in the future" });
+      return;
+    }
+    const status = paidNow >= netAmount ? "PAID" : paidNow > 0 ? "PARTIAL" : "PENDING";
     const canonicalBillingMonth = billingMonth == null
       ? normalizeFeeMonth(String(dueDate || paymentDate || new Date().toISOString()).slice(0, 7))
       : normalizeFeeMonth(billingMonth);
@@ -358,7 +356,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
             },
           }),
         } as any,
-        include: { student: { include: { user: true, class: true } } }
+        include: { student: { select: feeStudent } }
       });
 
       await createAuditLog(
@@ -375,6 +373,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
 
       res.status(201).json(feeReceiptPayload(fee, profile?.currency || "MYR"));
     } catch (err) {
+      if ((err as any)?.code === "P2002") { res.status(409).json({ error: "This receipt number is already in use." }); return; }
       logger.error("Error creating fee payment:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -431,7 +430,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
           paidDate: null,
           notes: fee.notes ? `${fee.notes}\n${voidNote}` : voidNote,
         } as any,
-        include: { student: { include: { user: true, class: true } } },
+        include: { student: { select: feeStudent } },
       });
 
       const profile = await prisma.schoolProfile.findFirst();
@@ -459,7 +458,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const fee: any = await prisma.feePayment.findUnique({
         where: { id: req.params.id },
-        include: { student: { include: { user: true, class: true } } },
+        include: { student: { select: feeStudent } },
       });
       if (!fee) {
         res.status(404).json({ valid: false, error: "Payment receipt not found" });
@@ -497,6 +496,17 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
   const feeStructureCanView = (role: string) => ["ADMIN", "ACCOUNTANT", "STAFF"].includes(role);
 
   // ---- Fee Structures ----
+  app.get("/api/finance/classes", authMiddleware, async (req, res) => {
+    if (!feeStructureCanManage((req as any).user.role)) { res.sendStatus(403); return; }
+    try {
+      res.json(await prisma.class.findMany({
+        where: { status: { not: "ARCHIVED" } }, select: { id: true, name: true }, orderBy: { name: "asc" },
+      }));
+    } catch {
+      res.status(500).json({ error: "Unable to load classes." });
+    }
+  });
+
   app.get("/api/fee-structures", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!feeStructureCanView(jwtUser.role)) {
@@ -538,8 +548,8 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         where: { id: req.params.id },
         include: {
           items: { include: { budget: true }, orderBy: { order: 'asc' } },
-          assignments: { include: { student: true, feeItem: true } },
-          discounts: true,
+          assignments: { include: { student: { select: feeStudent }, feeItem: true } },
+          discounts: { where: { isActive: true } },
           paymentPlans: { include: { student: true } },
         },
       });
@@ -564,6 +574,10 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
+      if (req.body.effectiveToDate && new Date(req.body.effectiveToDate) < new Date(req.body.effectiveFromDate)) {
+        res.status(400).json({ error: "End date must be on or after the start date." });
+        return;
+      }
       const structure = await prisma.feeStructure.create({
         data: {
           ...req.body,
@@ -601,12 +615,23 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
+      const existing = await prisma.feeStructure.findUnique({ where: { id: req.params.id }, include: { _count: { select: { items: true } } } });
+      if (!existing) { res.status(404).json({ error: "Fee structure not found" }); return; }
+      if (req.body.currency && req.body.currency !== existing.currency && existing._count.items) {
+        res.status(409).json({ error: "A structure with fee items cannot change currency." });
+        return;
+      }
+      const end = req.body.effectiveToDate === undefined ? existing.effectiveToDate : req.body.effectiveToDate;
+      if (end && new Date(end) < new Date(req.body.effectiveFromDate || existing.effectiveFromDate)) {
+        res.status(400).json({ error: "End date must be on or after the start date." });
+        return;
+      }
       const structure = await prisma.feeStructure.update({
         where: { id: req.params.id },
         data: {
           ...req.body,
           effectiveFromDate: req.body.effectiveFromDate ? new Date(req.body.effectiveFromDate) : undefined,
-          effectiveToDate: req.body.effectiveToDate ? new Date(req.body.effectiveToDate) : undefined,
+          effectiveToDate: end ? new Date(end) : null,
         },
         include: { items: true },
       });
@@ -639,14 +664,6 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const structure = await prisma.feeStructure.findUnique({
         where: { id: req.params.id },
-        include: {
-          _count: {
-            select: {
-              assignments: true,
-              paymentPlans: true,
-            },
-          },
-        },
       });
       if (!structure) {
         res.status(404).json({ error: "Fee structure not found" });
@@ -656,67 +673,28 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         res.status(400).json({ error: "Cannot delete ACTIVE fee structure. Archive it first." });
         return;
       }
-      const deleted = await prisma.$transaction(async (tx) => {
-        const assignments = await tx.feeAssignment.findMany({
-          where: { feeStructureId: structure.id },
-          select: { id: true },
-        });
-        const assignmentIds = assignments.map((assignment) => assignment.id);
-        const plans = await tx.feePaymentPlan.findMany({
-          where: { feeStructureId: structure.id },
-          select: {
-            id: true,
-            installments: { select: { id: true } },
-          },
-        });
-        const installmentIds = plans.flatMap((plan) => plan.installments.map((installment) => installment.id));
-
-        // Preserve real receipts as standalone payment records before removing
-        // the generated fee assignment/payment-plan records.
-        if (assignmentIds.length > 0) {
-          await tx.feePayment.updateMany({
-            where: { assignmentId: { in: assignmentIds } },
-            data: { assignmentId: null },
-          });
-          await tx.feeAssignment.updateMany({
-            where: { id: { in: assignmentIds } },
-            data: { feePaymentId: null },
-          });
-          await tx.feeAssignment.deleteMany({ where: { id: { in: assignmentIds } } });
-        }
-
-        if (installmentIds.length > 0) {
-          await tx.feePayment.updateMany({
-            where: { installmentId: { in: installmentIds } },
-            data: { installmentId: null },
-          });
-          await tx.feeInstallment.updateMany({
-            where: { id: { in: installmentIds } },
-            data: { feePaymentId: null },
-          });
-        }
-        if (plans.length > 0) {
-          await tx.feePaymentPlan.deleteMany({ where: { id: { in: plans.map((plan) => plan.id) } } });
-        }
-
-        await tx.feeStructure.delete({ where: { id: req.params.id } });
-        return {
-          assignments: assignmentIds.length,
-          paymentPlans: plans.length,
-        };
+      const removed = await prisma.feeStructure.deleteMany({
+        where: {
+          id: structure.id, status: { not: "ACTIVE" },
+          assignments: { none: {} }, paymentPlans: { none: {} },
+        },
       });
+      if (!removed.count) {
+        res.status(409).json({ error: "Keep structures with assignments or payment plans archived to preserve their billing records." });
+        return;
+      }
       await createAuditLog(
         jwtUser.userId,
         jwtUser.email,
         "DELETE",
         "FEE_STRUCTURE",
         structure.id,
-        `Deleted fee structure: ${structure.name} (${deleted.assignments} assignments and ${deleted.paymentPlans} payment plans removed).`,
+        `Deleted fee structure: ${structure.name}`,
         req.ip,
         req.headers["user-agent"] || null
       );
 
-      res.json({ message: "Fee structure deleted", deleted });
+      res.json({ message: "Fee structure deleted" });
     } catch (err: any) {
       logger.error("Error deleting fee structure:", err);
       if (err?.code === "P2003") {
@@ -736,10 +714,17 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
+      const structure = await prisma.feeStructure.findUnique({ where: { id: req.params.id } });
+      if (!structure) { res.status(404).json({ error: "Fee structure not found" }); return; }
+      if (structure.applyToClasses && !req.body.classIds.length) {
+        res.status(400).json({ error: "Select at least one class for this fee item." });
+        return;
+      }
       const item = await prisma.feeItem.create({
         data: {
           ...req.body,
           feeStructureId: req.params.id,
+          currency: structure.currency,
           dueDate: req.body.dueDate ? new Date(req.body.dueDate) : null,
           createdById: jwtUser.userId,
           createdByName: jwtUser.email,
@@ -765,7 +750,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         where: { id: req.params.id },
         data: {
           ...req.body,
-          dueDate: req.body.dueDate ? new Date(req.body.dueDate) : undefined,
+          dueDate: req.body.dueDate === undefined ? undefined : req.body.dueDate ? new Date(req.body.dueDate) : null,
         },
       });
 
@@ -784,7 +769,13 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
-      await prisma.feeItem.delete({ where: { id: req.params.id } });
+      const removed = await prisma.feeItem.deleteMany({
+        where: { id: req.params.id, assignments: { none: {} }, feeStructure: { status: { not: "ACTIVE" } } },
+      });
+      if (!removed.count) {
+        res.status(409).json({ error: "Only unassigned items in draft or archived structures can be removed." });
+        return;
+      }
       res.json({ message: "Fee item deleted" });
     } catch (err) {
       logger.error("Error deleting fee item:", err);
@@ -801,85 +792,9 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
-      const structure = await prisma.feeStructure.findUnique({
-        where: { id: req.params.id },
-        include: { items: { where: { isActive: true } } },
-      });
-
-      if (!structure) {
-        res.status(404).json({ error: "Fee structure not found" });
-        return;
-      }
-
-      // Get applicable students
-      const students = await prisma.student.findMany({
-        where: {
-          status: "ACTIVE",
-          ...(structure.applyToBoarders && { educationLevel: { contains: "BOARDING" } }),
-        },
-        include: { class: true },
-      });
-
-      // Existing (student, item) assignments — so re-running "Assign Fees"
-      // (e.g. after adding new students) doesn't create DUPLICATE charges that
-      // would double a student's amount due in the fees overview.
-      const itemIds = structure.items.map((i) => i.id);
-      const existing = await prisma.feeAssignment.findMany({
-        where: { feeItemId: { in: itemIds } },
-        select: { studentId: true, feeItemId: true },
-      });
-      const alreadyAssigned = new Set(existing.map((e) => `${e.studentId}:${e.feeItemId}`));
-
-      // Create assignments
-      const assignments = [];
-      let skipped = 0;
-      for (const student of students) {
-        for (const item of structure.items) {
-          // Check if student meets criteria
-          if (item.classIds.length > 0 && !item.classIds.includes(student.classId || "")) continue;
-          if (item.applicableTo === "BOARDING_STUDENTS" && !student.educationLevel?.includes("BOARDING")) continue;
-          if (item.applicableTo === "DAY_STUDENTS" && student.educationLevel?.includes("BOARDING")) continue;
-
-          // Skip if this student already has this fee item assigned.
-          if (alreadyAssigned.has(`${student.id}:${item.id}`)) { skipped++; continue; }
-          alreadyAssigned.add(`${student.id}:${item.id}`);
-
-          const dueDate = item.dueDate || new Date(structure.effectiveFromDate);
-
-          const assignment = await prisma.feeAssignment.create({
-            data: {
-              studentId: student.id,
-              feeItemId: item.id,
-              feeStructureId: structure.id,
-              baseAmount: item.amount,
-              totalAmount: item.amount,
-              outstandingAmount: item.amount,
-              dueDate,
-              status: "PENDING",
-            },
-          });
-
-          assignments.push(assignment);
-        }
-      }
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "ASSIGN",
-        "FEE_STRUCTURE",
-        structure.id,
-        `Assigned fees: ${assignments.length} created, ${skipped} skipped (already assigned)`,
-        req.ip,
-        req.headers["user-agent"] || null
-      );
-
-      res.json({
-        message: `Created ${assignments.length} fee assignments${skipped ? `, skipped ${skipped} already assigned` : ""}`,
-        count: assignments.length,
-        skipped,
-      });
+      res.json(await assignStructure(prisma, req.params.id, jwtUser));
     } catch (err) {
+      if (err instanceof FinanceControlError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error assigning fees:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -901,7 +816,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
 
       const assignments = await prisma.feeAssignment.findMany({
         where,
-        include: { student: true, feeItem: true, feeStructure: true },
+        include: { student: { select: feeStudent }, feeItem: true, feeStructure: true },
         orderBy: { dueDate: 'asc' },
       });
 
@@ -912,7 +827,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
   });
 
-  app.post("/api/fee-assignments/:id/pay", authMiddleware, async (req, res) => {
+  app.post("/api/fee-assignments/:id/pay", authMiddleware, validate(schemas.feeAssignmentPayment), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!feeStructureCanManage(jwtUser.role)) {
       res.status(403).json({ error: "Forbidden" });
@@ -920,77 +835,11 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
-      const assignment = await prisma.feeAssignment.findUnique({
-        where: { id: req.params.id },
-        include: { student: true, feeItem: true },
-      });
-
-      if (!assignment) {
-        res.status(404).json({ error: "Assignment not found" });
-        return;
-      }
-      if (assignment.status === "PAID") {
-        res.status(400).json({ error: "Assignment already paid" });
-        return;
-      }
-
-      // Create FeePayment. Link it to the assignment (assignmentId) so the fees
-      // overview — which sums assignments plus ONLY orphan (assignmentId: null)
-      // payments — doesn't double-count this payment as a separate charge.
-      // Also set paidAmount so the record is internally consistent, and use the
-      // school's configured currency instead of a hard-coded "MYR".
-      const feeProfile = await prisma.schoolProfile.findFirst();
-      const payment = await prisma.feePayment.create({
-        data: {
-          studentId: assignment.studentId,
-          assignmentId: assignment.id,
-          amount: assignment.outstandingAmount,
-          paidAmount: assignment.outstandingAmount,
-          currency: feeProfile?.currency || "MYR",
-          billingMonth: assignment.dueDate.toISOString().slice(0, 7),
-          dueDate: assignment.dueDate,
-          paidDate: new Date(),
-          status: "PAID",
-          description: assignment.feeItem?.name || "Fee payment",
-          paymentMethod: req.body.paymentMethod || "OTHER",
-          notes: req.body.notes,
-          collections: {
-            create: {
-              amount: assignment.outstandingAmount,
-              currency: feeProfile?.currency || "MYR",
-              paymentDate: new Date(),
-              paymentMethod: req.body.paymentMethod || "OTHER",
-              notes: req.body.notes || null,
-            },
-          },
-        } as any,
-      });
-
-      // Update assignment
-      await prisma.feeAssignment.update({
-        where: { id: req.params.id },
-        data: {
-          feePaymentId: payment.id,
-          paidAmount: assignment.outstandingAmount,
-          outstandingAmount: 0,
-          status: "PAID",
-          paidDate: new Date(),
-        },
-      });
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "PAY",
-        "FEE_ASSIGNMENT",
-        assignment.id,
-        `Recorded payment for ${assignment.student?.preferredName}`,
-        req.ip,
-        req.headers["user-agent"] || null
-      );
-
+      const { student, ...payment } = await collectAssignment(prisma, req.params.id, jwtUser, req.body);
       res.json({ message: "Payment recorded", payment });
-    } catch (err) {
+    } catch (err: any) {
+      if (err instanceof FinanceControlError) { res.status(err.status).json({ error: err.message }); return; }
+      if (err.code === "P2002") { res.status(409).json({ error: "Payment already recorded. Refresh the assignment." }); return; }
       logger.error("Error recording payment:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -1026,9 +875,19 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
+      const { feeStructureIds, validFrom, validTo, discountType, value } = req.body;
+      if (feeStructureIds.length !== 1 || !(await prisma.feeStructure.findUnique({ where: { id: feeStructureIds[0] } }))) {
+        res.status(400).json({ error: "Select a fee structure for this discount." });
+        return;
+      }
+      if ((discountType === "PERCENTAGE" && value > 100) || (validTo && new Date(validTo) < new Date(validFrom))) {
+        res.status(400).json({ error: "Check the discount percentage and validity dates." });
+        return;
+      }
       const discount = await prisma.feeDiscount.create({
         data: {
           ...req.body,
+          feeStructureId: feeStructureIds[0],
           validFrom: new Date(req.body.validFrom),
           validTo: req.body.validTo ? new Date(req.body.validTo) : null,
           createdById: jwtUser.userId,
@@ -1052,35 +911,27 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
 
     try {
-      const plan = await prisma.feePaymentPlan.create({
-        data: {
-          ...req.body,
-          firstInstallmentDue: new Date(req.body.firstInstallmentDue),
-          agreedById: jwtUser.userId,
-          agreedByName: jwtUser.email,
-          agreedAt: new Date(),
-        },
-      });
-
-      // Create installments
-      const installments = [];
-      const installmentAmount = plan.totalAmount / plan.numberOfInstallments;
-      for (let i = 0; i < plan.numberOfInstallments; i++) {
-        const dueDate = new Date(plan.firstInstallmentDue);
-        dueDate.setMonth(dueDate.getMonth() + i);
-
-        const installment = await prisma.feeInstallment.create({
-          data: {
-            paymentPlanId: plan.id,
-            installmentNumber: i + 1,
-            amount: installmentAmount,
-            dueDate,
-            status: "DUE",
-          },
-        });
-
-        installments.push(installment);
+      const { totalAmount, numberOfInstallments, firstInstallmentDue } = req.body;
+      const total = moneyMinor(totalAmount);
+      if (total < numberOfInstallments) {
+        res.status(400).json({ error: "Each installment must be at least 0.01." });
+        return;
       }
+      const first = new Date(firstInstallmentDue);
+      const schedule = Array.from({ length: numberOfInstallments }, (_, index) => {
+        const dueDate = new Date(first);
+        dueDate.setUTCMonth(first.getUTCMonth() + index + 1, 0);
+        dueDate.setUTCDate(Math.min(first.getUTCDate(), dueDate.getUTCDate()));
+        const amount = Math.floor(total / numberOfInstallments) + (index < total % numberOfInstallments ? 1 : 0);
+        return { installmentNumber: index + 1, amount: amount / 100, dueDate, status: "DUE" as const };
+      });
+      const { installments, ...plan } = await prisma.feePaymentPlan.create({
+        data: {
+          ...req.body, firstInstallmentDue: first, agreedById: jwtUser.userId,
+          agreedByName: jwtUser.email, agreedAt: new Date(), installments: { create: schedule },
+        },
+        include: { installments: { orderBy: { installmentNumber: "asc" } } },
+      });
 
       res.status(201).json({ plan, installments });
     } catch (err) {
@@ -2048,7 +1899,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
           where,
           skip,
           take,
-          orderBy: { [safeSortBy]: safeSortOrder },
+          orderBy: [{ [safeSortBy]: safeSortOrder }, { id: "asc" }],
           include: {
             vendor: true,
             budget: true,
@@ -2059,6 +1910,10 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         prisma.expense.count({ where }),
       ]);
 
+      if (req.query.summary === "false") {
+        res.json({ data: expenses, pagination: { total, page: pageNumber, limit: take, totalPages: Math.ceil(total / take) } });
+        return;
+      }
       // Calculate totals from gross invoice amounts and actual bill-payment
       // rows. The previous status-only summary omitted tax, treated a partial
       // payment as wholly unpaid, and counted rejected/cancelled expenses.
@@ -2260,7 +2115,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         return;
       }
 
-      await prisma.expense.delete({ where: { id: req.params.id } });
+      await prisma.expense.delete({ where: { id: req.params.id, status: "DRAFT" } });
 
       await createAuditLog(
         jwtUser.userId,
@@ -2496,6 +2351,25 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
   }
 
   // ---- Vendors ----
+  async function vendorPurchases(vendorIds: string[]) {
+    const currency = (await prisma.schoolProfile.findFirst({ select: { currency: true } }))?.currency || "MYR";
+    const totals = await prisma.expense.groupBy({
+      by: ["vendorId"],
+      where: { vendorId: { in: vendorIds }, status: { in: ["APPROVED", "PARTIAL", "PAID"] }, currency },
+      _sum: { amount: true, taxAmount: true }, _count: true, _max: { expenseDate: true },
+    });
+    const byVendor = new Map(totals.map(row => [row.vendorId, row]));
+    return (id: string) => {
+      const row = byVendor.get(id);
+      return {
+        purchaseCurrency: currency,
+        totalPurchases: ((row?._sum.amount ?? 0) + (row?._sum.taxAmount ?? 0)),
+        purchaseCount: row?._count ?? 0,
+        lastPurchaseDate: row?._max.expenseDate ?? null,
+      };
+    };
+  }
+
   app.get("/api/vendors", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!expenseCanView(jwtUser.role)) {
@@ -2521,7 +2395,8 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
           _count: { select: { expenses: true } },
         },
       });
-      res.json(vendors);
+      const purchases = await vendorPurchases(vendors.map(v => v.id));
+      res.json(vendors.map(vendor => ({ ...vendor, ...purchases(vendor.id) })));
     } catch (error) {
       logger.error("Error fetching vendors:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -2537,10 +2412,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const { name, ...rest } = req.body;
 
-      // Generate vendor code
-      const year = new Date().getFullYear();
-      const vendorCount = await prisma.vendor.count();
-      const code = `VENDOR-${year}-${String(vendorCount + 1).padStart(4, '0')}`;
+      const code = `VENDOR-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
       const vendor = await prisma.vendor.create({
         data: {
@@ -2594,7 +2466,8 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
         res.status(404).json({ error: "Vendor not found" });
         return;
       }
-      res.json(vendor);
+      const purchases = await vendorPurchases([vendor.id]);
+      res.json({ ...vendor, ...purchases(vendor.id) });
     } catch (error) {
       logger.error("Error fetching vendor:", error);
       res.status(500).json({ error: "Internal server error" });
@@ -2970,15 +2843,14 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const { allocatedAmount, ...rest } = req.body;
 
-      // Generate budget code
-      const year = new Date().getFullYear();
-      const budgetCount = await prisma.budget.count({ where: { fiscalYear: parseInt(rest.fiscalYear) || year } });
-      const code = `BUDGET-${rest.fiscalYear || year}-${String(budgetCount + 1).padStart(2, '0')}`;
+      const code = `BUDGET-${rest.fiscalYear}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 
       const budget = await prisma.budget.create({
         data: {
           ...rest,
           code: rest.code?.trim() || code,
+          startDate: new Date(rest.startDate),
+          endDate: new Date(rest.endDate),
           allocatedAmount: Number(allocatedAmount),
           remainingAmount: Number(allocatedAmount),
           approvedById: jwtUser.userId,
@@ -3043,37 +2915,36 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
       return;
     }
     try {
-      const existing = await prisma.budget.findUnique({ where: { id: req.params.id } });
-      if (!existing) {
-        res.status(404).json({ error: "Budget not found" });
-        return;
-      }
-
-      const { allocatedAmount, status, ...rest } = req.body;
-      const data: any = { ...rest };
-      const nextAllocated = allocatedAmount !== undefined ? Number(allocatedAmount) : existing.allocatedAmount;
-      const nextStart = rest.startDate ? new Date(rest.startDate) : existing.startDate;
-      const nextEnd = rest.endDate ? new Date(rest.endDate) : existing.endDate;
-      if (nextEnd < nextStart) {
-        res.status(400).json({ error: "endDate must be on or after startDate" });
-        return;
-      }
-
-      if (allocatedAmount !== undefined) {
-        data.allocatedAmount = nextAllocated;
-      }
-      data.remainingAmount = nextAllocated - existing.spentAmount;
-      // EXHAUSTED and EXCEEDED are calculated from linked expenses. Only
-      // archiving/unarchiving is a manual status decision.
-      if (status === "ARCHIVED") data.status = "ARCHIVED";
-      else if (status === "ACTIVE" && existing.status === "ARCHIVED") data.status = "ACTIVE";
-
-      await prisma.budget.update({
-        where: { id: req.params.id },
-        data,
+      const budget = await financeTransaction(prisma, async tx => {
+        const existing = await tx.budget.findUnique({ where: { id: req.params.id } });
+        if (!existing) throw new FinanceControlError("Budget not found", 404);
+        const { allocatedAmount = existing.allocatedAmount, status, ...rest } = req.body;
+        const startDate = rest.startDate ? new Date(rest.startDate) : existing.startDate;
+        const endDate = rest.endDate ? new Date(rest.endDate) : existing.endDate;
+        if (endDate < startDate) throw new FinanceControlError("End date must be on or after start date.", 400);
+        const end = new Date(endDate);
+        end.setUTCHours(23, 59, 59, 999);
+        const commitments = await tx.expense.findMany({
+          where: { budgetId: existing.id, status: { in: ["APPROVED", "PAID", "PARTIAL"] } },
+          select: { amount: true, taxAmount: true, currency: true, expenseDate: true },
+        });
+        if (commitments.some(row => row.currency !== (rest.currency ?? existing.currency) || row.expenseDate < startDate || row.expenseDate > end)) {
+          throw new FinanceControlError("The budget currency and dates must cover all approved expenses.");
+        }
+        const committed = commitments.reduce((sum, row) => sum + moneyMinor(getExpenseGrossAmount(row)), 0);
+        const remaining = moneyMinor(allocatedAmount) - committed;
+        if ((rest.strictLimit ?? existing.strictLimit) && remaining < 0) {
+          throw new FinanceControlError("A strict budget cannot be less than its existing commitments.");
+        }
+        const archived = status === "ARCHIVED" || (existing.status === "ARCHIVED" && status !== "ACTIVE");
+        return tx.budget.update({
+          where: { id: existing.id },
+          data: {
+            ...rest, startDate, endDate, allocatedAmount, spentAmount: committed / 100, remainingAmount: remaining / 100,
+            status: archived ? "ARCHIVED" : remaining < 0 ? "EXCEEDED" : remaining === 0 ? "EXHAUSTED" : "ACTIVE",
+          },
+        });
       });
-      await syncBudgetSpending(existing.id);
-      const budget = await prisma.budget.findUniqueOrThrow({ where: { id: existing.id } });
 
       await createAuditLog(
         jwtUser.userId,
@@ -3088,6 +2959,8 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
 
       res.json(budget);
     } catch (error) {
+      if (error instanceof FinanceControlError) { res.status(error.status).json({ error: error.message }); return; }
+      if ((error as any)?.code === "P2002") { res.status(409).json({ error: "This budget code is already in use." }); return; }
       logger.error("Error updating budget:", error);
       res.status(500).json({ error: "Internal server error" });
     }

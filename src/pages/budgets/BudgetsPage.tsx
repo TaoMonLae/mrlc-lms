@@ -1,8 +1,10 @@
+import { RegisterResults, RegisterSummary } from '../../components/financial/RegisterTools';
+import { useFinanceFilters } from '../../hooks/useFinanceFilters';
 import { useApiList } from '../../hooks/useApiList';
 import { LoadError } from '../../components/ui/load-error';
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { Plus, Search, TrendingUp, Wallet, AlertTriangle, PieChart } from 'lucide-react';
+import { Plus, Search, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -13,8 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Progress } from '@/components/ui/progress';
+import { Card } from '@/components/ui/card';
 import { usePermissions } from '../../lib/permissions';
 import { formatMoney } from '../../lib/locale';
 import { useSettings } from '../../providers/SettingsProvider';
@@ -22,26 +23,29 @@ import { useSettings } from '../../providers/SettingsProvider';
 export default function BudgetsPage() {
   const { hasPermission } = usePermissions();
   const { systemSettings } = useSettings();
+  const { filter, change, reset } = useFinanceFilters();
   const [searchTerm, setSearchTerm] = useState('');
-  const [yearFilter, setYearFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const { data: budgets, setData: setBudgets, loading, error, reload } = useApiList<any>('/api/budgets');
+  const clearFilters = reset || searchTerm ? () => { setSearchTerm(''); reset?.(); } : undefined;
+  const yearFilter = filter('year');
+  const setYearFilter = change('year');
+  const statusFilter = filter('status');
+  const setStatusFilter = change('status');
+  const { data: budgets, loading, error, reload } = useApiList<any>('/api/budgets');
 
-  const currency = systemSettings.currency || 'MYR';
+  const currencies = [...new Set([systemSettings.currency || 'MYR', ...budgets.map(b => b.currency)])];
 
-
-
+  const currency = currencies.includes(filter('currency')) ? filter('currency') : currencies[0];
   const filteredBudgets = budgets.filter(b => {
-    const matchesSearch = b.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          (b.code && b.code.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSearch = b.name.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
+                          (b.code && b.code.toLowerCase().includes(searchTerm.trim().toLowerCase()));
     const matchesYear = yearFilter === 'ALL' || b.fiscalYear.toString() === yearFilter;
     const matchesStatus = statusFilter === 'ALL' || b.status === statusFilter;
-    return matchesSearch && matchesYear && matchesStatus;
+    return matchesSearch && matchesYear && matchesStatus && b.currency === currency;
   });
 
-  const totalAllocated = filteredBudgets.filter(b => b.currency === currency).reduce((sum, b) => sum + (b.allocatedAmount || 0), 0);
-  const totalSpent = filteredBudgets.filter(b => b.currency === currency).reduce((sum, b) => sum + (b.spentAmount || 0), 0);
-  const totalRemaining = filteredBudgets.filter(b => b.currency === currency).reduce((sum, b) => sum + (b.remainingAmount || 0), 0);
+  const totalAllocated = filteredBudgets.reduce((sum, b) => sum + (b.allocatedAmount || 0), 0);
+  const totalSpent = filteredBudgets.reduce((sum, b) => sum + (b.spentAmount || 0), 0);
+  const totalRemaining = filteredBudgets.reduce((sum, b) => sum + (b.remainingAmount || 0), 0);
   const years = Array.from(new Set(budgets.map((b) => b.fiscalYear))).sort((a, b) => b - a);
 
   const getStatusColor = (status: string) => {
@@ -70,23 +74,14 @@ export default function BudgetsPage() {
     return labels[category] || category;
   };
 
-  const getBudgetStatus = (budget: any) => {
-    if (budget.status === 'ARCHIVED') return { label: 'Archived', color: 'bg-muted' };
-    if (budget.spentAmount >= budget.allocatedAmount) return { label: 'Exhausted', color: 'bg-amber-200' };
-    if (budget.spentAmount > budget.allocatedAmount) return { label: 'Exceeded', color: 'bg-red-200' };
-    const percentUsed = (budget.spentAmount / budget.allocatedAmount) * 100;
-    if (percentUsed >= 80) return { label: 'Near Limit', color: 'bg-amber-100' };
-    return { label: 'On Track', color: 'bg-green-100' };
-  };
-
   if (error) return <LoadError title="Budgets" message={error} onRetry={reload} />;
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
+    <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Budgets</h1>
-          <p className="text-sm text-muted-foreground mt-1">Track and manage budget allocations.</p>
+          <p className="text-sm text-muted-foreground mt-1">Commitments include tax on approved, partially paid and paid expenses.</p>
         </div>
         <div className="flex gap-2 w-full sm:w-auto">
           {hasPermission('manage_budgets') && (
@@ -97,57 +92,28 @@ export default function BudgetsPage() {
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Allocated</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{formatMoney(totalAllocated, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Spent</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-amber-600">{formatMoney(totalSpent, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Remaining</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{formatMoney(totalRemaining, currency)}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Utilization</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {totalAllocated > 0 ? Math.round((totalSpent / totalAllocated) * 100) : 0}%
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <div className="flex flex-col sm:flex-row gap-4">
-        <div className="relative flex-1">
+      <RegisterSummary loading={loading} items={[
+        ['Allocated', formatMoney(totalAllocated, currency)],
+        ['Committed', formatMoney(totalSpent, currency)],
+        ['Remaining', formatMoney(totalRemaining, currency)],
+        ['Utilization', totalAllocated ? `${(totalSpent * 100 / totalAllocated).toFixed(1)}%` : '—'],
+      ]} />
+      <div className="flex flex-wrap gap-3">
+        <div className="relative min-w-48 flex-1">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
-            placeholder="Search budgets..."
+            aria-label="Search budgets" placeholder="Search budgets..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="pl-10"
           />
         </div>
+        {currencies.length > 1 && <Select value={currency} onValueChange={change('currency')}>
+          <SelectTrigger aria-label="Currency"><SelectValue /></SelectTrigger>
+          <SelectContent>{currencies.map(code => <SelectItem key={code} value={code}>{code}</SelectItem>)}</SelectContent>
+        </Select>}
         <Select value={yearFilter} onValueChange={setYearFilter}>
-          <SelectTrigger className="w-full sm:w-[120px]">
+          <SelectTrigger aria-label="Year" className="w-full sm:w-[120px]">
             <SelectValue placeholder="All Years" />
           </SelectTrigger>
           <SelectContent>
@@ -158,7 +124,7 @@ export default function BudgetsPage() {
           </SelectContent>
         </Select>
         <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger className="w-full sm:w-[140px]">
+          <SelectTrigger aria-label="Status" className="w-full sm:w-[140px]">
             <SelectValue placeholder="All Status" />
           </SelectTrigger>
           <SelectContent>
@@ -171,17 +137,17 @@ export default function BudgetsPage() {
         </Select>
       </div>
 
-      {/* Budgets Table */}
-      <Card>
+      <RegisterResults loading={loading} count={filteredBudgets.length} reset={clearFilters} scope={currency} />
+      <Card className="py-0">
         <div className="overflow-x-auto">
-          <table className="w-full">
+          <table className="finance-register">
             <thead>
               <tr className="border-b border-border">
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Budget Name</th>
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Code</th>
                 <th className="text-left py-3 px-4 text-sm font-medium text-muted-foreground">Fiscal Year</th>
                 <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Allocated</th>
-                <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Spent</th>
+                <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Committed</th>
                 <th className="text-right py-3 px-4 text-sm font-medium text-muted-foreground">Remaining</th>
                 <th className="text-center py-3 px-4 text-sm font-medium text-muted-foreground">Status</th>
                 <th className="text-center py-3 px-4 text-sm font-medium text-muted-foreground"></th>
@@ -205,41 +171,43 @@ export default function BudgetsPage() {
                   const percentUsed = budget.allocatedAmount > 0
                     ? (budget.spentAmount / budget.allocatedAmount) * 100
                     : 0;
-                  const statusInfo = getBudgetStatus(budget);
+                  const atThreshold = budget.status === 'ACTIVE' && percentUsed >= budget.alertThreshold * 100;
 
                   return (
                     <tr key={budget.id} className="border-b border-border hover:bg-muted/50">
                       <td className="py-3 px-4">
-                        <div className="font-medium text-foreground">{budget.name}</div>
+                        <Link className="font-semibold text-primary hover:underline" to={`/budgets/${budget.id}`}>{budget.name}</Link>
                         {budget.category && (
                           <Badge variant="outline" className="text-xs mt-1">
                             {getCategoryLabel(budget.category)}
                           </Badge>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-muted-foreground">
+                      <td data-label="Code" className="py-3 px-4 text-muted-foreground">
                         {budget.code || '—'}
                       </td>
-                      <td className="py-3 px-4 text-muted-foreground">
+                      <td data-label="Fiscal year" className="py-3 px-4 text-muted-foreground">
                         {budget.fiscalYear}
                       </td>
-                      <td className="py-3 px-4 text-right font-medium text-foreground">
+                      <td data-label="Allocated" className="py-3 px-4 text-right font-medium text-foreground">
                         {formatMoney(budget.allocatedAmount, budget.currency || currency)}
                       </td>
-                      <td className="py-3 px-4 text-right font-medium text-foreground">
-                        {formatMoney(budget.spentAmount, budget.currency || currency)}
+                      <td data-label="Committed" className="py-3 px-4 text-right font-medium text-foreground">
+                        <div>{formatMoney(budget.spentAmount, budget.currency || currency)}
+                          <span className="block text-xs text-muted-foreground">{percentUsed.toFixed(1)}% used</span>
+                        </div>
                       </td>
-                      <td className="py-3 px-4 text-right font-medium text-foreground">
+                      <td data-label="Remaining" className="py-3 px-4 text-right font-medium text-foreground">
                         {formatMoney(budget.remainingAmount, budget.currency || currency)}
                       </td>
-                      <td className="py-3 px-4 text-center">
-                        <Badge className={getStatusColor(budget.status)}>
-                          {budget.status}
+                      <td data-label="Status" className="py-3 px-4 text-center">
+                        <Badge className={`capitalize ${getStatusColor(atThreshold ? 'EXHAUSTED' : budget.status)}`}>
+                          {atThreshold ? 'Near limit' : budget.status.toLowerCase()}
                         </Badge>
                       </td>
                       <td className="py-3 px-4 text-center">
                         <Button aria-label={`View budget ${budget.name ?? ""}`.trim()} variant="ghost" size="sm" className="h-8 w-8 p-0" render={<Link to={`/budgets/${budget.id}`} />} nativeButton={false}>
-                            <PieChart className="h-4 w-4" />
+                            <ChevronRight className="h-4 w-4" />
                           </Button>
                       </td>
                     </tr>

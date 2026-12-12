@@ -31,7 +31,7 @@ export default function ExpenseEdit() {
   const [vendors, setVendors] = useState<any[]>([]);
   const [budgets, setBudgets] = useState<any[]>([]);
 
-  const currency = systemSettings.currency || 'MYR';
+  const [currency, setCurrency] = useState(systemSettings.currency || 'MYR');
 
   const [formData, setFormData] = useState({
     title: '',
@@ -60,7 +60,12 @@ export default function ExpenseEdit() {
       fetch('/api/budgets', { signal: controller.signal, headers: { Authorization: `Bearer ${token}` } }).then(async r => { if (!r.ok) throw new Error('Unable to load this record. Please retry.'); return r.json(); }),
     ]).then(([expenseData, vendorsData, budgetsData]) => {
       if (controller.signal.aborted) return;
+      if (expenseData.status !== 'DRAFT') {
+        navigate(`/expenses/${id}`, { replace: true });
+        return;
+      }
       if (expenseData) {
+        setCurrency(expenseData.currency);
         setFormData({
           title: expenseData.title || '',
           description: expenseData.description || '',
@@ -78,8 +83,8 @@ export default function ExpenseEdit() {
           notes: expenseData.notes || '',
         });
       }
-      setVendors(vendorsData.filter((v: any) => v.isActive) || []);
-      setBudgets(budgetsData.filter((b: any) => b.status === 'ACTIVE') || []);
+      setVendors(vendorsData.filter((v: any) => v.isActive || v.id === expenseData.vendorId) || []);
+      setBudgets(budgetsData.filter((b: any) => b.id === expenseData.budgetId || (b.status === 'ACTIVE' && b.currency === expenseData.currency)) || []);
       setLoading(false);
     }).catch(err => { if (!controller.signal.aborted) { setLoadError(err.message || 'Unable to load this record.'); setLoading(false); } });
     return () => controller.abort();
@@ -209,7 +214,7 @@ export default function ExpenseEdit() {
               <div className="space-y-2">
                 <Label htmlFor="category">Category *</Label>
                 <Select value={formData.category} onValueChange={(value) => setFormData({ ...formData, category: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="category">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -304,7 +309,7 @@ export default function ExpenseEdit() {
               <div className="space-y-2">
                 <Label htmlFor="vendor">Vendor</Label>
                 <Select value={formData.vendorId} onValueChange={(value) => setFormData({ ...formData, vendorId: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="vendor">
                     <SelectValue placeholder="Select vendor" />
                   </SelectTrigger>
                   <SelectContent>
@@ -328,7 +333,7 @@ export default function ExpenseEdit() {
             <div className="space-y-2">
               <Label htmlFor="paymentMethod">Payment Method</Label>
               <Select value={formData.paymentMethod} onValueChange={(value) => setFormData({ ...formData, paymentMethod: value })}>
-                <SelectTrigger>
+                <SelectTrigger id="paymentMethod">
                   <SelectValue placeholder="Select payment method" />
                 </SelectTrigger>
                 <SelectContent>
@@ -352,7 +357,7 @@ export default function ExpenseEdit() {
               <div className="space-y-2">
                 <Label htmlFor="budget">Budget</Label>
                 <Select value={formData.budgetId} onValueChange={(value) => setFormData({ ...formData, budgetId: value })}>
-                  <SelectTrigger>
+                  <SelectTrigger id="budget">
                     <SelectValue placeholder="Select budget" />
                   </SelectTrigger>
                   <SelectContent>

@@ -1,12 +1,14 @@
+import { RegisterResults, RegisterSummary } from '../../components/financial/RegisterTools';
+import { useFinanceFilters } from '../../hooks/useFinanceFilters';
 import { useApiList } from '../../hooks/useApiList';
 import { LoadError } from '../../components/ui/load-error';
-import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router';
-import { Plus, Search, Filter, Edit, Trash2, Users, Calendar, TrendingUp, CheckCircle2 } from 'lucide-react';
+import React, { useState } from 'react';
+import { Link } from 'react-router';
+import { Plus, Search, Edit, Trash2, Users, Calendar } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import {
   Select,
   SelectContent,
@@ -15,20 +17,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { usePermissions } from '../../lib/permissions';
-import { useSettings } from '../../providers/SettingsProvider';
-import { formatMoney } from '../../lib/locale';
 import { toast } from 'sonner';
 
 export default function FeeStructuresDashboard() {
-  const navigate = useNavigate();
   const { hasPermission } = usePermissions();
-  const { systemSettings } = useSettings();
   const { data: structures, setData: setStructures, loading, error, reload } = useApiList<any>('/api/fee-structures');
+  const { filter, change, reset } = useFinanceFilters();
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState('ALL');
+  const clearFilters = reset || searchTerm ? () => { setSearchTerm(''); reset?.(); } : undefined;
+  const statusFilter = filter('status');
+  const setStatusFilter = change('status');
+  const yearFilter = filter('year');
+  const setYearFilter = change('year');
 
-  const currency = systemSettings.currency || 'MYR';
 
 
 
@@ -55,22 +56,21 @@ export default function FeeStructuresDashboard() {
   };
 
   const filteredStructures = structures.filter(structure => {
-    const matchesSearch = structure.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         (structure.description && structure.description.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesSearch = structure.name.toLowerCase().includes(searchTerm.trim().toLowerCase()) ||
+                         (structure.description && structure.description.toLowerCase().includes(searchTerm.trim().toLowerCase()));
     const matchesStatus = statusFilter === 'ALL' || structure.status === statusFilter;
     const matchesYear = yearFilter === 'ALL' || structure.academicYear.toString() === yearFilter;
     return matchesSearch && matchesStatus && matchesYear;
   });
 
   const stats = {
-    total: structures.length,
-    active: structures.filter(s => s.status === 'ACTIVE').length,
-    thisYear: structures.filter(s => s.academicYear === new Date().getFullYear()).length,
-    totalAssignments: structures.reduce((sum, s) => sum + (s._count?.assignments || 0), 0),
+    total: filteredStructures.length,
+    active: filteredStructures.filter(row => row.status === 'ACTIVE').length,
+    thisYear: filteredStructures.filter(row => row.academicYear === new Date().getFullYear()).length,
+    totalAssignments: filteredStructures.reduce((sum, row) => sum + (row._count?.assignments || 0), 0),
   };
 
-  const currentYear = new Date().getFullYear();
-  const yearOptions = [currentYear - 1, currentYear, currentYear + 1];
+  const yearOptions = [...new Set(structures.map(row => row.academicYear))].sort((a, b) => b - a);
 
   const getStatusColor = (status: string) => {
     switch (status) {
@@ -84,72 +84,41 @@ export default function FeeStructuresDashboard() {
   if (error) return <LoadError title="Fee Structures" message={error} onRetry={reload} />;
 
   return (
-    <div className="max-w-7xl mx-auto space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Fee Structures</h1>
           <p className="text-sm text-muted-foreground">Manage fee types and academic year structures</p>
         </div>
         {hasPermission('manage_fee_structures') && (
-          <Button render={<Link to="/fee-structures/new" />} nativeButton={false}>
+          <div className="grid grid-cols-2 gap-2 sm:flex">
+            <Button variant="outline" render={<Link to="/fee-assignments" />} nativeButton={false}>Assignments</Button>
+            <Button variant="outline" render={<Link to="/fee-discounts" />} nativeButton={false}>Discounts</Button>
+            <Button className="col-span-2" render={<Link to="/fee-structures/new" />} nativeButton={false}>
               <Plus className="h-4 w-4 mr-2" />
               New Structure
             </Button>
+          </div>
         )}
       </div>
 
-      {/* Statistics Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Structures</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.total}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Active</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{stats.active}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">This Year</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.thisYear}</div>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Total Assignments</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.totalAssignments}</div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <Card>
-        <CardContent className="pt-6">
-          <div className="flex gap-4">
-            <div className="flex-1 relative">
+      <RegisterSummary loading={loading} items={[
+        ['Structures', stats.total], ['Active', stats.active],
+        ['This year', stats.thisYear], ['Assignments', stats.totalAssignments],
+      ]} />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="relative col-span-2">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Search structures..."
+                aria-label="Search fee structures" placeholder="Search structures..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="pl-10"
               />
             </div>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger aria-label="Status" className="w-full">
                 <SelectValue placeholder="Status" />
               </SelectTrigger>
               <SelectContent>
@@ -160,7 +129,7 @@ export default function FeeStructuresDashboard() {
               </SelectContent>
             </Select>
             <Select value={yearFilter} onValueChange={setYearFilter}>
-              <SelectTrigger className="w-40">
+              <SelectTrigger aria-label="Year" className="w-full">
                 <SelectValue placeholder="Academic Year" />
               </SelectTrigger>
               <SelectContent>
@@ -170,22 +139,19 @@ export default function FeeStructuresDashboard() {
                 ))}
               </SelectContent>
             </Select>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Structures Table */}
+      </div>
+      <RegisterResults count={filteredStructures.length} loading={loading} reset={clearFilters} />
       {loading ? (
         <div className="flex justify-center items-center h-64">Loading...</div>
       ) : (
-        <Card>
-          <CardContent className="p-0">
+        <Card className="py-0">
+          <CardContent className="overflow-x-auto p-0">
             {filteredStructures.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
-                No fee structures found. Create one to get started.
+                {clearFilters ? 'No structures match these filters.' : 'No fee structures yet.'}
               </div>
             ) : (
-              <table className="w-full">
+              <table className="finance-register">
                 <thead className="bg-muted/50">
                   <tr>
                     <th className="px-6 py-3 text-left text-xs font-medium text-muted-foreground uppercase">Name</th>
@@ -201,28 +167,28 @@ export default function FeeStructuresDashboard() {
                     <tr key={structure.id} className="hover:bg-muted/50">
                       <td className="px-6 py-4">
                         <div>
-                          <div className="font-medium text-foreground">{structure.name}</div>
+                          <Link className="font-semibold text-primary hover:underline" to={`/fee-structures/${structure.id}`}>{structure.name}</Link>
                           {structure.description && (
                             <div className="text-sm text-muted-foreground">{structure.description}</div>
                           )}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+                      <td data-label="Academic year" className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
                         {structure.academicYear}
                         {structure.term && ` - ${structure.term}`}
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap">
+                      <td data-label="Status" className="px-6 py-4 whitespace-nowrap">
                         <Badge className={getStatusColor(structure.status)} variant="outline">
                           {structure.status}
                         </Badge>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+                      <td data-label="Assignments" className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
                         <div className="flex items-center gap-2">
                           <Users className="h-4 w-4" />
                           {structure._count?.assignments || 0}
                         </div>
                       </td>
-                      <td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+                      <td data-label="Effective dates" className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
                         <div className="flex items-center gap-2">
                           <Calendar className="h-4 w-4" />
                           {new Date(structure.effectiveFromDate).toLocaleDateString()}
@@ -237,7 +203,7 @@ export default function FeeStructuresDashboard() {
                                 <Edit className="h-4 w-4" />
                               </Button>
                           )}
-                          {hasPermission('manage_fee_structures') && structure.status !== 'ACTIVE' && (
+                          {hasPermission('manage_fee_structures') && structure.status !== 'ACTIVE' && !structure._count?.assignments && (
                             <Button aria-label="Delete" variant="ghost" size="sm" className="text-red-600" onClick={() => handleDelete(structure.id, structure.name)}>
                               <Trash2 className="h-4 w-4" />
                             </Button>

@@ -11,6 +11,9 @@ import {
   CalendarCheck,
   FileCheck,
   Wallet,
+  ReceiptText,
+  Building2,
+  PiggyBank,
   AlertCircle,
   BarChart3,
   Settings,
@@ -198,10 +201,10 @@ export const ADMIN_NAV: AdminNavEntry[] = [
     items: [
       { title: "Financial Dashboard", url: "/financial", icon: BarChart3 },
       { title: "Fees", url: "/fees", icon: Wallet },
-      { title: "Fee Structures", url: "/fee-structures", icon: Wallet },
-      { title: "Expenses", url: "/expenses", icon: Wallet },
-      { title: "Budgets", url: "/budgets", icon: BarChart3 },
-      { title: "Vendors", url: "/vendors", icon: UserSquare2 },
+      { title: "Fee Structures", url: "/fee-structures", icon: Layers },
+      { title: "Expenses", url: "/expenses", icon: ReceiptText },
+      { title: "Budgets", url: "/budgets", icon: PiggyBank },
+      { title: "Vendors", url: "/vendors", icon: Building2 },
     ],
   },
   {
@@ -647,7 +650,7 @@ export const NAVIGATION_ITEMS: NavItem[] = [
   {
     title: "Fee Structures",
     url: "/fee-structures",
-    icon: Wallet,
+    icon: Layers,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {
@@ -659,19 +662,19 @@ export const NAVIGATION_ITEMS: NavItem[] = [
   {
     title: "Expenses",
     url: "/expenses",
-    icon: Wallet,
+    icon: ReceiptText,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {
     title: "Vendors",
     url: "/vendors",
-    icon: UserSquare2,
+    icon: Building2,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {
     title: "Budgets",
     url: "/budgets",
-    icon: BarChart3,
+    icon: PiggyBank,
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {

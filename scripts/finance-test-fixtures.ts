@@ -16,6 +16,19 @@ await db.donation.create({ data: { donorId: donor.id, donationNumber: 'QA-KIND-'
 await db.donation.create({ data: { donorId: donor.id, donationNumber: 'QA-USD-' + Date.now(), amount: 99999, status: 'RECEIVED', donationDate: new Date('2026-08-01'), currency: 'USD' } });
 const adminSession = await db.authSession.create({ data: { userId: user.id, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000) } });
 const token = jwt.sign({ userId: user.id, email: user.email, role: 'ADMIN', sessionId: adminSession.id }, 'finance-disposable-test-secret-only', { expiresIn: '2h' });
-const studentToken = jwt.sign({ userId: 'test-student', email: 'student@example.test', role: 'STUDENT' }, 'finance-disposable-test-secret-only', { expiresIn: '2h' });
-fs.writeFileSync('/tmp/mrlc-finance-fixtures.json', JSON.stringify({ token, studentToken, payable: payable.id, pending: pending.id, donor: donor.id }));
+const learner = await db.user.create({ data: { email: 'learner-' + Date.now() + '@example.test', firstName: 'Test', lastName: 'Learner', role: 'STUDENT' } });
+const student = await db.student.create({ data: { userId: learner.id, studentCode: 'TEST-' + Date.now(), preferredName: 'Test Learner', status: 'ACTIVE' } });
+const session = await db.authSession.create({ data: { userId: learner.id, expiresAt: adminSession.expiresAt } });
+const vendor = await db.vendor.create({ data: { name: 'Classroom Supplies', code: 'QA-' + Date.now(), category: 'Stationery' } });
+await db.expense.update({ where: { id: payable.id }, data: { vendorId: vendor.id } });
+const structure = await db.feeStructure.create({ data: {
+  name: 'Term fees', academicYear: 2026, status: 'ACTIVE', effectiveFromDate: new Date('2026-01-01'),
+  items: { create: { name: 'Course materials', amount: 100 } },
+}, include: { items: true } });
+const assignment = await db.feeAssignment.create({ data: {
+  feeStructureId: structure.id, feeItemId: structure.items[0].id, studentId: student.id,
+  dueDate: new Date('2026-01-01'), baseAmount: 100, totalAmount: 100, outstandingAmount: 100,
+} });
+const studentToken = jwt.sign({ userId: learner.id, email: learner.email, role: 'STUDENT', sessionId: session.id }, 'finance-disposable-test-secret-only', { expiresIn: '2h' });
+fs.writeFileSync('/tmp/mrlc-finance-fixtures.json', JSON.stringify({ token, studentToken, student: student.id, assignment: assignment.id, structure: structure.id, vendor: vendor.id, budget: budget.id, payable: payable.id, pending: pending.id, donor: donor.id }));
 await db.$disconnect(); console.log('Disposable fixtures ready');
