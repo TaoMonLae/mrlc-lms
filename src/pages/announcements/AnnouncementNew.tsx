@@ -1,28 +1,21 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { AnnouncementForm } from '@/src/components/announcements/AnnouncementForm';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Megaphone } from 'lucide-react';
 import { Link } from 'react-router';
+import type { AnnouncementFormValues } from '../../../shared/announcements';
+import { apiSend } from '../../lib/api';
 import { toast } from 'sonner';
 
 export default function AnnouncementNew() {
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(false);
 
-  const handleSubmit = async (values: any) => {
+  const handleSubmit = async (values: AnnouncementFormValues) => {
     setIsLoading(true);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch('/api/announcements', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(values),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to publish announcement');
-      }
+      await apiSend('/api/announcements', 'POST', values);
       toast.success('Announcement published successfully');
       navigate('/announcements');
     } catch (error: any) {

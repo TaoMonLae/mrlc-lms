@@ -7,7 +7,8 @@ import { consumeRecoveryCode, sessionAccountForToken } from "./lib/sessionAccess
 import { sessionSecretProblem, SESSION_SECRET_HINT } from "./lib/sessionSecret";
 import { UNKNOWN_ACCOUNT_PASSWORD_HASH, initialPasswordFor, normalizeEmail, pickLoginAccount } from "./lib/accountCredentials";
 import { PASSWORD_CHANGE_REQUIRED_CODE, isPasswordChangePendingApiRequestAllowed } from "./shared/accountAccess";
-import { announcementAudienceWhere } from "./lib/announcementAudience";
+import { announcementExpiry, createAnnouncement, changeAnnouncement } from "./shared/announcements";
+import { announcementAudienceWhere, announcementTarget } from "./lib/announcementAudience";
 import { notificationService, syncTeacherAppUpdates, type NotificationInput } from "./lib/notifications";
 import { registerNotificationRoutes } from "./notificationRoutes";
 import { canShareExam, canWriteExam, examAccess } from "./shared/examAccess";
@@ -6849,23 +6850,23 @@ async function startServer() {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
-    const { title, body, audience, classId, className, pinned, expiresAt, status } = req.body;
-    if (!title || !body) {
-      res.status(400).json({ error: "title and body are required" });
+    const parsed = createAnnouncement.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0].message });
       return;
     }
+    const { title, body, audience, classId, pinned, expiresAt, status } = parsed.data;
     try {
+      const target = await announcementTarget(prisma, jwtUser, audience, classId);
+      if (!target) {
+        res.status(400).json({ error: "Choose an available class." });
+        return;
+      }
       const announcement = await prisma.$transaction(async (tx) => {
         const announcement = await tx.announcement.create({
           data: {
-            title,
-            body,
-            audience: audience || "ALL",
-            classId: classId || null,
-            className: className || null,
-            pinned: Boolean(pinned),
-            expiresAt: expiresAt ? new Date(expiresAt) : null,
-            status: status || "ACTIVE",
+            title, body, audience, pinned, status, ...target,
+            expiresAt: announcementExpiry(expiresAt),
             createdById: jwtUser.userId,
             createdByName: jwtUser.email,
           },
@@ -6891,20 +6892,32 @@ async function startServer() {
       return;
     }
     const { id } = req.params;
-    const { title, body, audience, classId, className, pinned, expiresAt, status } = req.body;
+    const parsed = changeAnnouncement.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0].message });
+      return;
+    }
+    const { classId, expiresAt, ...changes } = parsed.data;
     try {
+      const scope = await announcementAudienceWhere(prisma, jwtUser);
+      const current = await prisma.announcement.findFirst({ where: { id, AND: [scope] } });
+      if (!current) {
+        res.status(404).json({ error: "Announcement not found" });
+        return;
+      }
+      const target = changes.audience !== undefined || classId !== undefined
+        ? await announcementTarget(prisma, jwtUser, changes.audience ?? current.audience, classId === undefined ? current.classId : classId)
+        : {};
+      if (!target) {
+        res.status(400).json({ error: "Choose an available class." });
+        return;
+      }
       const announcement = await prisma.$transaction(async (tx) => {
         const announcement = await tx.announcement.update({
-          where: { id },
+          where: { id, AND: [scope], updatedAt: current.updatedAt },
           data: {
-            ...(title !== undefined ? { title } : {}),
-            ...(body !== undefined ? { body } : {}),
-            ...(audience !== undefined ? { audience } : {}),
-            ...(classId !== undefined ? { classId: classId || null } : {}),
-            ...(className !== undefined ? { className: className || null } : {}),
-            ...(pinned !== undefined ? { pinned: Boolean(pinned) } : {}),
-            ...(expiresAt !== undefined ? { expiresAt: expiresAt ? new Date(expiresAt) : null } : {}),
-            ...(status !== undefined ? { status } : {}),
+            ...changes, ...target,
+            ...(expiresAt !== undefined ? { expiresAt: announcementExpiry(expiresAt) } : {}),
           },
         });
         await notificationService(tx, APP_URL).announcement(announcement);
@@ -6933,7 +6946,7 @@ async function startServer() {
     }
     const { id } = req.params;
     try {
-      await prisma.announcement.delete({ where: { id } });
+      await prisma.announcement.delete({ where: { id, AND: [await announcementAudienceWhere(prisma, jwtUser)] } });
       await createAuditLog(
         jwtUser.userId, jwtUser.email, "DELETE", "ANNOUNCEMENT", id,
         `Announcement ID ${id} deleted.`, req.ip, req.headers["user-agent"] || null, "SUCCESS"
@@ -11900,7 +11913,7 @@ async function startServer() {
     const type = allowedTypes.has(String(req.body?.type)) ? String(req.body.type) : "POST";
     let audience = allowedAudiences.has(String(req.body?.audience)) ? String(req.body.audience) : "SCHOOL";
     let classId = req.body?.classId ? String(req.body.classId) : null;
-    const videoLessonId = req.body?.videoLessonId ? String(req.body.videoLessonId) : null;
+    const videoLessonId = type === "VIDEO_HIGHLIGHT" && req.body?.videoLessonId ? String(req.body.videoLessonId) : null;
     const retentionDays = normaliseSocialRetentionDays(type as "POST" | "CLASS_SNAPSHOT" | "VIDEO_HIGHLIGHT", req.body?.retentionDays);
     const isCurator = canCurateSocialContent(jwtUser.role);
 
@@ -11915,6 +11928,7 @@ async function startServer() {
     if (!isCurator) { audience = "SCHOOL"; classId = null; }
     if (type === "CLASS_SNAPSHOT") audience = "CLASS";
     if (jwtUser.role === "TEACHER" && type === "VIDEO_HIGHLIGHT") audience = "CLASS";
+    if (audience !== "CLASS") classId = null;
     if (audience === "CLASS" && !classId) { res.status(400).json({ error: "Choose a class for this content" }); return; }
 
     const writtenFiles: string[] = []; // tracked for cleanup on failure
@@ -11935,7 +11949,7 @@ async function startServer() {
           res.status(403).json({ error: "Teachers can only highlight videos they uploaded" });
           return;
         }
-        if (video.classId && classId && video.classId !== classId) {
+        if (video.classId && video.classId !== classId) {
           res.status(400).json({ error: "The highlighted video is assigned to a different class" });
           return;
         }
@@ -13095,19 +13109,28 @@ async function startServer() {
 
   app.post("/api/chat/reports/:id/resolve", authMiddleware, requirePermission("manage_all"), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const action = String(req.body?.action || "DISMISSED"); // ACTIONED | DISMISSED
+    const action = req.body?.action;
+    if (action !== "ACTIONED" && action !== "DISMISSED") {
+      res.status(400).json({ error: "Choose whether to remove the message or dismiss the report." });
+      return;
+    }
     try {
-      const report = await prisma.chatMessageReport.findUnique({ where: { id: req.params.id } });
-      if (!report) { res.status(404).json({ error: "Report not found" }); return; }
-      if (action === "ACTIONED") {
-        await prisma.chatMessage.update({ where: { id: report.messageId }, data: { deletedAt: new Date() } }).catch(() => {});
-      }
-      const updated = await prisma.chatMessageReport.update({
-        where: { id: req.params.id },
-        data: { status: action === "ACTIONED" ? "ACTIONED" : "DISMISSED", reviewedById: jwtUser.userId, reviewedAt: new Date() },
+      const updated = await prisma.$transaction(async (tx) => {
+        const report = await tx.chatMessageReport.update({
+          where: { id: req.params.id, status: "OPEN" },
+          data: { status: action, reviewedById: jwtUser.userId, reviewedAt: new Date() },
+        });
+        if (action === "ACTIONED") {
+          await tx.chatMessage.update({ where: { id: report.messageId }, data: { deletedAt: new Date() } });
+        }
+        return report;
       });
       res.json(updated);
     } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2025") {
+        res.status(409).json({ error: "This report is no longer open. Refresh the reports list." });
+        return;
+      }
       logger.error("Error resolving chat report:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }

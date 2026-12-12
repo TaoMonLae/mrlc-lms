@@ -1,3 +1,4 @@
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { apiSend } from '../../lib/api';
@@ -29,6 +30,7 @@ type TabKey = typeof TABS[number][0];
 export default function CouncilPage() {
     const workspace = useCouncilData<Workspace>('/api/council/workspace');
     // The open tab lives in the URL (as copy.ai settings sections do), so refresh, back and shared links keep it.
+    const [publishedStart, setPublishedStart] = useState<string>();
     const [params, setParams] = useSearchParams();
     const tabs = TABS.filter(([key]) => key !== 'rotation' || workspace.data?.canManage);
     const requested = params.get('tab');
@@ -50,30 +52,51 @@ export default function CouncilPage() {
     const panel = (key: TabKey, content: ReactNode) => tab === key && <div role="tabpanel" id={`council-panel-${key}`} aria-labelledby={`council-tab-${key}`} tabIndex={0} className="council-panel">{content}</div>;
     return <div className="council-page"><CouncilHeader />{!workspace.data ? <LoadState error={workspace.error} retry={workspace.reload}/> : <>
     <div className="council-tabs" role="tablist" aria-label="Council workspace">{tabs.map(([key, label]) => <button type="button" role="tab" key={key} id={`council-tab-${key}`} ref={el => { refs.current[key] = el; }} aria-selected={tab === key} aria-controls={`council-panel-${key}`} tabIndex={tab === key ? 0 : -1} onKeyDown={onKeyDown} onClick={() => select(key)}>{label}</button>)}</div>
-    {panel('register', <Register workspace={workspace.data}/>)}
-    {panel('rotation', workspace.data.canManage && <RotationBuilder workspace={workspace.data} onSaved={() => { workspace.reload(); select('register'); }}/>)}
+    {panel('register', <Register workspace={workspace.data} start={publishedStart}/>)}
+    {panel('rotation', workspace.data.canManage && <RotationBuilder workspace={workspace.data} onSaved={start => { setPublishedStart(start); workspace.reload(); select('register'); }}/>)}
     {panel('council', <CouncilDirectory workspace={workspace.data} reload={workspace.reload}/>)}
   </>}</div>;
 }
-function Register({ workspace }: {
+function Register({ workspace, start }: {
+    start?: string;
     workspace: Workspace;
 }) {
-    const [from, setFrom] = useState(workspace.today);
+    const [from, setFrom] = useState(start ?? workspace.today);
     const [mine, setMine] = useState(false);
     const [plan, setPlan] = useState('');
     const [editing, setEditing] = useState<string>();
     const result = useCouncilData<Entry[]>(`/api/council/entries?from=${from}&to=${shiftDate(from, 6)}&planId=${plan}`);
     const entries = result.data?.filter(e => !mine || e.members.some(m => m.id === workspace.studentId));
-    return <section><div className="council-toolbar"><div><h2>Seven-day register</h2><p>Weekly teams, daily check-ins. Times follow Malaysia time.</p></div><div className="council-controls"><button aria-label="Previous seven days" onClick={() => setFrom(shiftDate(from, -7))}>←</button><label>From<input type="date" value={from} onChange={e => { if (e.target.value)
-        setFrom(e.target.value); }}/></label><button aria-label="Next seven days" onClick={() => setFrom(shiftDate(from, 7))}>→</button><button onClick={() => setFrom(workspace.today)}>Today</button></div></div>
-    <div className="council-controls council-filter"><label>Rotation<select value={plan} onChange={e => setPlan(e.target.value)}><option value="">All rotations</option>{workspace.plans.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label>{workspace.studentId && <label className="council-check"><input type="checkbox" checked={mine} onChange={e => setMine(e.target.checked)}/>My teams only</label>}</div>
-    <div aria-busy={result.loading}>{!entries ? <LoadState error={result.error} retry={result.reload}/> : !entries.length ? <div className="council-empty"><h3>No duties in this period</h3><p>{workspace.canManage ? 'Create a weekly rotation in Teams & rotation, or choose another date.' : 'Check another date or ask your hostel monitor about the next rotation.'}</p></div> : <div className="council-register">{entries.map(entry => {
+    const [status, setStatus] = useState('');
+    const visible = entries?.filter(entry => !status || entry.status === status);
+    const filtered = Boolean(status || mine || plan);
+    const reset = () => { setStatus(''); setMine(false); setPlan(''); };
+    const shortDate = (value: string) => new Date(value + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    return <section>
+    <div className="council-toolbar">
+        <div><h2>Seven-day register</h2><p className="council-muted">{shortDate(from)} – {shortDate(shiftDate(from, 6))} · Malaysia time</p></div>
+        <div className="council-dates">
+            <button aria-label="Previous seven days" onClick={() => setFrom(shiftDate(from, -7))}><ChevronLeft size={18}/></button>
+            <label>From<input type="date" value={from} onChange={e => { if (e.target.value) setFrom(e.target.value); }}/></label>
+            <button aria-label="Next seven days" onClick={() => setFrom(shiftDate(from, 7))}><ChevronRight size={18}/></button>
+            <button onClick={() => setFrom(workspace.today)}>Today</button>
+        </div>
+    </div>
+    <div className="council-controls council-filter">
+        <label>Rotation<select value={plan} onChange={e => setPlan(e.target.value)}><option value="">All rotations</option>{workspace.plans.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}</select></label>
+        <label>Duty status<select value={status} onChange={e => setStatus(e.target.value)}>
+            <option value="">All duties</option><option value="PENDING">Pending</option><option value="COMPLETED">Completed</option><option value="SKIPPED">Not completed</option>
+        </select></label>
+        {workspace.studentId && <label className="council-check"><input type="checkbox" checked={mine} onChange={e => setMine(e.target.checked)}/>My teams only</label>}
+        {filtered && <button onClick={reset}>Clear filters</button>}
+    </div>
+    <div aria-busy={result.loading}>{!visible ? <LoadState error={result.error} retry={result.reload}/> : !visible.length && filtered ? <div className="council-empty" role="status"><h3>No duties match these filters</h3><p>Clear the filters or choose a different week.</p></div> : !visible.length ? <div className="council-empty"><h3>No duties in this period</h3><p>{workspace.canManage ? 'Create a weekly rotation in Teams & rotation, or choose another date.' : 'Check another date or ask your hostel monitor about the next rotation.'}</p></div> : <div className="council-register">{visible.map(entry => {
                 const isMember = entry.members.some(m => m.id === workspace.studentId);
                 const reviewer = workspace.canManage && (!isMember || workspace.staff);
                 const canUpdate = entry.date <= workspace.today && (reviewer || (isMember && entry.status === 'PENDING'));
-                return <article key={entry.id} className="council-duty"><div className="council-duty-date"><time>{new Date(`${entry.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</time><span className="council-muted">{entry.dutyType === 'COOKING' ? 'Cooking' : 'Cleaning'}</span></div><div><h3>Duty {entry.dutyNumber} · {entry.dutyName}</h3><p><strong>Group {entry.groupNumber} — {entry.groupName}</strong></p><p className="council-muted">{entry.members.map(m => m.name).join(', ')}</p><details><summary>Duty instructions</summary><p>{entry.instructions || 'Ask your hostel monitor for instructions.'}</p></details>{entry.note && <p className="council-note">{entry.note}</p>}</div><div className="council-duty-status"><span className={`council-status ${entry.status.toLowerCase()}`}>{entry.status === 'COMPLETED' ? 'Completed' : entry.status === 'SKIPPED' ? 'Not completed' : 'Pending'}</span><strong>{entry.rating !== null ? `${entry.rating} / 5 points` : 'Not rated'}</strong>{entry.reviewedByName && <small>Last updated by {entry.reviewedByName}</small>}{canUpdate && <button onClick={() => setEditing(editing === entry.id ? undefined : entry.id)}>{reviewer ? 'Review duty' : 'Mark work done'}</button>}</div>{editing === entry.id && <Review entry={entry} workspace={workspace} own={isMember} onSaved={() => { setEditing(undefined); result.reload(); }}/>}</article>;
+                return <article key={entry.id} className="council-duty"><div className="council-duty-date"><time>{new Date(`${entry.date}T00:00:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</time><span className="council-muted">{entry.dutyType === 'COOKING' ? 'Cooking' : 'Cleaning'}</span></div><div><h3>Duty {entry.dutyNumber} · {entry.dutyName}</h3><p><strong>Group {entry.groupNumber} — {entry.groupName}</strong></p><p className="council-muted">{entry.members.map(m => m.name).join(', ')}</p><details><summary>Duty instructions</summary><p>{entry.instructions || 'Ask your hostel monitor for instructions.'}</p></details>{entry.note && <p className="council-note">{entry.note}</p>}</div><div className="council-duty-status"><span className={`council-status ${entry.status.toLowerCase()}`}>{entry.status === 'COMPLETED' ? 'Completed' : entry.status === 'SKIPPED' ? 'Not completed' : 'Pending'}</span><strong>{entry.rating !== null ? `${entry.rating} / 5 points` : 'Not rated'}</strong>{entry.reviewedByName && <small>Last updated by {entry.reviewedByName}</small>}{canUpdate && <button aria-expanded={editing === entry.id} onClick={() => setEditing(editing === entry.id ? undefined : entry.id)}>{reviewer ? 'Review duty' : 'Mark work done'}</button>}</div>{editing === entry.id && <Review entry={entry} workspace={workspace} own={isMember} onSaved={() => { setEditing(undefined); result.reload(); }}/>}</article>;
             })}</div>}</div>
-    <p className="council-footnote">Points are duty feedback, separate from conduct records. The 1–5 scale is a school-requested feature; the Council handbook does not define scoring criteria.</p>
+    <p className="council-footnote">Ratings of 1–5 reflect duty feedback only. They do not affect conduct records.</p>
   </section>;
 }
 function Review({ entry, workspace, own, onSaved }: {

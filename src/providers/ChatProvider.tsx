@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChatDrafts } from '../components/chat/ChatDrafts';
 import { toast } from 'sonner';
 import { apiGet, apiSend } from '../lib/api';
 
@@ -195,7 +196,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     },
   };
 
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+  return <Ctx.Provider value={value}><ChatDrafts>{children}</ChatDrafts></Ctx.Provider>;
 }
 
 export function useChat(): ChatCtx {

@@ -1,35 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import { useCommunityFilters } from '../../hooks/useCommunityFilters';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import {
-  Megaphone,
-  Plus,
-  Search,
-  Filter,
-  Pin,
-  Clock,
-  Users,
-  MoreVertical,
-  Edit,
-  Archive,
-  Calendar,
-  ChevronRight,
-  CheckCircle2,
-  Trash2,
-} from 'lucide-react';
+import { Plus, Search, Pin, MoreVertical, Edit, Archive, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { 
-  DropdownMenu, 
-  DropdownMenuContent, 
-  DropdownMenuItem, 
-  DropdownMenuTrigger 
-} from '@/components/ui/dropdown-menu';
-import { usePermissions } from '@/src/lib/permissions';
-import { format } from 'date-fns';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
+import { usePermissions } from '../../lib/permissions';
+import { apiSend } from '../../lib/api';
 import { toast } from 'sonner';
+import { audienceName, displayDate, useAnnouncements, visibility } from './announcementData';
 
-// Types
 export type AnnouncementAudience = 'ALL' | 'TEACHERS' | 'STUDENTS' | 'CLASS';
 export type AnnouncementStatus = 'ACTIVE' | 'ARCHIVED';
 
@@ -38,315 +18,122 @@ export interface Announcement {
   title: string;
   body: string;
   audience: AnnouncementAudience;
-  classId?: string;
-  className?: string; // For display
+  classId?: string | null;
+  className?: string | null;
   pinned: boolean;
-  expiresAt?: string;
-  createdById: string;
-  createdByName: string;
+  expiresAt?: string | null;
+  createdById: string | null;
+  createdByName: string | null;
   status: AnnouncementStatus;
   createdAt: string;
   updatedAt: string;
 }
 
 export default function AnnouncementsList() {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [filterAudience, setFilterAudience] = useState<AnnouncementAudience | 'ALL_FILT'>('ALL_FILT');
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [loading, setLoading] = useState(true);
-  const { isAdmin, hasPermission } = usePermissions();
-
-  const canManage = isAdmin || hasPermission('manage_announcements');
-
+  const { data, update, fallback } = useAnnouncements<Announcement[]>('/api/announcements');
+  const { isAdmin, isTeacher } = usePermissions();
+  const canManage = isAdmin || isTeacher;
+  const { params, filter, clear } = useCommunityFilters();
+  const [busy, setBusy] = useState('');
+  const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    const fetchAnnouncements = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const res = await fetch('/api/announcements', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) throw new Error('Failed to fetch announcements');
-        const data = await res.json();
-        setAnnouncements(Array.isArray(data) ? data : []);
-      } catch (error) {
-        console.error('Error fetching announcements:', error);
-        toast.error('Failed to load announcements');
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchAnnouncements();
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => window.clearInterval(timer);
   }, []);
+  const search = params.get('q') || '';
+  const query = search.trim().toLowerCase();
+  const audience = params.get('audience') || '';
+  const status = canManage ? params.get('status') || '' : '';
+  const filtered = Boolean(search || audience || status);
+  const rows = (data ?? []).filter(item => {
+    const state = visibility(item, now);
+    return (canManage || state === 'Active') && (!status || status === state)
+      && (!audience || audience === item.audience)
+      && (!query || [item.title, item.body, item.createdByName, audienceName(item)].some(field => field?.toLowerCase().includes(query)));
+  }).sort((a, b) => Number(visibility(b, now) === 'Active') - Number(visibility(a, now) === 'Active')
+    || Number(b.pinned) - Number(a.pinned) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
-  const filteredAnnouncements = announcements.filter(ann => {
-    const matchesSearch = ann.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                         ann.body.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesAudience = filterAudience === 'ALL_FILT' || ann.audience === filterAudience;
-    return matchesSearch && matchesAudience;
-  });
 
-  // Sort: Pinned first, then by createdAt desc
-  const sortedAnnouncements = [...filteredAnnouncements].sort((a, b) => {
-    if (a.pinned && !b.pinned) return -1;
-    if (!a.pinned && b.pinned) return 1;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
-
-  const now = Date.now();
-  const weekFromNow = now + 7 * 24 * 60 * 60 * 1000;
-  const activeCount = announcements.filter(a => a.status === 'ACTIVE').length;
-  const pinnedCount = announcements.filter(a => a.pinned).length;
-  const totalRecordsCount = announcements.length;
-  const expiringSoonCount = announcements.filter(a => {
-    if (!a.expiresAt || a.status !== 'ACTIVE') return false;
-    const expiresAt = new Date(a.expiresAt).getTime();
-    return expiresAt >= now && expiresAt <= weekFromNow;
-  }).length;
-
-  const handleArchive = async (id: string) => {
-    const current = announcements.find(a => a.id === id);
-    if (!current) return;
-    const nextStatus: AnnouncementStatus = current.status === 'ACTIVE' ? 'ARCHIVED' : 'ACTIVE';
+  async function change(item: Announcement, remove = false) {
+    if (busy || (remove && !window.confirm(`Permanently delete “${item.title}”?`))) return;
+    setBusy(item.id);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/announcements/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ status: nextStatus }),
-      });
-      if (!res.ok) throw new Error('Failed to update');
-      setAnnouncements(prev => prev.map(ann =>
-        ann.id === id ? { ...ann, status: nextStatus } : ann
-      ));
-      toast.success(nextStatus === 'ARCHIVED' ? 'Announcement archived' : 'Announcement restored');
-    } catch {
-      toast.error('Failed to update announcement');
-    }
-  };
-
-  const handleDelete = async (id: string) => {
-    const current = announcements.find(a => a.id === id);
-    if (!current) return;
-
-    if (!confirm(`Are you sure you want to delete "${current.title}"? This action cannot be undone.`)) {
-      return;
-    }
-
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/announcements/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Failed to delete announcement');
-
-      setAnnouncements(prev => prev.filter(ann => ann.id !== id));
-      toast.success('Announcement deleted successfully');
+      const path = `/api/announcements/${item.id}`;
+      if (remove) {
+        await apiSend(path, 'DELETE');
+        update(items => items.filter(row => row.id !== item.id));
+        toast.success('Announcement deleted');
+      } else {
+        const status = item.status === 'ACTIVE' ? 'ARCHIVED' : 'ACTIVE';
+        const saved = await apiSend<Announcement>(path, 'PUT', { status });
+        update(items => items.map(row => row.id === item.id ? saved : row));
+        if (visibility(saved, Date.now()) === 'Expired') toast.info('Restored to expired announcements. Edit the expiry date to make it visible.');
+        else toast.success(status === 'ARCHIVED' ? 'Announcement archived' : 'Announcement restored');
+      }
     } catch (error) {
-      console.error('Error deleting announcement:', error);
-      toast.error('Failed to delete announcement');
+      toast.error(error instanceof Error ? error.message : 'Could not update announcement');
+    } finally {
+      setBusy('');
     }
-  };
-
-  const getAudienceColor = (audience: AnnouncementAudience) => {
-    switch (audience) {
-      case 'ALL': return 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400';
-      case 'TEACHERS': return 'bg-lavender text-accent-purple';
-      case 'STUDENTS': return 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400';
-      case 'CLASS': return 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400';
-      default: return 'bg-muted text-foreground';
-    }
-  };
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <Megaphone className="h-6 w-6 text-aubergine-600" />
-            Announcements
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Internal school communications and broadcasts.
-          </p>
+    <div className="mx-auto max-w-5xl space-y-5 pb-16">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold">Announcements</h1>
+        {canManage && <Button render={<Link to="/announcements/new" />}><Plus/>New announcement</Button>}
+      </header>
+      <div className="grid grid-cols-2 gap-3 sm:flex">
+        <div className="relative col-span-2 min-w-0 sm:flex-[2_1_14rem]">
+          <Search className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"/>
+          <Input type="search" aria-label="Search announcements" placeholder="Search announcements" value={search} onChange={e => filter('q', e.target.value)} className="h-11 bg-card pl-10"/>
         </div>
-        {canManage && (
-          <Button render={<Link to="/announcements/new" />} className="bg-primary hover:bg-primary/90 text-primary-foreground">
-            <Plus className="mr-2 h-4 w-4" /> New Announcement
-          </Button>
-        )}
+        <select aria-label="Audience" value={audience} onChange={e => filter('audience', e.target.value)} className="h-11 min-w-0 flex-1 only-of-type:col-span-2 rounded-md border border-input bg-card px-2 text-sm">
+          <option value="">All audiences</option><option value="ALL">Everyone</option>
+          <option value="TEACHERS">Teachers</option><option value="STUDENTS">Students</option><option value="CLASS">Specific class</option>
+        </select>
+        {canManage && <select aria-label="Status" value={status} onChange={e => filter('status', e.target.value)} className="h-11 min-w-0 flex-1 only-of-type:col-span-2 rounded-md border border-input bg-card px-2 text-sm">
+          <option value="">All statuses</option><option>Active</option><option>Expired</option><option>Archived</option>
+        </select>}
       </div>
-
-      <div className="flex flex-col md:flex-row gap-4 items-center bg-card p-4 rounded-sm border border-border shadow-sm">
-        <div className="relative flex-1 w-full">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input 
-            placeholder="Search announcements..." 
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 h-10 ring-offset-aubergine-600 focus-visible:ring-aubergine-600"
-          />
+      {!data ? fallback : <>
+        <div className="flex items-center justify-between text-sm text-muted-foreground">
+          <span role="status">{rows.length} {rows.length === 1 ? 'announcement' : 'announcements'}</span>
+          {filtered && <button className="text-primary underline underline-offset-4" onClick={clear}>Clear filters</button>}
         </div>
-        <div className="flex items-center gap-2 w-full md:w-auto">
-          <Filter className="h-4 w-4 text-muted-foreground mr-1" />
-          <select 
-            className="h-10 px-3 rounded-md border border-border bg-card text-sm focus:ring-2 focus:ring-aubergine-600 outline-none flex-1 md:flex-none min-w-[140px]"
-            value={filterAudience}
-            onChange={(e) => setFilterAudience(e.target.value as any)}
-          >
-            <option value="ALL_FILT">All Audiences</option>
-            <option value="ALL">Everyone</option>
-            <option value="TEACHERS">Teachers Only</option>
-            <option value="STUDENTS">Students Only</option>
-            <option value="CLASS">Specific Class</option>
-          </select>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {sortedAnnouncements.map((ann) => (
-          <div 
-            key={ann.id} 
-            className={`group relative bg-white dark:bg-surface-indigo border rounded-sm shadow-sm hover:shadow-none transition-all duration-200 flex flex-col overflow-hidden ${
-              ann.pinned ? 'border-aubergine-200 dark:border-aubergine-900/50' : 'border-border'
-            }`}
-          >
-            {ann.pinned && (
-              <div className="absolute top-0 right-0 p-2">
-                <div className="bg-aubergine-600 text-white p-1 rounded-bl-lg rounded-tr-md shadow-sm">
-                  <Pin className="h-3 w-3 fill-current" />
+        <section aria-label="School announcements" className="divide-y divide-border rounded-lg border border-border bg-card">
+          {!rows.length && <p className="p-8 text-center">{filtered ? 'No matching announcements. Try another search or clear the filters.' : 'No announcements yet.'}</p>}
+          {rows.map(item => {
+            const state = visibility(item, now);
+            const path = `/announcements/${item.id}`;
+            return (
+              <article key={item.id} className="flex items-start gap-2 p-4 sm:p-5">
+                <div className="min-w-0 flex-1 space-y-1.5 [overflow-wrap:anywhere]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                    {item.pinned && state === 'Active' && <span className="inline-flex items-center gap-1 font-semibold text-primary"><Pin size={14}/>Pinned</span>}
+                    {state !== 'Active' && <strong>{state}</strong>}
+                    <span>{audienceName(item)}</span>
+                    <time dateTime={item.createdAt}>{displayDate(item.createdAt)}</time>
+                  </div>
+                  <h2 className="text-lg font-semibold leading-snug">
+                    <Link className="hover:text-primary hover:underline" to={path} state={{ filters: params.toString() }}>{item.title}</Link>
+                  </h2>
+                  <p className="line-clamp-2 text-sm leading-relaxed">{item.body}</p>
+                  <p className="text-sm text-muted-foreground">{item.createdByName || 'School office'}{item.expiresAt && state === 'Active' && ` · Through ${displayDate(item.expiresAt)}`}</p>
                 </div>
-              </div>
-            )}
-
-            <div className="p-5 flex-1">
-              <div className="flex items-center gap-2 mb-3">
-                <Badge variant="secondary" className={`${getAudienceColor(ann.audience)} border-none text-[11px] uppercase tracking-wider font-bold h-5`}>
-                  {ann.audience === 'CLASS' ? ann.className : ann.audience}
-                </Badge>
-                {ann.status === 'ARCHIVED' && (
-                  <Badge variant="outline" className="text-[11px] uppercase tracking-wider font-bold h-5 border-input">
-                    Archived
-                  </Badge>
-                )}
-              </div>
-              
-              <Link to={`/announcements/${ann.id}`} className="block group-hover:text-aubergine-600 transition-colors">
-                <h3 className="text-lg font-bold text-foreground line-clamp-1 mb-2">
-                  {ann.title}
-                </h3>
-              </Link>
-              
-              <p className="text-sm text-muted-foreground line-clamp-3 mb-4 leading-relaxed">
-                {ann.body}
-              </p>
-
-              <div className="flex items-center justify-between pt-4 border-t border-border text-[11px] text-muted-foreground">
-                <div className="flex items-center gap-1.5">
-                  <Clock className="h-3 w-3" />
-                  {format(new Date(ann.createdAt), 'MMM d, yyyy')}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Users className="h-3 w-3" />
-                  {ann.createdByName}
-                </div>
-              </div>
-            </div>
-
-            <div className="px-5 py-3 bg-muted/50 border-t border-border flex items-center justify-between">
-              <Button 
-                variant="ghost" 
-                size="sm" 
-                render={<Link to={`/announcements/${ann.id}`} />}
-                className="text-xs h-8 text-muted-foreground hover:text-aubergine-600"
-              >
-                Read More <ChevronRight className="ml-1 h-3 w-3" />
-              </Button>
-
-              {canManage && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger aria-label="More actions" render={<Button variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-muted-foreground" />} nativeButton={true}>
-                    <MoreVertical className="h-4 w-4" />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end" className="w-40">
-                    <DropdownMenuItem render={<Link to={`/announcements/${ann.id}/edit`} className="w-full flex items-center" />}>
-                      <Edit className="mr-2 h-4 w-4" /> Edit
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleArchive(ann.id)} className={ann.status === 'ARCHIVED' ? 'text-aubergine-600' : 'text-amber-600'}>
-                      <Archive className="mr-2 h-4 w-4" /> {ann.status === 'ARCHIVED' ? 'Unarchive' : 'Archive'}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => handleDelete(ann.id)} className="text-red-600 focus:text-red-600 focus:bg-red-50 dark:focus:bg-red-900/20">
-                      <Trash2 className="mr-2 h-4 w-4" /> Delete
-                    </DropdownMenuItem>
+                {canManage && <DropdownMenu>
+                  <DropdownMenuTrigger aria-label={`Actions for ${item.title}`} render={<Button variant="ghost" size="icon" disabled={Boolean(busy)} className="size-10"/>} nativeButton><MoreVertical/></DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem render={<Link to={path + '/edit'}/>}><Edit/>Edit</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => change(item)}><Archive/>{item.status === 'ARCHIVED' ? 'Restore' : 'Archive'}</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => change(item, true)} className="text-destructive"><Trash2/>Delete</DropdownMenuItem>
                   </DropdownMenuContent>
-                </DropdownMenu>
-              )}
-            </div>
-          </div>
-        ))}
-
-        {loading && (
-          <div className="col-span-full py-20 text-center text-muted-foreground">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary mx-auto mb-3"></div>
-            Loading announcements...
-          </div>
-        )}
-
-        {!loading && sortedAnnouncements.length === 0 && (
-          <div className="col-span-full py-20 text-center bg-card rounded-sm border border-dashed border-input">
-            <Megaphone className="h-12 w-12 text-slate-300 mx-auto mb-4" />
-            <h3 className="text-lg font-medium text-foreground">No announcements found</h3>
-            <p className="text-sm text-muted-foreground mt-1">
-              {announcements.length === 0 ? 'No announcements have been created yet.' : 'Try adjusting your search or filters.'}
-            </p>
-            {canManage && (
-              <Button render={<Link to="/announcements/new" />} variant="outline" className="mt-6">
-                Create First Announcement
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-      
-      {/* Short Summary Section */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-8">
-        <div className="bg-card p-4 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-10 w-10 bg-aubergine-100 dark:bg-aubergine-900/30 rounded-full flex items-center justify-center text-aubergine-600 dark:text-aubergine-400">
-            <Megaphone className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Total Active</p>
-            <p className="text-xl font-bold text-foreground">{activeCount}</p>
-          </div>
-        </div>
-        <div className="bg-card p-4 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-10 w-10 bg-amber-100 dark:bg-amber-900/30 rounded-full flex items-center justify-center text-amber-600 dark:text-amber-400">
-            <Pin className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Pinned</p>
-            <p className="text-xl font-bold text-foreground">{pinnedCount}</p>
-          </div>
-        </div>
-        <div className="bg-card p-4 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-10 w-10 bg-emerald-100 dark:bg-emerald-900/30 rounded-full flex items-center justify-center text-emerald-600 dark:text-emerald-400">
-            <CheckCircle2 className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Total Records</p>
-            <p className="text-xl font-bold text-foreground">{totalRecordsCount}</p>
-          </div>
-        </div>
-        <div className="bg-card p-4 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-10 w-10 bg-rose-100 dark:bg-rose-900/30 rounded-full flex items-center justify-center text-rose-600 dark:text-rose-400">
-            <Calendar className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Expiring Soon</p>
-            <p className="text-xl font-bold text-foreground">{expiringSoonCount}</p>
-          </div>
-        </div>
-      </div>
+                </DropdownMenu>}
+              </article>
+            );
+          })}
+        </section>
+      </>}
     </div>
   );
 }

@@ -21,3 +21,22 @@ export async function announcementAudienceWhere(db: Pick<PrismaClient, 'student'
   // Teachers retain access to the announcements they authored for management.
   return user.role === 'TEACHER' ? { OR: [{ createdById: user.userId }, visible] } : visible;
 }
+
+export async function announcementTarget(
+  db: Pick<PrismaClient, 'class'>,
+  user: { userId: string; role: string },
+  audience: string,
+  classId: string | null | undefined,
+) {
+  if (audience !== 'CLASS') return { classId: null, className: null };
+  if (!classId) return null;
+  const target = await db.class.findFirst({
+    where: {
+      id: classId,
+      status: { not: 'ARCHIVED' },
+      ...(user.role === 'ADMIN' ? {} : { teachers: { some: { teacher: { userId: user.userId } } } }),
+    },
+    select: { id: true, name: true },
+  });
+  return target ? { classId: target.id, className: target.name } : null;
+}

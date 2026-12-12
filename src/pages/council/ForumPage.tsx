@@ -1,5 +1,7 @@
-import { useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
+import { useCommunityFilters } from '../../hooks/useCommunityFilters';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Pin, LockKeyhole } from 'lucide-react';
 import { councilCategories } from '../../../shared/council';
 import { apiSend } from '../../lib/api';
 import { CouncilHeader, LoadState, useCouncilData, useDebounced, type Workspace } from './common';
@@ -43,23 +45,82 @@ export default function ForumPage() {
 function ForumList({ workspace }: {
     workspace: Workspace;
 }) {
-    const [category, setCategory] = useState(''), [search, setSearch] = useState(''), [page, setPage] = useState(0), [compose, setCompose] = useState(false), [reports, setReports] = useState(false), [hidden, setHidden] = useState(false);
+    const { params, filter, clear } = useCommunityFilters();
+    const category = councilCategories.find(item => item === params.get('category')) || '';
+    const search = (params.get('q') || '').slice(0, 160);
+    const page = Math.min(1000, Math.max(0, Math.floor(Number(params.get('page')) || 0)));
+    const hidden = workspace.canManage && params.get('hidden') === 'true';
+    const [compose, setCompose] = useState(false);
+    const [reports, setReports] = useState(false);
     const query = useDebounced(search.trim());
-    const result = useCouncilData<{
-        topics: Topic[];
-        count: number;
-    }>(`/api/council/forum?category=${encodeURIComponent(category)}&search=${encodeURIComponent(query)}&page=${page}&hidden=${hidden}`);
+    const result = useCouncilData<{ topics: Topic[]; count: number }>(
+        `/api/council/forum?category=${encodeURIComponent(category)}&search=${encodeURIComponent(query)}&page=${page}&hidden=${hidden}`
+    );
+    useEffect(() => {
+        const selected = document.querySelector<HTMLButtonElement>('.council-forum-layout nav [aria-pressed=true]');
+        const nav = selected?.parentElement;
+        if (selected && nav && nav.scrollWidth > nav.clientWidth) {
+            nav.scrollLeft += selected.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - selected.offsetWidth) / 2;
+        }
+    }, [category]);
     const filtered = Boolean(query || category || hidden);
-    return <><div className="council-toolbar"><label className="council-grow">Find a discussion<input type="search" placeholder="Search by title" value={search} onChange={e => { setSearch(e.target.value); setPage(0); }}/></label><button type="button" className="primary" aria-expanded={compose} onClick={() => setCompose(!compose)}>{compose ? 'Close composer' : 'Start a discussion'}</button>{workspace.staff && <button type="button" aria-expanded={reports} onClick={() => setReports(!reports)}>{reports ? 'Close reports' : 'Review reports'}</button>}</div>{compose && <TopicComposer />}{reports && <Reports />}
-  {workspace.canManage && <label className="council-check"><input type="checkbox" checked={hidden} onChange={e => { setHidden(e.target.checked); setPage(0); }}/>Show hidden discussions</label>}<div className="council-forum-layout"><aside><nav aria-label="Forum categories">{['', ...councilCategories].map(c => <button type="button" key={c} aria-current={category === c ? 'page' : undefined} onClick={() => { setCategory(c); setPage(0); }}>{c || 'All discussions'}</button>)}</nav><details><summary>Forum guidelines</summary><p>Keep conversations respectful. Do not post passwords, payment details, private cases or another student’s documents.</p><p>Use Report for harmful content. For urgent concerns, tell a trusted staff member directly.</p></details></aside><section aria-label="Discussions" aria-busy={result.loading}>{!result.data ? <LoadState error={result.error} retry={result.reload}/> : <><p className="council-muted" role="status">{result.loading ? 'Updating discussions…' : plural(result.data.count, 'discussion', 'discussions')}</p>{!result.data.topics.length && (filtered ? <div className="council-empty"><h2>{query ? `No discussions match “${query}”` : hidden ? 'No hidden discussions' : `No discussions in ${category} yet`}</h2><p>{query ? 'Check the spelling or try a shorter title word.' : 'Choose another category, or start the first discussion here.'}</p><button type="button" onClick={() => { setSearch(''); setCategory(''); setHidden(false); setPage(0); }}>Show all discussions</button></div> : <div className="council-empty"><h2>No discussions here yet</h2><p>Ask a question, share a study idea or suggest an improvement to school life.</p></div>)}{result.data.topics.map(t => <article className="council-topic-row" key={t.id}><div><p className="council-muted council-topic-meta">{t.category}{t.pinned && ' · Pinned'}{t.locked && ' · Closed'}</p><h2><Link to={`/student-forum/${t.id}`}>{t.title}</Link></h2><p className="council-muted">Started by {t.authorName} · {when(t.createdAt)}</p></div><dl className="council-topic-stats"><div><dt>Replies</dt><dd>{t._count.replies}</dd></div><div><dt>Last activity</dt><dd><time dateTime={t.updatedAt || t.createdAt}>{when(t.updatedAt || t.createdAt)}</time></dd></div></dl></article>)}<Pagination page={page} size={30} count={result.data.count} setPage={setPage}/></>}</section></div></>;
+    return <>
+        <div className="council-toolbar council-forum-tools">
+            <label className="council-grow">Find a discussion
+                <input type="search" placeholder="Search by title" maxLength={160} value={search} onChange={e => filter('q', e.target.value)}/>
+            </label>
+            <button type="button" className="primary" aria-expanded={compose} onClick={() => setCompose(!compose)}>{compose ? 'Close composer' : 'Start a discussion'}</button>
+            {workspace.staff && <button type="button" aria-expanded={reports} onClick={() => setReports(!reports)}>{reports ? 'Close reports' : 'Review reports'}</button>}
+        </div>
+        {compose && <TopicComposer initialCategory={category}/>}
+        {reports && <Reports />}
+        <div className="council-forum-layout">
+            <aside>
+                <nav aria-label="Forum categories">
+                    {['', ...councilCategories].map(c => <button type="button" key={c} aria-pressed={category === c} onClick={() => filter('category', c)}>{c || 'All discussions'}</button>)}
+                </nav>
+                {workspace.canManage && <label className="council-check"><input type="checkbox" checked={hidden} onChange={e => filter('hidden', e.target.checked ? 'true' : '')}/>Show hidden discussions</label>}
+                <details><summary>Forum guidelines</summary><p>Keep conversations respectful. Do not post passwords, payment details, private cases or another student’s documents.</p><p>Use Report for harmful content. For urgent concerns, tell a trusted staff member directly.</p></details>
+            </aside>
+            <section aria-label="Discussions" aria-busy={result.loading}>
+                {!result.data ? <LoadState error={result.error} retry={result.reload}/> : <>
+                    <div className="council-results">
+                        <span role="status">{result.loading ? 'Updating discussions…' : plural(result.data.count, 'discussion', 'discussions')}{hidden && ' · Hidden'}</span>
+                        {filtered && <button type="button" onClick={clear}>Clear filters</button>}
+                    </div>
+                    {!result.data.topics.length && (filtered || page ? <div className="council-empty">
+                        <h2>{page ? 'No more discussions' : query ? `No discussions match “${query}”` : hidden ? 'No hidden discussions' : `No discussions in ${category} yet`}</h2>
+                        <p>{query ? 'Check the spelling or try a shorter title word.' : 'Choose another category, or start the first discussion here.'}</p>
+                        <button type="button" onClick={clear}>Show all discussions</button>
+                    </div> : <div className="council-empty"><h2>No discussions here yet</h2><p>Ask a question, share a study idea or suggest an improvement to school life.</p></div>)}
+                    {result.data.topics.map(t => <article className="council-topic-row" key={t.id}>
+                        <div>
+                            <p className="council-muted council-topic-meta">{t.category}
+                                {t.pinned && <span><Pin size={14}/> Pinned</span>}
+                                {t.locked && <span><LockKeyhole size={14}/> Closed</span>}
+                            </p>
+                            <h2><Link to={{ pathname: `/student-forum/${t.id}`, search: params.toString() }}>{t.title}</Link></h2>
+                            <p className="council-muted">Started by {t.authorName} · {when(t.createdAt)}</p>
+                        </div>
+                        <dl className="council-topic-stats">
+                            <div><dt>Replies</dt><dd>{t._count.replies}</dd></div>
+                            <div><dt>Last activity</dt><dd><time dateTime={t.updatedAt || t.createdAt}>{when(t.updatedAt || t.createdAt)}</time></dd></div>
+                        </dl>
+                    </article>)}
+                    <Pagination page={page} size={30} count={result.data.count} setPage={n => filter('page', n ? String(n) : '')}/>
+                </>}
+            </section>
+        </div>
+    </>;
 }
-function TopicComposer() {
+function TopicComposer({ initialCategory }: { initialCategory: string }) {
     const navigate = useNavigate();
-    const [title, setTitle] = useState(''), [body, setBody] = useState(''), [category, setCategory] = useState<string>(councilCategories[0]);
+    const [params] = useSearchParams();
+    const [title, setTitle] = useState(''), [body, setBody] = useState(''), [category, setCategory] = useState<string>(initialCategory || councilCategories[0]);
     const [busy, setBusy] = useState(false), [error, setError] = useState('');
     return <form className="council-form council-composer" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setError(''); try {
         const topic = await apiSend<{ id: string }>('/api/council/forum', 'POST', { title, body, category });
-        navigate(`/student-forum/${topic.id}`);
+        navigate({ pathname: `/student-forum/${topic.id}`, search: params.toString() });
     }
     catch (e) {
         setError((e as Error).message);
@@ -77,11 +138,16 @@ function Discussion({ id }: {
     const [busy, setBusy] = useState(false), [error, setError] = useState(''), [posting, setPosting] = useState(false), [replyError, setReplyError] = useState('');
     const result = useCouncilData<Topic>(`/api/council/forum/${id}?page=${page}`);
     const t = result.data;
+    const [params] = useSearchParams();
+    const list = { pathname: '/student-forum', search: params.toString() };
+    useEffect(() => {
+        if (t && page && !t.replies.length) setPage(Math.max(0, Math.ceil(t._count.replies / 50) - 1));
+    }, [t, page]);
     const send = async (path: string, method: 'PATCH' | 'DELETE', data?: unknown, leave = false) => { setBusy(true); setError(''); try {
         await apiSend(path, method, data);
         setConfirmDelete(null);
         if (leave)
-            navigate('/student-forum');
+            navigate(list);
         else
             result.reload();
     }
@@ -103,7 +169,7 @@ function Discussion({ id }: {
       {confirmDelete === key && <div className="council-confirm" role="group" aria-label={`Delete your ${label}`}><p>Delete your {label}? Students will no longer see it. Staff can still review it if it was reported.</p><div className="council-controls"><button type="button" className="danger" disabled={busy} onClick={() => send(path, 'DELETE', undefined, leave)}>{busy ? 'Deleting…' : `Delete ${label}`}</button><button type="button" onClick={() => setConfirmDelete(null)}>Keep {label}</button></div></div>}
     </>;
     const byline = (post: Post) => <>{post.authorName}{post.staffAuthor && <span className="council-badge">Staff</span>}{post.mine && <span className="council-muted"> (you)</span>}</>;
-    return <section className="council-discussion"><Link to="/student-forum">← All discussions</Link>{!t ? <LoadState error={result.error} retry={result.reload}/> : <><header><p className="council-muted">{t.category}{t.pinned && ' · Pinned'}{t.locked && ' · Closed'}{t.hidden && ' · Hidden from students'}</p>{editing === 'topic' ? <TopicEditor topic={t} close={() => setEditing(null)} saved={() => { setEditing(null); result.reload(); }}/> : <><h2>{t.title}</h2><p>{byline(t)} · {when(t.createdAt)}{t.editedAt && <span className="council-muted"> · Edited</span>}</p></>}</header>{editing !== 'topic' && <div className="council-post-body">{t.body}</div>}<div className="council-controls">{!t.hidden && !t.mine && reportButton('', 'Report discussion')}{authorActions(t, 'topic', `/api/council/forum/${id}`, 'discussion', true)}{t.canModerate && <><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { pinned: !t.pinned })}>{t.pinned ? 'Unpin' : 'Pin discussion'}</button><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { locked: !t.locked })}>{t.locked ? 'Reopen replies' : 'Close replies'}</button><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { hidden: !t.hidden }, !t.hidden)}>{t.hidden ? 'Restore discussion' : 'Hide discussion'}</button></>}</div>{t.mine && !t.canDelete && <p className="council-muted council-hint">Others have replied, so this discussion can't be deleted. You can still edit it while it is open.</p>}{error && <p role="alert">{error}</p>}{reportForm('')}
+    return <section className="council-discussion"><Link to={list}>← All discussions</Link>{!t ? <LoadState error={result.error} retry={result.reload}/> : <><header><p className="council-muted">{t.category}{t.pinned && ' · Pinned'}{t.locked && ' · Closed'}{t.hidden && ' · Hidden from students'}</p>{editing === 'topic' ? <TopicEditor topic={t} close={() => setEditing(null)} saved={() => { setEditing(null); result.reload(); }}/> : <><h2>{t.title}</h2><p>{byline(t)} · {when(t.createdAt)}{t.editedAt && <span className="council-muted"> · Edited</span>}</p></>}</header>{editing !== 'topic' && <div className="council-post-body">{t.body}</div>}<div className="council-controls">{!t.hidden && !t.mine && reportButton('', 'Report discussion')}{authorActions(t, 'topic', `/api/council/forum/${id}`, 'discussion', true)}{t.canModerate && <><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { pinned: !t.pinned })}>{t.pinned ? 'Unpin' : 'Pin discussion'}</button><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { locked: !t.locked })}>{t.locked ? 'Reopen replies' : 'Close replies'}</button><button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}`, 'PATCH', { hidden: !t.hidden }, !t.hidden)}>{t.hidden ? 'Restore discussion' : 'Hide discussion'}</button></>}</div>{t.mine && !t.canDelete && <p className="council-muted council-hint">Others have replied, so this discussion can't be deleted. You can still edit it while it is open.</p>}{error && <p role="alert">{error}</p>}{reportForm('')}
   <h3>{plural(t._count.replies, 'reply', 'replies')}</h3>{t.replies.map(r => <article className="council-reply" key={r.id}><p><strong>{byline(r)}</strong>{r.hidden && <span> · Hidden</span>}<span className="council-muted"> · {when(r.createdAt)}{r.editedAt && ' · Edited'}</span></p>{editing === r.id ? <ReplyEditor topicId={id} reply={r} close={() => setEditing(null)} saved={() => { setEditing(null); result.reload(); }}/> : <div className="council-post-body">{r.body}</div>}<div className="council-controls">{!r.hidden && !t.hidden && !r.mine && reportButton(r.id, 'Report reply')}{authorActions(r, r.id, `/api/council/forum/${id}/replies/${r.id}`, 'reply')}{r.canModerate && <button type="button" disabled={busy} onClick={() => send(`/api/council/forum/${id}/replies/${r.id}`, 'PATCH', { hidden: !r.hidden })}>{r.hidden ? 'Restore reply' : 'Hide reply'}</button>}</div>{reportForm(r.id)}</article>)}<Pagination page={page} size={50} count={t._count.replies} setPage={setPage}/>
   {t.locked || t.hidden ? <p className="council-notice">This discussion is closed to new replies.</p> : <form className="council-form" onSubmit={async (e) => { e.preventDefault(); setPosting(true); setReplyError(''); try {
             await apiSend(`/api/council/forum/${id}/replies`, 'POST', { body: reply });
@@ -119,7 +185,7 @@ function Discussion({ id }: {
         }
         finally {
             setPosting(false);
-        } }}><label>Add your reply<textarea required rows={4} maxLength={4000} value={reply} aria-invalid={replyError ? true : undefined} aria-describedby={replyError ? 'council-reply-error' : undefined} onChange={e => setReply(e.target.value)}/></label>{replyError && <p role="alert" id="council-reply-error">{replyError}</p>}<button className="primary" disabled={posting}>{posting ? 'Posting…' : 'Post reply'}</button></form>}</>}</section>;
+        } }}><label>Add your reply<textarea required rows={4} readOnly={posting} maxLength={4000} value={reply} aria-invalid={replyError ? true : undefined} aria-describedby={replyError ? 'council-reply-error' : undefined} onChange={e => setReply(e.target.value)}/></label>{replyError && <p role="alert" id="council-reply-error">{replyError}</p>}<button className="primary" disabled={posting || !reply.trim()}>{posting ? 'Posting…' : 'Post reply'}</button></form>}</>}</section>;
 }
 function useSave(path: string, saved: () => void) {
     const [busy, setBusy] = useState(false), [error, setError] = useState('');

@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import * as z from 'zod';
+import { announcementFormSchema, type AnnouncementFormValues } from '../../../shared/announcements';
+import { schoolDateKey } from '../../../shared/schoolTime';
+import { apiGet } from '../../lib/api';
 import { 
   Form, 
   FormControl, 
@@ -24,27 +26,8 @@ import {
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Pin, Users, Calendar, AlertTriangle, ShieldCheck, Clock } from 'lucide-react';
-import { Announcement, AnnouncementAudience } from '@/src/pages/announcements/AnnouncementsList';
-
-const announcementSchema = z.object({
-  title: z.string().min(5, 'Title must be at least 5 characters').max(100),
-  body: z.string().min(10, 'Body must be at least 10 characters').max(2000),
-  audience: z.enum(['ALL', 'TEACHERS', 'STUDENTS', 'CLASS'] as const),
-  classId: z.string().optional(),
-  pinned: z.boolean(),
-  expiresAt: z.string().optional(),
-});
-
-type AnnouncementFormValues = {
-  title: string;
-  body: string;
-  audience: 'ALL' | 'TEACHERS' | 'STUDENTS' | 'CLASS';
-  classId?: string;
-  pinned: boolean;
-  expiresAt?: string;
-};
+import { Pin, Users, Calendar, AlertTriangle, Clock } from 'lucide-react';
+import type { Announcement } from '@/src/pages/announcements/AnnouncementsList';
 
 interface AnnouncementFormProps {
   initialData?: Announcement;
@@ -56,38 +39,51 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
   const navigate = useNavigate();
   const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
   const form = useForm<AnnouncementFormValues>({
-    resolver: zodResolver(announcementSchema),
+    resolver: zodResolver(announcementFormSchema),
     defaultValues: {
       title: initialData?.title || '',
       body: initialData?.body || '',
       audience: initialData?.audience || 'ALL',
       classId: initialData?.classId || '',
       pinned: initialData?.pinned || false,
-      expiresAt: initialData?.expiresAt?.split('T')[0] || '',
+      expiresAt: initialData?.expiresAt ? schoolDateKey(new Date(initialData.expiresAt)) : '',
     },
   });
 
   const watchAudience = form.watch('audience');
 
+  const [classState, setClassState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [retry, setRetry] = useState(0);
+
   useEffect(() => {
     if (watchAudience !== 'CLASS') return;
-    const token = sessionStorage.getItem('auth_token');
-    fetch('/api/classes', { headers: { Authorization: `Bearer ${token}` } })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data) => {
-        if (!Array.isArray(data)) return;
-        setClasses(data.map((item: any) => ({ id: item.id, name: item.name || item.code || item.id })));
+    const controller = new AbortController();
+    setClassState('loading');
+    apiGet<{ id: string; name: string }[]>('/api/classes', { signal: controller.signal, timeoutMs: 15000 })
+      .then(rows => {
+        if (controller.signal.aborted) return;
+        setClasses(rows);
+        setClassState('ready');
       })
-      .catch(() => setClasses([]));
-  }, [watchAudience]);
+      .catch(() => { if (!controller.signal.aborted) setClassState('error'); });
+    return () => controller.abort();
+  }, [watchAudience, retry]);
+
+  function submit(values: AnnouncementFormValues) {
+    if (values.audience === 'CLASS' && !classes.some(row => row.id === values.classId)) {
+      form.setError('classId', { message: 'Choose an available class.' });
+      return;
+    }
+    onSubmit({ ...values, classId: values.audience === 'CLASS' ? values.classId : '' });
+  }
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-8">
+      <form onSubmit={form.handleSubmit(submit)} className="space-y-8">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Main Content */}
           <div className="lg:col-span-2 space-y-6">
-            <Card className="border-border shadow-sm">
+            <Card className="border-border shadow-none">
               <CardContent className="pt-6 space-y-4">
                 <FormField
                   control={form.control}
@@ -97,7 +93,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                       <FormLabel className="text-foreground font-semibold">Title</FormLabel>
                       <FormControl>
                         <Input 
-                          placeholder="e.g., Annual Sports Day 2025" 
+                          placeholder="e.g., Annual Sports Day"
                           {...field} 
                           className="h-12 text-lg font-medium ring-offset-aubergine-600 focus-visible:ring-aubergine-600"
                         />
@@ -119,7 +115,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                       <FormControl>
                         <Textarea 
                           placeholder="Write your announcement details here..." 
-                          className="min-h-[250px] resize-none focus-visible:ring-aubergine-600 text-base leading-relaxed"
+                          className="min-h-44 resize-y focus-visible:ring-aubergine-600 text-base leading-relaxed"
                           {...field} 
                         />
                       </FormControl>
@@ -133,7 +129,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
               </CardContent>
             </Card>
 
-            <div className="bg-amber-50 dark:bg-amber-900/10 border-l-4 border-amber-400 p-4 rounded-r-lg flex gap-3">
+            <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-400 p-4 rounded-md flex gap-3">
               <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
               <div className="text-xs text-amber-800 dark:text-amber-400 leading-relaxed">
                 <p className="font-bold mb-1 uppercase tracking-wider">Communication Policy</p>
@@ -144,7 +140,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
 
           {/* Sidebar Settings */}
           <div className="space-y-6">
-            <Card className="border-border shadow-sm overflow-hidden">
+            <Card className="border-border shadow-none overflow-hidden">
               <div className="bg-muted/50 px-4 py-3 border-b border-border">
                 <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
                   <Users className="h-4 w-4 text-aubergine-600" />
@@ -168,7 +164,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
-                          <SelectItem value="ALL">Everyone (Public)</SelectItem>
+                          <SelectItem value="ALL">Everyone at school</SelectItem>
                           <SelectItem value="TEACHERS">Teachers Only</SelectItem>
                           <SelectItem value="STUDENTS">Students Only</SelectItem>
                           <SelectItem value="CLASS">Specific Class</SelectItem>
@@ -186,7 +182,9 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>Select Class</FormLabel>
-                        <Select onValueChange={field.onChange} value={field.value || ""}>
+                        {classState === 'error' && <p role="alert">Classes could not load. <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Try again</button></p>}
+                        {classState === 'ready' && !classes.length && <p role="status">No active classes available.</p>}
+                        <Select disabled={classState !== 'ready'} onValueChange={field.onChange} value={field.value || ""}>
                           <FormControl>
                             <SelectTrigger>
                               <SelectValue placeholder="Choose a class" />
@@ -206,7 +204,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
               </CardContent>
             </Card>
 
-            <Card className="border-border shadow-sm overflow-hidden">
+            <Card className="border-border shadow-none overflow-hidden">
               <div className="bg-muted/50 px-4 py-3 border-b border-border">
                 <h3 className="text-sm font-bold text-foreground flex items-center gap-2">
                   <Clock className="h-4 w-4 text-aubergine-600" />
@@ -218,7 +216,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                   control={form.control}
                   name="pinned"
                   render={({ field }) => (
-                    <FormItem className="flex items-center justify-between rounded-lg border border-border p-3 shadow-sm">
+                    <FormItem className="flex items-center justify-between rounded-lg border border-border p-3 shadow-none">
                       <div className="space-y-0.5">
                         <FormLabel className="text-sm flex items-center gap-2">
                           <Pin className="h-3 w-3" />
@@ -252,7 +250,7 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
                         <Input type="date" {...field} />
                       </FormControl>
                       <FormDescription className="text-[11px]">
-                        Announcement will be archived after this date.
+                        Visible through this date in Malaysia time.
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
@@ -281,10 +279,6 @@ export function AnnouncementForm({ initialData, onSubmit, isLoading }: Announcem
               </Button>
             </div>
             
-            <div className="pt-4 flex items-center justify-center gap-2 text-muted-foreground text-[11px] uppercase font-bold tracking-widest">
-              <ShieldCheck className="h-3 w-3" />
-              Secure School Broadcast
-            </div>
           </div>
         </div>
       </form>

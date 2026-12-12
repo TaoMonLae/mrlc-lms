@@ -24,7 +24,9 @@
 .school-sidebar .school-nav-child span { font-size:12px; font-weight:400; }
 .school-sidebar .school-nav-child svg { width:14px; height:14px; color:#88a4b6; }
 .school-sidebar .school-nav-child:hover { background:#ffffff09; color:white; }
-.school-sidebar .school-nav-child[data-active="true"] svg { color:var(--sidebar-primary); }
+.school-sidebar .school-nav-child[aria-current="page"] { color:var(--sidebar-accent-foreground); }
+.school-sidebar .school-nav-child[aria-current="page"] span { font-weight:600; }
+.school-sidebar .school-nav-child[aria-current="page"] svg { color:currentColor; }
 .school-sidebar :is(.school-nav-row,.school-nav-child,.school-nav-heading button):focus-visible { outline:2px solid var(--sidebar-ring); outline-offset:2px; box-shadow:none; }
 .school-nav-count { margin-left:auto; padding:1px 5px; border-radius:4px; background:var(--sidebar-accent); color:#e9f6fc; font-size:10px!important; }
 .school-nav-unread-dot { position:absolute; top:5px; right:5px; width:6px; height:6px; background:var(--sidebar-ring); border-radius:50%; }

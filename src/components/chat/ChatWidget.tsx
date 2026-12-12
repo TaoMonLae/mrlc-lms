@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router';
 import { MessageSquare, X, ArrowLeft, Send, Maximize2, Camera, Clock, Download, Pin } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { useChatDraft } from './ChatDrafts';
 import { UserAvatar } from '@/components/ui/user-avatar';
 import { format, isToday } from 'date-fns';
 import { toast } from 'sonner';
@@ -42,7 +43,7 @@ export default function ChatWidget() {
   const [conversations, setConversations] = useState<ConvSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConvDetail | null>(null);
-  const [draft, setDraft] = useState('');
+  const { draft, setDraft } = useChatDraft(activeId);
   const [sending, setSending] = useState(false);
   const [showPinned, setShowPinned] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -67,7 +68,13 @@ export default function ChatWidget() {
         apiSend(`/api/chat/conversations/${id}/read`, 'POST').catch(() => {});
         setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
       }
-    } catch { /* ignore */ }
+    } catch {
+      if (activeIdRef.current === id) {
+        activeIdRef.current = null;
+        setActiveId(null);
+        toast.error('Could not open this conversation. Try again.');
+      }
+    }
   }
 
   // A slower/older response for a thread the user has since navigated away
@@ -133,7 +140,7 @@ export default function ChatWidget() {
       loadList();
     } catch (err: any) {
       toast.error(err.message || 'Could not send message');
-      if (activeIdRef.current === conversationId) setDraft(originalDraft);
+      setDraft(originalDraft);
     } finally { setSending(false); }
   }
 
@@ -194,7 +201,7 @@ export default function ChatWidget() {
   }
 
   return (
-    <div className="fixed inset-x-3 bottom-3 z-50 flex h-[75vh] max-h-[560px] flex-col overflow-hidden rounded-sm border border-border bg-card shadow-[8px_8px_0_color-mix(in_srgb,var(--foreground)_14%,transparent)] sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-96">
+    <div className="fixed inset-x-3 bottom-3 z-50 flex h-[75vh] max-h-[560px] flex-col overflow-hidden rounded-sm border border-border bg-card shadow-lg sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-96">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <div className="flex items-center gap-2">
           {activeId && <button aria-label="Back" onClick={() => { setActiveId(null); setDetail(null); }} className="text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" /></button>}
@@ -212,7 +219,7 @@ export default function ChatWidget() {
           </span>
         </div>
         <div className="flex items-center gap-1">
-          <Link to={activeId ? `/chat` : '/chat'} title="Open full chat" className="text-muted-foreground hover:text-muted-foreground"><Maximize2 className="h-4 w-4" /></Link>
+          <Link to="/chat" state={{ conversationId: activeId }} onClick={() => setOpen(false)} aria-label="Open full chat" title="Open full chat" className="text-muted-foreground hover:text-muted-foreground"><Maximize2 className="h-4 w-4" /></Link>
           <button onClick={() => setOpen(false)} aria-label="Close chat" className="text-muted-foreground hover:text-muted-foreground"><X className="h-4 w-4" /></button>
         </div>
       </div>
@@ -312,7 +319,7 @@ export default function ChatWidget() {
             <div className="flex items-center gap-1 border-t border-border p-2">
               <Button aria-label="Camera (disappears in 24h)" variant="ghost" size="icon" className="h-9 w-9 shrink-0" title="Camera (disappears in 24h)" onClick={() => setCamera(true)} disabled={sending}><Camera className="h-4 w-4 text-muted-foreground" /></Button>
               <StickerPicker onSelect={sendSticker} />
-              <Input value={draft} maxLength={5000} onChange={(e) => { setDraft(e.target.value); if (e.target.value.trim() && activeId) sendTyping(activeId); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Type a message…" className="h-9" disabled={sending} />
+              <Textarea rows={1} aria-label="Message" value={draft} maxLength={5000} onChange={(e) => { setDraft(e.target.value); if (e.target.value.trim() && activeId) sendTyping(activeId); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} placeholder="Type a message…" className="min-h-10 max-h-28 min-w-0 resize-none" disabled={sending} />
               <Button aria-label="Send message" size="icon" className="h-9 w-9 shrink-0" onClick={send} disabled={sending || !draft.trim()}>{sending ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" /> : <Send className="h-4 w-4" />}</Button>
             </div>
           )}

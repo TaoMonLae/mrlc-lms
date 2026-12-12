@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import {
-  Sparkles, Image as ImageIcon, Camera, Heart, MessageCircle, Send, Trash2,
+  Image as ImageIcon, Camera, MessageCircle, Send, Trash2,
   Clock, X, Loader2, Flag, Pencil, Check, ShieldAlert, GraduationCap,
   PlayCircle, Users, School, BriefcaseBusiness,
   ThumbsUp, ChevronLeft, ChevronRight, Plus,
@@ -23,8 +23,6 @@ import { apiGet, apiSend, authHeaders, qs } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import { useSocial } from '../../providers/SocialProvider';
 import CameraCapture from '../../components/CameraCapture';
-import { useTheme } from '../../components/theme-provider';
-import Lightfall from '@/components/Lightfall';
 
 type PostType = 'POST' | 'CLASS_SNAPSHOT' | 'VIDEO_HIGHLIGHT';
 type Audience = 'SCHOOL' | 'CLASS' | 'STAFF';
@@ -147,7 +145,6 @@ const MAX_PHOTOS = 8;
 
 export default function SocialSpace() {
   const { user } = useAuth();
-  const { theme } = useTheme();
   const { markSeen } = useSocial();
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
@@ -164,6 +161,7 @@ export default function SocialSpace() {
   // Full-screen image viewer: { postId, index } | null.
   const [lightbox, setLightbox] = useState<{ postId: string; index: number } | null>(null);
   // Which post's reaction picker is open (long-press / hover trigger).
+  const [reacting, setReacting] = useState<Record<string, boolean>>({});
   const [reactionPicker, setReactionPicker] = useState<string | null>(null);
 
   const [composerType, setComposerType] = useState<PostType>('POST');
@@ -190,25 +188,22 @@ export default function SocialSpace() {
   const [openReportCount, setOpenReportCount] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const requestRef = useRef(0);
-  // Lightfall is expensive (full-screen WebGL). Pause it whenever the tab is
-  // hidden or the feed scrolls out of view, so it stops stealing CPU/GPU.
-  const [lightfallPaused, setLightfallPaused] = useState(false);
-  const feedRef = useRef<HTMLDivElement>(null);
+  const [feedError, setFeedError] = useState(false);
+  const [reportError, setReportError] = useState(false);
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const fetching = useRef(false);
+  const [optionsError, setOptionsError] = useState(false);
 
   const addPhotos = useCallback((files: File[]) => {
-    const next = files
-      .filter((file) => file.type === 'image/jpeg' || file.type === 'image/png' || file.type === 'image/webp')
-      .map((file) => ({ id: `${file.name}-${file.size}-${file.lastModified}-${Math.random().toString(36).slice(2)}`, blob: file, url: URL.createObjectURL(file) }));
-    if (!next.length) return;
-    setPhotos((prev) => {
-      const room = MAX_PHOTOS - prev.length;
-      if (room <= 0) { toast.error(`A post can have at most ${MAX_PHOTOS} photos`); return prev; }
-      const accepted = next.slice(0, room);
-      if (next.length > room) toast.error(`Only ${room} more photo${room === 1 ? '' : 's'} fit (max ${MAX_PHOTOS})`);
-      const merged = [...prev, ...accepted];
-      photosRef.current = merged;
-      return merged;
-    });
+    const usable = files.filter(file => ['image/jpeg', 'image/png', 'image/webp'].includes(file.type));
+    const room = MAX_PHOTOS - photosRef.current.length;
+    if (usable.length < files.length) toast.error('Choose JPEG, PNG or WebP images.');
+    if (usable.length > room) toast.error(`A post can have at most ${MAX_PHOTOS} photos.`);
+    const additions = usable.slice(0, room).map(file => ({
+      id: crypto.randomUUID(), blob: file, url: URL.createObjectURL(file),
+    }));
+    photosRef.current = [...photosRef.current, ...additions];
+    setPhotos(photosRef.current);
   }, []);
 
   const removePhoto = useCallback((id: string) => {
@@ -245,12 +240,20 @@ export default function SocialSpace() {
   }, []);
 
   const load = useCallback(async (replace = false) => {
+    if (!replace && (fetching.current || document.hidden)) return;
+    fetching.current = true;
     const requestId = ++requestRef.current;
+    if (replace) {
+      setLoading(true);
+      setLoadingMore(false);
+      hasLoadedMoreRef.current = false;
+    }
     try {
       const data = await apiGet<{ posts: Array<Omit<Post, 'comments' | 'commentsLoaded' | 'commentsLoading' | 'commentsNextCursor'>>; nextCursor: string | null }>(
-        `/api/social${qs({ type: activeType, limit: String(PAGE_SIZE) })}`
+        `/api/social${qs({ type: activeType, limit: String(PAGE_SIZE) })}`, { timeoutMs: 15000 }
       );
       if (requestId !== requestRef.current) return;
+      setFeedError(false);
       const incoming = data.posts.map(normalisePost).filter((p) => !isExpired(p));
       setPosts((previous) => {
         if (replace) return incoming;
@@ -259,49 +262,46 @@ export default function SocialSpace() {
         const refreshed = incoming.map((post) => preserveLoadedComments(post, previousById.get(post.id)));
         // Drop anything that has since expired, even if it fell out of the
         // latest page (keeps the feed tidy without waiting for a poll).
-        const retained = previous.filter((post) => !incomingIds.has(post.id) && !isExpired(post));
+        const oldest = incoming.at(-1);
+        const retained = hasLoadedMoreRef.current && data.nextCursor && oldest ? previous.filter(post =>
+          !incomingIds.has(post.id) && !isExpired(post) &&
+          (post.createdAt < oldest.createdAt || (post.createdAt === oldest.createdAt && post.id < oldest.id))
+        ) : [];
         return [...refreshed, ...retained];
       });
-      if (replace || !hasLoadedMoreRef.current) setNextCursor(data.nextCursor);
-      await markSeen();
-    } catch (err: any) {
-      if (replace) toast.error(err.message || 'Could not load Social Space');
+      if (replace || !hasLoadedMoreRef.current || !data.nextCursor) setNextCursor(data.nextCursor);
+      if (!document.hidden) void markSeen();
+    } catch {
+      if (requestId === requestRef.current) setFeedError(true);
     } finally {
-      if (requestId === requestRef.current) setLoading(false);
+      if (requestId === requestRef.current) {
+        fetching.current = false;
+        setLoading(false);
+      }
     }
   }, [activeType, markSeen]);
 
-  // Don't blank the feed on tab switch: keep showing the previous tab's posts
-  // until the new ones arrive (just show a loading bar) so there's no flash.
   useEffect(() => {
     let active = true;
     setLoading(true);
-    hasLoadedMoreRef.current = false;
+    setPosts([]);
+    setNextCursor(null);
+    setFeedError(false);
+    setLightbox(null);
+    setReactionPicker(null);
+    setOpenComments({});
     const start = async () => {
-      try { await apiSend('/api/social/media-session', 'POST', {}); } catch { /* feed error will surface if auth is invalid */ }
+      try { await apiSend('/api/social/media-session', 'POST', {}); } catch {}
       if (active) await load(true);
     };
-    start();
-    const timer = window.setInterval(() => { if (active) load(false); }, 20_000);
-    return () => { active = false; window.clearInterval(timer); requestRef.current += 1; };
-  }, [activeType]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Pause Lightfall when the tab is hidden or the feed scrolls offscreen.
-  useEffect(() => {
-    const onVis = () => setLightfallPaused(document.hidden);
-    onVis();
-    document.addEventListener('visibilitychange', onVis);
-    const feed = feedRef.current;
-    let io: IntersectionObserver | null = null;
-    if (feed && 'IntersectionObserver' in window) {
-      io = new IntersectionObserver((entries) => setLightfallPaused(!entries[0]?.isIntersecting), { threshold: 0 });
-      io.observe(feed);
-    }
+    void start();
+    const timer = window.setInterval(() => load(false), 20_000);
     return () => {
-      document.removeEventListener('visibilitychange', onVis);
-      io?.disconnect();
+      active = false;
+      window.clearInterval(timer);
+      requestRef.current += 1;
     };
-  }, []);
+  }, [load]);
 
   // Close the reaction picker on outside click / Escape.
   useEffect(() => {
@@ -316,12 +316,15 @@ export default function SocialSpace() {
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
   }, [reactionPicker]);
 
-  useEffect(() => {
-    if (!canCurate) return;
-    apiGet<ComposerOptions>('/api/social/composer-options').then(setOptions).catch(() => {});
-  }, [canCurate]);
+  function loadOptions() {
+    setOptionsError(false);
+    apiGet<ComposerOptions>('/api/social/composer-options').then(setOptions).catch(() => setOptionsError(true));
+  }
+  useEffect(() => { if (canCurate) loadOptions(); }, [canCurate]);
 
   useEffect(() => {
+    setClassId('');
+    setVideoLessonId('');
     if (composerType === 'CLASS_SNAPSHOT') {
       setAudience('CLASS');
       setRetentionDays('30');
@@ -332,17 +335,17 @@ export default function SocialSpace() {
     } else {
       setAudience('SCHOOL');
       setRetentionDays('1');
-      setVideoLessonId('');
     }
   }, [composerType, isTeacher, clearPhotos]);
 
   async function loadMore() {
     if (!nextCursor || loadingMore) return;
-    const requestId = ++requestRef.current; // guard against a concurrent poll stomping results
+    fetching.current = true;
+    const requestId = ++requestRef.current;
     setLoadingMore(true);
     try {
       const data = await apiGet<{ posts: Array<Omit<Post, 'comments' | 'commentsLoaded' | 'commentsLoading' | 'commentsNextCursor'>>; nextCursor: string | null }>(
-        `/api/social${qs({ type: activeType, limit: String(PAGE_SIZE), cursor: nextCursor })}`
+        `/api/social${qs({ type: activeType, limit: String(PAGE_SIZE), cursor: nextCursor })}`, { timeoutMs: 15000 }
       );
       if (requestId !== requestRef.current) return;
       setPosts((previous) => {
@@ -354,16 +357,19 @@ export default function SocialSpace() {
     } catch (err: any) {
       toast.error(err.message || 'Could not load more posts');
     } finally {
-      if (requestId === requestRef.current) setLoadingMore(false);
+      if (requestId === requestRef.current) { fetching.current = false; setLoadingMore(false); }
     }
   }
 
   async function loadReports() {
+    setReportsLoading(true);
+    setReportError(false);
     try {
       const data = await apiGet<Report[]>('/api/social/reports?status=OPEN');
       setReports(data);
       setOpenReportCount(data.length);
-    } catch { /* moderation panel is non-critical to the feed */ }
+    } catch { setReportError(true); }
+    finally { setReportsLoading(false); }
   }
   useEffect(() => { if (isAdmin) loadReports(); }, [isAdmin]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -373,6 +379,7 @@ export default function SocialSpace() {
   }
 
   async function submit() {
+    if (posting) return;
     if (composerType === 'POST' && !body.trim() && photos.length === 0) { toast.error('Add a photo or some text'); return; }
     if (composerType === 'CLASS_SNAPSHOT' && photos.length === 0) { toast.error('Add a photo for the class snapshot'); return; }
     if ((composerType === 'CLASS_SNAPSHOT' || audience === 'CLASS') && !classId) { toast.error('Choose a class'); return; }
@@ -384,8 +391,8 @@ export default function SocialSpace() {
       fd.append('audience', audience);
       fd.append('retentionDays', retentionDays);
       if (body.trim()) fd.append('body', body.trim());
-      if (classId) fd.append('classId', classId);
-      if (videoLessonId) fd.append('videoLessonId', videoLessonId);
+      if (audience === 'CLASS' && classId) fd.append('classId', classId);
+      if (composerType === 'VIDEO_HIGHLIGHT' && videoLessonId) fd.append('videoLessonId', videoLessonId);
       for (const photo of photos) fd.append('files', photo.blob, `social-image-${photo.id}.jpg`);
       const res = await fetch('/api/social', { method: 'POST', headers: authHeaders(), body: fd });
       const data = await res.json().catch(() => ({}));
@@ -395,8 +402,8 @@ export default function SocialSpace() {
       setVideoLessonId('');
       clearPhotos();
       toast.success(composerType === 'POST' ? 'Posted — disappears in 24 hours' : composerType === 'CLASS_SNAPSHOT' ? 'Class snapshot published' : 'Video highlight published');
-      if (activeType !== composerType) setActiveType(composerType);
-      else load(true);
+      setActiveType(composerType);
+      if (activeType === composerType) void load(true);
     } catch (err: any) {
       toast.error(err.message || 'Could not publish');
     } finally {
@@ -407,6 +414,8 @@ export default function SocialSpace() {
   // Apply a reaction optimistically and revert just this post on failure
   // (instead of refetching the whole feed, which used to flicker the list).
   function react(post: Post, reaction: Reaction) {
+    if (reacting[post.id]) return;
+    setReacting(current => ({ ...current, [post.id]: true }));
     setReactionPicker(null);
     const prevReaction = post.reactionByMe;
     const turningOff = prevReaction === reaction;
@@ -431,9 +440,12 @@ export default function SocialSpace() {
     apiSend<{ liked: boolean; reaction: Reaction | null }>(`/api/social/${post.id}/like`, 'POST', { reaction })
       .catch(() => {
         // Revert to the pre-click state for this post only.
-        setPosts((previous) => previous.map((item) => item.id === post.id ? post : item));
+        setPosts(previous => previous.map(item => item.id === post.id ? {
+          ...item, likeCount: post.likeCount, likedByMe: post.likedByMe,
+          reactionByMe: post.reactionByMe, reactionCounts: post.reactionCounts,
+        } : item));
         toast.error('Could not update reaction');
-      });
+      }).finally(() => setReacting(current => ({ ...current, [post.id]: false })));
   }
 
   async function fetchComments(postId: string, cursor?: string, append = false) {
@@ -463,11 +475,11 @@ export default function SocialSpace() {
 
   async function addComment(post: Post) {
     const text = (commentDraft[post.id] || '').trim();
-    if (!text || commentBusy[post.id]) return;
+    if (!text || commentBusy[post.id] || post.commentsLoading) return;
     setCommentBusy((current) => ({ ...current, [post.id]: true }));
     try {
       const comment = await apiSend<Comment>(`/api/social/${post.id}/comments`, 'POST', { body: text });
-      setCommentDraft((current) => ({ ...current, [post.id]: '' }));
+      setCommentDraft(current => current[post.id]?.trim() === text ? { ...current, [post.id]: '' } : current);
       setPosts((previous) => previous.map((item) => item.id === post.id
         ? { ...item, comments: [...item.comments, { ...comment, editedAt: null, reportedByMe: false }], commentsLoaded: true, commentCount: item.commentCount + 1 }
         : item));
@@ -560,78 +572,56 @@ export default function SocialSpace() {
   const needsClass = composerType === 'CLASS_SNAPSHOT' || audience === 'CLASS';
 
   return (
-    <div className="relative isolate -m-4 min-h-[calc(100vh-4rem)] overflow-hidden bg-muted/50 sm:-m-6 lg:-m-8">
-      <div className="pointer-events-none absolute inset-0 z-0 overflow-hidden">
-        <Lightfall
-          className="h-full w-full"
-          paused={lightfallPaused}
-          colors={['#7a3dff', '#3b89ff', '#c084fc']}
-          backgroundColor={theme === 'dark' ? '#0d0d24' : '#f1eeff'}
-          speed={0.4}
-          streakCount={3}
-          glow={1}
-          density={0.5}
-          twinkle={1}
-          mouseInteraction={false}
-        />
-      </div>
-
-      <div ref={feedRef} className="relative z-10 mx-auto max-w-3xl space-y-5 p-4 sm:p-6 lg:p-8">
-        <div className="rounded-sm border border-border/80 bg-white/80 backdrop-blur-sm dark:bg-surface-indigo/70">
-          <div className="flex items-center justify-between gap-3 p-4">
-            <div className="flex items-center gap-3">
-              <div className="rounded-lg bg-aubergine-100 p-2 text-aubergine-700 dark:bg-aubergine-900/30 dark:text-aubergine-400"><Sparkles className="h-5 w-5" /></div>
-              <div>
-                <h1 className="text-xl font-semibold text-foreground">Social Space</h1>
-                <p className="text-sm text-muted-foreground">School moments, class snapshots, and lessons worth watching.</p>
-              </div>
-            </div>
+    <div className="mx-auto max-w-3xl pb-16">
+      <div className="space-y-4">
+          <header className="flex items-center justify-between gap-3">
+            <h1 className="text-2xl font-semibold">Social Space</h1>
             {isAdmin && (
               <Button variant="outline" size="sm" className="relative shrink-0" onClick={() => { setReportsOpen(true); loadReports(); }}>
                 <ShieldAlert className="mr-1.5 h-4 w-4" /> Reports
                 {openReportCount > 0 && <Badge className="ml-1.5 h-5 min-w-5 justify-center bg-red-600 px-1 text-white hover:bg-red-600">{openReportCount}</Badge>}
               </Button>
             )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2" role="tablist" aria-label="Social Space sections">
-          {POST_TABS.map((tab) => (
+          </header>
+        <div className="grid grid-cols-3 border-b border-border" role="group" aria-label="Social Space sections">
+          {POST_TABS.map(tab => (
             <button
               key={tab.type}
               type="button"
-              role="tab"
-              aria-selected={activeType === tab.type}
+              disabled={posting}
+              aria-pressed={activeType === tab.type}
               onClick={() => setActiveType(tab.type)}
-              className={`rounded-sm border px-2 py-3 text-center backdrop-blur-sm transition-colors ${activeType === tab.type
-                ? 'border-aubergine-400 bg-white/95 text-aubergine-700 shadow-sm dark:border-aubergine-500 dark:bg-surface-indigo dark:text-aubergine-300'
-                : 'border-border/80 bg-white/65 text-muted-foreground hover:bg-white/90 dark:bg-surface-indigo/60'}`}
+              className={`min-h-12 border-b-2 px-1 py-2 text-sm font-semibold hover:bg-muted ${activeType === tab.type
+                ? 'border-primary text-primary'
+                : 'border-transparent text-muted-foreground'}`}
             >
-              <span className="block text-xs font-semibold sm:text-sm">{tab.label}</span>
-              <span className="mt-0.5 hidden text-[11px] opacity-70 sm:block">{tab.description}</span>
+              {tab.label}
             </button>
           ))}
         </div>
-
-        <div className="space-y-4 rounded-sm border border-border/80 bg-white/85 p-4 backdrop-blur-sm dark:bg-surface-indigo/75">
+        <fieldset disabled={posting} className="min-w-0 space-y-3 rounded-lg border border-border bg-card p-3 sm:p-4">
+          <legend className="sr-only">Create a post</legend>
           {canCurate && (
-            <div className="grid grid-cols-3 gap-2">
+            <div className="flex flex-wrap gap-2">
               {POST_TABS.map((item) => (
-                <Button key={item.type} type="button" size="sm" variant={composerType === item.type ? 'default' : 'outline'} onClick={() => setComposerType(item.type)}>
+                <Button key={item.type} type="button" size="sm" aria-pressed={composerType === item.type} variant={composerType === item.type ? 'secondary' : 'ghost'} onClick={() => setComposerType(item.type)}>
                   {item.type === 'POST' ? 'Quick Post' : item.type === 'CLASS_SNAPSHOT' ? 'Snapshot' : 'Highlight'}
                 </Button>
               ))}
             </div>
           )}
 
+          {composerType === 'POST' && <p className="text-sm text-muted-foreground">Visible to the whole school for 24 hours.</p>}
+          {composerType !== 'POST' && optionsError && <p role="alert">Could not load classes and videos. <button type="button" className="underline" onClick={loadOptions}>Try again</button></p>}
           {composerType !== 'VIDEO_HIGHLIGHT' && (
             <Textarea
+              aria-label="Post text"
               value={body}
               onChange={(event) => setBody(event.target.value)}
               rows={2}
               maxLength={1000}
               placeholder={composerType === 'CLASS_SNAPSHOT' ? 'What was the class learning or celebrating?' : "What's happening?"}
-              className="resize-none"
+              className="min-h-20 resize-y"
             />
           )}
 
@@ -642,15 +632,16 @@ export default function SocialSpace() {
                 <Select value={videoLessonId} onValueChange={(value) => {
                   setVideoLessonId(value);
                   const video = options.videos.find((item) => item.id === value);
-                  if (video?.classId) { setClassId(video.classId); setAudience('CLASS'); }
+                  setClassId(video?.classId || '');
+                  if (video?.classId) setAudience('CLASS');
                 }}>
-                  <SelectTrigger><SelectValue placeholder="Choose a published video" /></SelectTrigger>
+                  <SelectTrigger aria-label="Video lesson"><SelectValue placeholder="Choose a published video" /></SelectTrigger>
                   <SelectContent>
                     {options.videos.map((video) => <SelectItem key={video.id} value={video.id}>{video.title}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
-              <Textarea value={body} onChange={(event) => setBody(event.target.value)} rows={2} maxLength={1000} placeholder="Why should students watch this?" className="resize-none" />
+              <Textarea aria-label="Video description" value={body} onChange={(event) => setBody(event.target.value)} rows={2} maxLength={1000} placeholder="Why should students watch this?" className="min-h-20 resize-y" />
               {selectedVideo && (
                 <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/50 p-3">
                   <PlayCircle className="h-8 w-8 shrink-0 text-aubergine-600" />
@@ -665,11 +656,11 @@ export default function SocialSpace() {
               {photos.map((photo, index) => (
                 <div key={photo.id} className="group relative aspect-square overflow-hidden rounded-lg ring-1 ring-border">
                   <img src={photo.url} alt={`Selected upload ${index + 1}`} className="h-full w-full object-cover" />
-                  <button type="button" onClick={() => removePhoto(photo.id)} aria-label="Remove photo" className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white opacity-100 transition-opacity hover:bg-black/80 sm:opacity-0 sm:group-hover:opacity-100"><X className="h-3.5 w-3.5" /></button>
+                  <button type="button" onClick={() => removePhoto(photo.id)} aria-label="Remove photo" className="absolute right-1 top-1 rounded-full bg-black/60 p-1 text-white opacity-100 transition-opacity hover:bg-black/80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"><X className="h-3.5 w-3.5" /></button>
                   {photos.length > 1 && (
                     <div className="absolute bottom-1 left-1 flex gap-0.5">
-                      <button type="button" onClick={() => movePhoto(photo.id, -1)} disabled={index === 0} aria-label="Move left" className="rounded bg-black/60 p-0.5 text-white disabled:opacity-30"><ChevronLeft className="h-3 w-3" /></button>
-                      <button type="button" onClick={() => movePhoto(photo.id, 1)} disabled={index === photos.length - 1} aria-label="Move right" className="rounded bg-black/60 p-0.5 text-white disabled:opacity-30"><ChevronRight className="h-3 w-3" /></button>
+                      <button type="button" onClick={() => movePhoto(photo.id, -1)} disabled={index === 0} aria-label="Move left" className="rounded bg-black/60 p-1.5 text-white disabled:opacity-30"><ChevronLeft className="h-3 w-3" /></button>
+                      <button type="button" onClick={() => movePhoto(photo.id, 1)} disabled={index === photos.length - 1} aria-label="Move right" className="rounded bg-black/60 p-1.5 text-white disabled:opacity-30"><ChevronRight className="h-3 w-3" /></button>
                     </div>
                   )}
                   <span className="absolute bottom-1 right-1 rounded bg-black/50 px-1 text-[11px] text-white">{index + 1}</span>
@@ -686,8 +677,8 @@ export default function SocialSpace() {
               {isAdmin && composerType === 'VIDEO_HIGHLIGHT' && (
                 <div className="space-y-1.5">
                   <Label>Audience</Label>
-                  <Select value={audience} onValueChange={(value) => { setAudience(value as Audience); if (value !== 'CLASS') setClassId(''); }}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
+                  <Select disabled={Boolean(selectedVideo?.classId)} value={audience} onValueChange={(value) => { setAudience(value as Audience); if (value !== 'CLASS') setClassId(''); }}>
+                    <SelectTrigger aria-label="Audience"><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="SCHOOL">Whole school</SelectItem>
                       <SelectItem value="CLASS">One class</SelectItem>
@@ -699,8 +690,8 @@ export default function SocialSpace() {
               {needsClass && (
                 <div className="space-y-1.5">
                   <Label>Class</Label>
-                  <Select value={classId} onValueChange={setClassId}>
-                    <SelectTrigger><SelectValue placeholder="Choose a class" /></SelectTrigger>
+                  <Select disabled={Boolean(selectedVideo?.classId)} value={classId} onValueChange={setClassId}>
+                    <SelectTrigger aria-label="Class"><SelectValue placeholder="Choose a class" /></SelectTrigger>
                     <SelectContent>
                       {options.classes.map((klass) => <SelectItem key={klass.id} value={klass.id}>{klass.name} · {klass.level}</SelectItem>)}
                     </SelectContent>
@@ -710,7 +701,7 @@ export default function SocialSpace() {
               <div className="space-y-1.5">
                 <Label>Keep visible</Label>
                 <Select value={retentionDays} onValueChange={setRetentionDays}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label="Keep visible"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="7">7 days</SelectItem>
                     <SelectItem value="30">30 days</SelectItem>
@@ -734,18 +725,21 @@ export default function SocialSpace() {
               {composerType === 'POST' ? 'Post (24h)' : composerType === 'CLASS_SNAPSHOT' ? 'Publish Snapshot' : 'Feature Video'}
             </Button>
           </div>
-        </div>
+        </fieldset>
 
+        {feedError && <div className="rounded-md border border-border bg-card p-4 text-sm" role="alert">
+          Could not load this feed. <button className="text-primary underline" onClick={() => load(true)}>Try again</button>
+        </div>}
         {loading ? (
-          <div className="flex items-center justify-center py-14 text-sm text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading…</div>
-        ) : posts.length === 0 ? (
-          <div className="rounded-sm border border-dashed border-input bg-white/60 py-16 text-center text-sm text-muted-foreground backdrop-blur-sm dark:bg-surface-indigo/50">
+          <div role="status" className="flex items-center justify-center py-14 text-sm text-muted-foreground"><Loader2 className="mr-2 h-5 w-5 animate-spin" /> Loading…</div>
+        ) : feedError && !posts.length ? null : posts.length === 0 ? (
+          <div className="rounded-sm border border-dashed border-input bg-card py-12 text-center text-sm text-muted-foreground">
             {activeType === 'POST' ? 'Nothing here yet. Be the first to post!' : activeType === 'CLASS_SNAPSHOT' ? 'No class snapshots have been published yet.' : 'No video highlights right now.'}
           </div>
         ) : (
           <div className="space-y-4">
             {posts.map((post) => (
-              <article key={post.id} className="overflow-hidden rounded-sm border border-border/80 bg-white/85 backdrop-blur-sm dark:bg-surface-indigo/75">
+              <article key={post.id} className="rounded-lg border border-border bg-card [overflow-wrap:anywhere]">
                 <div className="flex items-start justify-between p-3">
                   <div className="flex min-w-0 items-center gap-2">
                     <div className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full bg-aubergine-100 text-xs font-bold text-aubergine-700 dark:bg-aubergine-900/30 dark:text-aubergine-400">
@@ -771,13 +765,13 @@ export default function SocialSpace() {
 
                 {editingPost === post.id ? (
                   <div className="space-y-2 px-3 pb-3">
-                    <Textarea value={editPostDraft} onChange={(event) => setEditPostDraft(event.target.value)} rows={2} maxLength={1000} className="resize-none" autoFocus />
+                    <Textarea aria-label="Edit post text" value={editPostDraft} onChange={(event) => setEditPostDraft(event.target.value)} rows={2} maxLength={1000} className="min-h-20 resize-y" autoFocus />
                     <div className="flex justify-end gap-2">
                       <Button type="button" size="sm" variant="ghost" onClick={() => setEditingPost(null)}>Cancel</Button>
                       <Button type="button" size="sm" onClick={() => saveEditPost(post)}><Check className="mr-1 h-4 w-4" />Save</Button>
                     </div>
                   </div>
-                ) : post.body ? <p className="whitespace-pre-wrap px-3 pb-3 text-sm text-foreground">{post.body}</p> : null}
+                ) : post.body ? <p className="whitespace-pre-wrap px-3 pb-3 leading-relaxed text-foreground">{post.body}</p> : null}
                 {post.media.length > 0 ? (
                   <PostMedia
                     post={post}
@@ -792,8 +786,8 @@ export default function SocialSpace() {
                 ) : null}
 
                 {post.type === 'VIDEO_HIGHLIGHT' && post.videoLesson && (
-                  <Link to={`/videos/${post.videoLesson.id}`} className="group/video mx-3 mb-3 flex overflow-hidden rounded-sm border border-border bg-muted/50 transition hover:border-aubergine-300 hover:shadow-sm">
-                    <div className="relative grid h-24 w-36 shrink-0 place-items-center overflow-hidden bg-muted">
+                  <Link to={`/videos/${post.videoLesson.id}`} className="group/video mx-3 mb-3 flex overflow-hidden rounded-sm border border-border bg-muted/50 transition hover:border-aubergine-300">
+                    <div className="relative grid h-24 w-24 sm:w-36 shrink-0 place-items-center overflow-hidden bg-muted">
                       {post.videoLesson.thumbnailUrl && <img src={post.videoLesson.thumbnailUrl} alt="" className="h-full w-full object-cover" />}
                       <PlayCircle className="absolute h-10 w-10 text-white drop-shadow" />
                     </div>
@@ -805,30 +799,31 @@ export default function SocialSpace() {
                   </Link>
                 )}
 
-                <div className="flex items-center gap-4 p-3">
+                <div className="flex flex-wrap items-center gap-4 px-3 py-1">
                   <div className="relative">
                     <button
                       type="button"
+                      disabled={reacting[post.id]}
                       data-reaction-trigger={post.id}
                       aria-label={post.likedByMe ? `Change reaction (${post.reactionByMe ?? 'LIKE'})` : 'React to post'}
-                      onClick={() => (post.likedByMe ? react(post, post.reactionByMe ?? 'LIKE') : setReactionPicker((current) => current === post.id ? null : post.id))}
-                      onPointerEnter={() => setReactionPicker((current) => current ?? post.id)}
-                      className={`flex items-center gap-1 text-sm transition-colors ${post.likedByMe ? REACTION_COLOR[post.reactionByMe ?? 'LIKE'] : 'text-muted-foreground hover:text-sky-600'}`}
+                      aria-expanded={reactionPicker === post.id}
+                      onClick={() => setReactionPicker(current => current === post.id ? null : post.id)}
+                      className={`flex min-h-11 min-w-8 items-center gap-1 text-sm transition-colors ${post.likedByMe ? REACTION_COLOR[post.reactionByMe ?? 'LIKE'] : 'text-muted-foreground hover:text-sky-600'}`}
                     >
                       {post.likedByMe ? <span className="text-lg leading-none">{REACTION_EMOJI[post.reactionByMe ?? 'LIKE']}</span> : <ThumbsUp className="h-5 w-5" />}
                       {post.likeCount > 0 && <span>{post.likeCount}</span>}
                     </button>
                     {reactionPicker === post.id && (
-                      <div data-reaction-picker={post.id} className="absolute bottom-full left-0 z-20 mb-2 flex gap-1 rounded-full border border-border bg-white p-1.5 shadow-none dark:bg-surface-raised">
+                      <div data-reaction-picker={post.id} className="absolute bottom-full left-0 z-20 mb-2 flex gap-0.5 rounded-full border border-border bg-card p-1">
                         {REACTIONS.map((r) => (
-                          <button key={r.type} type="button" title={r.label} aria-label={r.label} onClick={() => react(post, r.type)} className={`rounded-full p-1 text-xl transition-transform hover:scale-125 ${post.reactionByMe === r.type ? 'ring-2 ring-offset-1 ' + r.color : ''}`}>
+                          <button key={r.type} type="button" title={r.label} aria-label={post.reactionByMe === r.type ? `Remove ${r.label}` : r.label} aria-pressed={post.reactionByMe === r.type} onClick={() => react(post, r.type)} className={`size-9 rounded-full text-xl hover:bg-muted ${post.reactionByMe === r.type ? 'ring-2 ring-offset-1 ' + r.color : ''}`}>
                             <span>{r.emoji}</span>
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
-                  <button type="button" onClick={() => toggleComments(post)} aria-expanded={Boolean(openComments[post.id])} className="flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+                  <button type="button" aria-label={`Comments (${post.commentCount})`} onClick={() => toggleComments(post)} aria-expanded={Boolean(openComments[post.id])} className="flex min-h-11 min-w-8 items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
                     <MessageCircle className="h-5 w-5" /> {post.commentCount > 0 && post.commentCount}
                   </button>
                   {/* Reaction summary chips (hidden when only the default Like is in play) */}
@@ -851,13 +846,13 @@ export default function SocialSpace() {
                       <div key={comment.id} className="group flex items-start justify-between gap-2 text-sm">
                         {editingComment === comment.id ? (
                           <div className="flex flex-1 items-center gap-2">
-                            <Input value={editDraft} onChange={(event) => setEditDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') saveEditComment(post.id, comment.id); if (event.key === 'Escape') setEditingComment(null); }} className="h-8" autoFocus />
+                            <Input aria-label="Edit comment" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) saveEditComment(post.id, comment.id); if (event.key === 'Escape') setEditingComment(null); }} className="h-8" autoFocus />
                             <Button aria-label="Confirm" size="icon" className="h-8 w-8 shrink-0" onClick={() => saveEditComment(post.id, comment.id)}><Check className="h-4 w-4" /></Button>
                           </div>
                         ) : (
                           <>
                             <p className="min-w-0 break-words"><span className="font-medium text-foreground">{comment.user.name}</span>{' '}<span className="text-muted-foreground">{comment.body}</span>{' '}{comment.editedAt && <span className="text-[11px] text-muted-foreground">(edited)</span>}</p>
-                            <div className="flex shrink-0 items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                            <div className="flex shrink-0 items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 sm:group-focus-within:opacity-100">
                               {comment.mine && <button type="button" onClick={() => startEditComment(comment)} title="Edit comment" aria-label="Edit comment"><Pencil className="h-4 w-4 text-muted-foreground" /></button>}
                               {!comment.mine && <button type="button" onClick={() => reportComment(post.id, comment)} disabled={comment.reportedByMe} title={comment.reportedByMe ? 'Already reported' : 'Report comment'} aria-label="Report comment"><Flag className={`h-4 w-4 ${comment.reportedByMe ? 'fill-amber-500 text-amber-500' : 'text-muted-foreground'}`} /></button>}
                               {(comment.mine || isAdmin) && <button type="button" onClick={() => removeComment(post.id, comment.id)} title="Delete comment" aria-label="Delete comment"><Trash2 className="h-4 w-4 text-muted-foreground" /></button>}
@@ -869,15 +864,16 @@ export default function SocialSpace() {
                     {post.commentsNextCursor && <Button type="button" variant="ghost" size="sm" className="w-full" disabled={post.commentsLoading} onClick={() => fetchComments(post.id, post.commentsNextCursor || undefined, true)}>{post.commentsLoading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}Load more comments</Button>}
                     <div className="flex items-end gap-2 pt-1">
                       <Textarea
+                        aria-label="Add a comment"
                         value={commentDraft[post.id] || ''}
                         onChange={(event) => setCommentDraft((current) => ({ ...current, [post.id]: event.target.value }))}
-                        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); addComment(post); } }}
+                        onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); addComment(post); } }}
                         rows={1}
                         maxLength={500}
-                        placeholder="Add a comment… (Enter to send, Shift+Enter for a new line)"
+                        placeholder="Add a comment…"
                         className="min-h-[2.25rem] resize-none"
                       />
-                      <Button aria-label="Post comment" size="icon" className="h-9 w-9 shrink-0" onClick={() => addComment(post)} disabled={commentBusy[post.id] || !(commentDraft[post.id] || '').trim()}>{commentBusy[post.id] ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button>
+                      <Button aria-label="Post comment" size="icon" className="h-9 w-9 shrink-0" onClick={() => addComment(post)} disabled={post.commentsLoading || commentBusy[post.id] || !(commentDraft[post.id] || '').trim()}>{commentBusy[post.id] ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button>
                     </div>
                   </div>
                 )}
@@ -895,7 +891,7 @@ export default function SocialSpace() {
           <DialogContent className="sm:max-w-lg">
             <DialogHeader><DialogTitle>Reported content</DialogTitle></DialogHeader>
             <div className="max-h-[60vh] space-y-3 overflow-y-auto">
-              {reports.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">Nothing reported right now.</p> : reports.map((report) => (
+              {reportsLoading ? <p role="status">Loading reports…</p> : reportError ? <p role="alert">Could not load reports. <button onClick={loadReports} className="underline">Try again</button></p> : reports.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">Nothing reported right now.</p> : reports.map((report) => (
                 <div key={report.id} className="rounded-lg border border-border p-3">
                   <p className="text-xs text-muted-foreground">{report.type === 'POST' ? 'Post' : 'Comment'} by {report.content.author} · reported by {report.reportedBy}</p>
                   {report.content.body && <p className="mt-1 whitespace-pre-wrap text-sm text-foreground">{report.content.body}</p>}
@@ -910,12 +906,13 @@ export default function SocialSpace() {
       )}
       {lightbox && (() => {
         const post = posts.find((p) => p.id === lightbox.postId);
-        const assets = post?.media ?? (post?.imageUrl ? [{ id: 'cover', url: post.imageUrl, position: 0, width: null, height: null, mime: null }] : []);
+        const assets = post?.media.length ? post.media : (post?.imageUrl ? [{ id: 'cover', url: post.imageUrl, position: 0, width: null, height: null, mime: null }] : []);
         if (!assets.length) return null;
         const i = Math.max(0, Math.min(lightbox.index, assets.length - 1));
         return (
-          <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-4" onClick={() => setLightbox(null)}>
-            <button type="button" aria-label="Close" className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"><X className="h-5 w-5" /></button>
+          <Dialog open onOpenChange={open => { if (!open) setLightbox(null); }}>
+            <DialogContent className="flex max-w-[96vw] items-center justify-center border-none bg-black p-0 text-white shadow-none sm:max-w-[96vw]">
+            <DialogTitle className="sr-only">Photo {i + 1} of {assets.length}</DialogTitle>
             {assets.length > 1 && (
               <>
                 <button type="button" aria-label="Previous" onClick={(e) => { e.stopPropagation(); setLightbox((current) => current ? { ...current, index: (current.index - 1 + assets.length) % assets.length } : null); }} className="absolute left-3 rounded-full bg-white/10 p-2 text-white hover:bg-white/20"><ChevronLeft className="h-6 w-6" /></button>
@@ -923,8 +920,9 @@ export default function SocialSpace() {
                 <span className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/50 px-3 py-1 text-xs text-white">{i + 1} / {assets.length}</span>
               </>
             )}
-            <img src={assets[i].url} alt="" className="max-h-[90vh] max-w-[92vw] rounded-lg object-contain" onClick={(e) => e.stopPropagation()} />
-          </div>
+            <img src={assets[i].url} alt={post?.body || 'Social post'} className="max-h-[90dvh] max-w-full object-contain" />
+            </DialogContent>
+          </Dialog>
         );
       })()}
     </div>
@@ -948,12 +946,12 @@ function PostMedia({ post, index, onIndex, onOpen }: { post: Post; index: number
   return (
     <div className="relative">
       <img src={assets[i].url} alt={post.body || 'Social post'} className="max-h-[32rem] w-full object-cover" loading="lazy" />
-      <button type="button" onClick={() => go(-1)} aria-label="Previous photo" className="absolute left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"><ChevronLeft className="h-5 w-5" /></button>
-      <button type="button" onClick={() => go(1)} aria-label="Next photo" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"><ChevronRight className="h-5 w-5" /></button>
+      <button type="button" onClick={() => go(-1)} aria-label="Previous photo" className="absolute z-10 left-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"><ChevronLeft className="h-5 w-5" /></button>
+      <button type="button" onClick={() => go(1)} aria-label="Next photo" className="absolute z-10 right-2 top-1/2 -translate-y-1/2 rounded-full bg-black/40 p-1.5 text-white hover:bg-black/60"><ChevronRight className="h-5 w-5" /></button>
       <button type="button" onClick={() => onOpen(i)} className="absolute inset-0 flex items-center justify-center text-transparent hover:text-white/0" aria-label="View full size" />
-      <div className="absolute bottom-2 left-1/2 flex -translate-x-1/2 gap-1">
+      <div className="absolute bottom-2 left-1/2 flex -translate-x-1/2 rounded-full bg-black/50">
         {assets.map((_, idx) => (
-          <button key={idx} type="button" aria-label={`Photo ${idx + 1}`} onClick={() => onIndex(idx)} className={`h-1.5 rounded-full transition-all ${idx === i ? 'w-4 bg-white' : 'w-1.5 bg-white/50'}`} />
+          <button key={idx} type="button" aria-label={`Photo ${idx + 1}`} onClick={() => onIndex(idx)} aria-pressed={idx === i} className="grid size-7 place-items-center"><span className={`h-1.5 rounded-full ${idx === i ? 'w-4 bg-white' : 'w-1.5 bg-white/60'}`}/></button>
         ))}
       </div>
       <span className="absolute right-2 top-2 rounded-full bg-black/50 px-2 py-0.5 text-[11px] text-white">{i + 1}/{assets.length}</span>

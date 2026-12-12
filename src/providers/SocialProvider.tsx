@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { apiGet, apiSend } from '../lib/api';
 
 interface SocialCtx {
@@ -21,13 +21,13 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const suppressedRef = useRef(false);
 
-  async function loadCount() {
+  const loadCount = useCallback(async () => {
     if (suppressedRef.current) return;
     try {
       const data = await apiGet<{ unread: number }>('/api/social/unread-count');
-      setUnreadCount(data?.unread ?? 0);
+      if (!suppressedRef.current) setUnreadCount(data?.unread ?? 0);
     } catch { /* keep prior */ }
-  }
+  }, []);
 
   useEffect(() => {
     loadCount();
@@ -35,7 +35,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(t);
   }, []);
 
-  async function markSeen() {
+  const markSeen = useCallback(async () => {
     // Zero the badge immediately for responsiveness, then confirm with the
     // server; briefly suppress the next poll so a slow response can't race
     // it back to a stale non-zero value.
@@ -44,7 +44,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     try { await apiSend('/api/social/seen', 'POST', {}); } catch { /* ignore */ }
     suppressedRef.current = false;
     loadCount();
-  }
+  }, [loadCount]);
 
   return <Ctx.Provider value={{ unreadCount, markSeen }}>{children}</Ctx.Provider>;
 }

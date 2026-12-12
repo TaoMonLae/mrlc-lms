@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router';
+import { Textarea } from '@/components/ui/textarea';
+import { useChatDraft } from '../../components/chat/ChatDrafts';
+import { Link, useLocation } from 'react-router';
 import { MessageSquare, Plus, Send, Search, Flag, ArrowLeft, ShieldAlert, ImagePlus, X, Loader2, Sticker, Camera, Download, Clock, Trash2, Users, UserPlus, UserMinus, Pin, PinOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { usePermissions } from '../../lib/permissions';
@@ -58,7 +60,12 @@ export default function ChatPage() {
   const [conversations, setConversations] = useState<ConvSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ConvDetail | null>(null);
-  const [draft, setDraft] = useState('');
+  const { draft, setDraft, attachment, setAttachment, clearDraft } = useChatDraft(activeId);
+  const { state } = useLocation();
+  const [listError, setListError] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [contactState, setContactState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const listRequest = useRef(0);
   const [sending, setSending] = useState(false);
   const [conversationSearch, setConversationSearch] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -70,7 +77,6 @@ export default function ChatPage() {
   const [pinning, setPinning] = useState(false);
   const [pinnedOpen, setPinnedOpen] = useState(false);
   const [pinningMessageId, setPinningMessageId] = useState<string | null>(null);
-  const [attachment, setAttachment] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [camera, setCamera] = useState(false);
   const [loadingList, setLoadingList] = useState(true);
@@ -94,14 +100,21 @@ export default function ChatPage() {
   const [groupTitle, setGroupTitle] = useState('');
 
   async function loadList() {
+    const request = ++listRequest.current;
     try {
-      const data = await apiGet<ConvSummary[]>('/api/chat/conversations');
-      setConversations(Array.isArray(data) ? data : []);
-    } catch { /* keep prior on a transient list error */ }
-    finally { setLoadingList(false); }
+      const data = await apiGet<ConvSummary[]>('/api/chat/conversations', { timeoutMs: 15000 });
+      if (request !== listRequest.current) return;
+      setListError(false);
+      setConversations(data);
+    } catch {
+      if (request === listRequest.current) setListError(true);
+    } finally {
+      if (request === listRequest.current) setLoadingList(false);
+    }
   }
 
   async function loadMessages(id: string, around?: string | null) {
+    if (activeIdRef.current !== id) return;
     const requestId = ++messageRequestRef.current;
     try {
       const data = await apiGet<ConvDetail>(`/api/chat/conversations/${id}/messages${around ? `?around=${encodeURIComponent(around)}` : ''}`);
@@ -111,6 +124,7 @@ export default function ChatPage() {
       // overwrites the active thread with stale/unrelated data.
       if (activeIdRef.current === id && messageRequestRef.current === requestId) setDetail(data);
     } catch (err) {
+      if (messageRequestRef.current !== requestId) return;
       if (err instanceof ApiError && (err.status === 403 || err.status === 404) && activeIdRef.current === id) {
         activeIdRef.current = null;
         setActiveId(null);
@@ -128,28 +142,34 @@ export default function ChatPage() {
     setDetail(null);
     setPeopleOpen(false);
     setPinnedOpen(false);
-    setDraft(''); setAttachment(null);
     setFocusedMessageId(around ?? null);
     shouldStickToBottomRef.current = true;
     try {
       const d = await apiGet<ConvDetail>(`/api/chat/conversations/${id}/messages${around ? `?around=${encodeURIComponent(around)}` : ''}`);
       if (activeIdRef.current !== id || messageRequestRef.current !== requestId) return;
       setDetail(d);
-      if (!d.oversight) {
+      if (!d.oversight && !around) {
         apiSend(`/api/chat/conversations/${id}/read`, 'POST').catch(() => {});
         setConversations((prev) => prev.map((c) => (c.id === id ? { ...c, unread: 0 } : c)));
       }
     } catch (err: any) {
-      if (activeIdRef.current === id) {
-        activeIdRef.current = null;
-        setActiveId(null);
-        setDetail(null);
+      if (activeIdRef.current !== id || messageRequestRef.current !== requestId) return;
+      if (around && err instanceof ApiError && err.status === 404) {
+        toast.info('Message unavailable. Showing the latest messages.');
+        await openConversation(id);
+        return;
       }
+      activeIdRef.current = null;
+      setActiveId(null);
+      setDetail(null);
       toast.error(err.message || 'Could not open conversation');
     }
   }
 
-  useEffect(() => { loadList(); }, []);
+  useEffect(() => {
+    loadList();
+    if (typeof state?.conversationId === 'string') openConversation(state.conversationId, state.messageId);
+  }, [state?.conversationId, state?.messageId]);
 
   useEffect(() => {
     if (!searchOpen || messageQuery.trim().length < 2) {
@@ -157,6 +177,7 @@ export default function ChatPage() {
       return;
     }
     setSearchResults([]);
+    setSearching(true);
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setSearching(true);
@@ -179,13 +200,13 @@ export default function ChatPage() {
     const t = setInterval(() => {
       if (cancelled) return;
       loadList();
-      if (activeId && !focusedMessageId && !cancelled) loadMessages(activeId);
+      if (activeId && detail && !focusedMessageId && !cancelled) loadMessages(activeId);
     }, POLL_MS);
     return () => {
       cancelled = true;
       clearInterval(t);
     };
-  }, [activeId, focusedMessageId]);
+  }, [activeId, focusedMessageId, detail?.id]);
 
   // React to the app-wide live connection (ChatProvider owns the single stream).
   useEffect(() => {
@@ -197,8 +218,8 @@ export default function ChatPage() {
       setActiveId(null);
       setDetail(null);
       setPeopleOpen(false);
-    } else if (id && (!focusedMessageId || lastEvent?.type === 'message-pin-changed')) loadMessages(id, focusedMessageId);
-  }, [eventTick, focusedMessageId]);
+    } else if (id && detail?.id === id && lastEvent?.conversationId === id && (!focusedMessageId || lastEvent?.type === 'message-pin-changed')) loadMessages(id, focusedMessageId);
+  }, [eventTick]);
 
   // Tell the provider which thread is focused so it won't toast for it.
   useEffect(() => { setActiveConversation(activeId); return () => setActiveConversation(null); }, [activeId, setActiveConversation]);
@@ -251,7 +272,7 @@ export default function ChatPage() {
       const res = await fetch('/api/chat-media', { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Upload failed');
-      if (activeIdRef.current === conversationId) setAttachment(data.url);
+      setAttachment(data.url);
     } catch (err: any) {
       toast.error(err.message || 'Could not upload image');
     } finally {
@@ -262,7 +283,7 @@ export default function ChatPage() {
 
   async function send() {
     const body = draft.trim();
-    if (sending || (!body && !attachment) || !activeId) return;
+    if (sending || uploading || (!body && !attachment) || !activeId) return;
     const conversationId = activeId;
     const att = attachment;
     const originalDraft = draft;
@@ -270,14 +291,15 @@ export default function ChatPage() {
 
     setSending(true);
     shouldStickToBottomRef.current = true;
-    setDraft(''); setAttachment(null);
+    clearDraft();
     try {
       const msg = await apiSend<ChatMsg>(`/api/chat/conversations/${conversationId}/messages`, 'POST', { body, attachmentUrl: att });
       setDetail((d) => (d && d.id === conversationId && !d.messages.some((m) => m.id === msg.id) ? { ...d, messages: [...d.messages, msg] } : d));
       loadList();
     } catch (err: any) {
       toast.error(err.message || 'Could not send');
-      if (activeIdRef.current === conversationId) { setDraft(originalDraft); setAttachment(originalAttachment); }
+      setDraft(originalDraft);
+      setAttachment(originalAttachment);
     } finally { setSending(false); }
   }
 
@@ -325,9 +347,12 @@ export default function ChatPage() {
     try {
       await apiSend(`/api/chat/conversations/${id}`, 'DELETE');
       toast.success('Conversation deleted');
-      setActiveId(null);
-      activeIdRef.current = null;
-      setDetail(null);
+      clearDraft();
+      if (activeIdRef.current === id) {
+        setActiveId(null);
+        activeIdRef.current = null;
+        setDetail(null);
+      }
       setConversations((prev) => prev.filter((c) => c.id !== id));
       loadList();
     } catch (err: any) { toast.error(err.message || 'Could not delete conversation'); }
@@ -337,7 +362,7 @@ export default function ChatPage() {
     if (!window.confirm('Delete this message for everyone?')) return;
     try {
       await apiSend(`/api/chat/messages/${messageId}`, 'DELETE');
-      setDetail((d) => d ? { ...d, messages: d.messages.filter((m) => m.id !== messageId) } : d);
+      setDetail(d => d ? { ...d, messages: d.messages.filter(m => m.id !== messageId), pinnedMessages: d.pinnedMessages.filter(m => m.id !== messageId) } : d);
       loadList();
     } catch (err: any) { toast.error(err.message || 'Could not delete message'); }
   }
@@ -350,11 +375,13 @@ export default function ChatPage() {
 
   async function openNew() {
     setNewOpen(true);
+    setContactState('loading');
     setPicked({}); setGroupTitle(''); setContactSearch('');
     try {
       const data = await apiGet<{ groups: ContactGroup[] }>('/api/chat/contacts');
       setContactGroups(data?.groups ?? []);
-    } catch (err: any) { toast.error(err.message || 'Could not load contacts'); }
+      setContactState('ready');
+    } catch { setContactState('error'); }
   }
 
   async function openPeople() {
@@ -406,8 +433,10 @@ export default function ChatPage() {
   }
 
   async function startConversation() {
+    if (starting) return;
     const ids = Object.keys(picked);
     if (ids.length === 0) { toast.error('Pick at least one person'); return; }
+    setStarting(true);
     try {
       const r = await apiSend<{ id: string; reused?: boolean; message?: string }>('/api/chat/conversations', 'POST', {
         participantIds: ids, title: ids.length > 1 ? (groupTitle.trim() || null) : null,
@@ -421,6 +450,7 @@ export default function ChatPage() {
         toast.info(r.message);
       }
     } catch (err: any) { toast.error(err.message || 'Could not start conversation'); }
+    finally { setStarting(false); }
   }
 
   const filteredGroups = useMemo(() => {
@@ -440,7 +470,7 @@ export default function ChatPage() {
       conversation.lastMessage?.body.toLowerCase().includes(query),
     );
   }, [conversations, conversationSearch]);
-  const canManageGroup = !!detail && detail.type === 'GROUP' && (isAdmin || (user?.role === 'TEACHER' && !detail.oversight));
+  const canManageGroup = !!detail && !detail.oversight && detail.type === 'GROUP' && (isAdmin || (user?.role === 'TEACHER' && !detail.oversight));
   const canInvitePeople = !!detail && (user?.role === 'ADMIN' || user?.role === 'TEACHER') && (detail.type === 'GROUP' ? canManageGroup : detail.type === 'DIRECT' && !detail.oversight);
   const inviteCandidates = useMemo(() => {
     const members = new Set(detail?.participants.map((p) => p.id) ?? []);
@@ -456,7 +486,7 @@ export default function ChatPage() {
   return (
     <div className="flex h-[calc(100dvh-10rem)] min-h-0 gap-4 overflow-hidden max-sm:h-[calc(100dvh-8rem)]">
       {/* Conversation list */}
-      <div className={`${activeId ? 'hidden md:flex' : 'flex'} min-h-0 w-full md:w-80 shrink-0 flex-col rounded-sm border border-border bg-card`}>
+      <div className={`${activeId ? 'hidden md:flex' : 'flex'} min-h-0 w-full md:w-72 xl:w-80 shrink-0 flex-col rounded-sm border border-border bg-card`}>
         <div className="flex items-center justify-between border-b border-border p-3">
           <h1 className="flex items-center gap-2 font-semibold text-foreground"><MessageSquare className="h-5 w-5 text-aubergine-600" /> Chat</h1>
           <div className="flex items-center gap-1">
@@ -469,17 +499,19 @@ export default function ChatPage() {
           <Button aria-label="Search messages" size="sm" variant="ghost" title="Search messages" onClick={() => setSearchOpen(true)}><Search className="h-4 w-4" /></Button>
           <Dialog open={newOpen} onOpenChange={(o) => (o ? openNew() : setNewOpen(false))}>
             <DialogTrigger render={<Button size="sm"><Plus className="mr-1 h-4 w-4" /> New</Button>} />
-            <DialogContent>
+            <DialogContent className="max-h-[90dvh] overflow-y-auto">
               <DialogHeader><DialogTitle>New conversation</DialogTitle></DialogHeader>
               <div className="relative">
                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input className="pl-8" placeholder="Search people…" value={contactSearch} onChange={(e) => setContactSearch(e.target.value)} />
+                <Input aria-label="Search people" className="pl-8" placeholder="Search people…" value={contactSearch} onChange={(e) => setContactSearch(e.target.value)} />
               </div>
               {Object.keys(picked).length > 1 && (
-                <div className="space-y-1"><Label>Group name (optional)</Label><Input value={groupTitle} onChange={(e) => setGroupTitle(e.target.value)} placeholder="e.g. Grade 10 project" /></div>
+                <div className="space-y-1"><Label htmlFor="group-name">Group name (optional)</Label><Input id="group-name" value={groupTitle} onChange={(e) => setGroupTitle(e.target.value)} placeholder="e.g. Grade 10 project" /></div>
               )}
               <div className="max-h-80 space-y-3 overflow-y-auto">
-                {totalContacts === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No people available to message</p> :
+                {contactState === 'loading' ? <p role="status">Loading people…</p> :
+                 contactState === 'error' ? <p role="alert">Could not load people. <button className="underline" onClick={openNew}>Try again</button></p> :
+                 totalContacts === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No people available to message</p> :
                   filteredGroups.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No matches</p> :
                   filteredGroups.map((g) => (
                     <div key={g.key} className="space-y-1">
@@ -503,7 +535,7 @@ export default function ChatPage() {
               </div>
               <DialogFooter>
                 <Button variant="outline" onClick={() => setNewOpen(false)}>Cancel</Button>
-                <Button onClick={startConversation}>Start ({Object.keys(picked).length})</Button>
+                <Button disabled={starting || !Object.keys(picked).length} onClick={startConversation}>{starting ? 'Starting…' : `Start (${Object.keys(picked).length})`}</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>
@@ -512,13 +544,14 @@ export default function ChatPage() {
         <div className="border-b border-border px-3 py-2">
           <div className="relative">
             <Search className="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input value={conversationSearch} onChange={(e) => setConversationSearch(e.target.value)} placeholder="Search conversations" className="h-8 pl-8 text-xs" />
+            <Input type="search" aria-label="Search conversations" value={conversationSearch} onChange={(e) => setConversationSearch(e.target.value)} placeholder="Search conversations" className="h-10 pl-8 text-sm" />
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {loadingList ? <p className="p-4 text-sm text-muted-foreground">Loading…</p> :
+          {listError && <p role="alert" className="p-3 text-sm">Could not refresh conversations. <button className="text-primary underline" onClick={loadList}>Try again</button></p>}
+          {listError && !conversations.length ? null : loadingList ? <p className="p-4 text-sm text-muted-foreground">Loading…</p> :
             conversations.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">No conversations yet. Tap “New” to start one.</p> :
-            visibleConversations.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">No matching conversations.</p> :
+            visibleConversations.length === 0 ? <p className="p-6 text-center text-sm text-muted-foreground">No matching conversations. <button className="text-primary underline" onClick={() => setConversationSearch('')}>Clear search</button></p> :
             visibleConversations.map((c) => {
               const others = c.participants?.filter((p) => p.id !== myId) ?? [];
               // For a 1:1 chat, show the other person's real photo; a
@@ -526,8 +559,8 @@ export default function ChatPage() {
               // initials fallback there.
               const avatarSrc = c.type === 'DIRECT' ? others[0]?.profilePhotoUrl : null;
               return (
-              <button key={c.id} onClick={() => openConversation(c.id)}
-                className={`flex w-full items-start gap-3 border-b border-border p-3 text-left hover:bg-muted/50 ${activeId === c.id ? 'bg-muted/50' : ''}`}>
+              <button key={c.id} aria-current={activeId === c.id ? "true" : undefined} onClick={() => openConversation(c.id)}
+                className={`flex w-full items-start gap-3 border-b border-border p-3 text-left hover:bg-muted/50 ${activeId === c.id ? 'bg-muted' : ''}`}>
                 <div className="relative shrink-0">
                   <UserAvatar name={c.title} src={avatarSrc} className="h-10 w-10 font-bold" />
                   {others.some((p) => onlineUserIds.has(p.id)) && (
@@ -536,11 +569,11 @@ export default function ChatPage() {
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1 truncate font-medium text-foreground">{c.isPinned && <Pin aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-academic-teal" />}<span className="truncate">{c.title}</span></span>
+                    <span className="flex min-w-0 items-center gap-1 truncate font-semibold text-foreground">{c.isPinned && <Pin aria-label="Pinned" className="h-3.5 w-3.5 shrink-0 text-academic-teal" />}<span className="truncate">{c.title}</span></span>
                     <span className="shrink-0 text-[11px] text-muted-foreground">{timeLabel(c.lastMessageAt)}</span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs text-muted-foreground">{c.lastMessage ? `${c.lastMessage.body}` : 'No messages yet'}</span>
+                    <span className="truncate text-sm text-muted-foreground">{c.lastMessage ? c.lastMessage.body || "Attachment" : 'No messages yet'}</span>
                     {c.unread > 0 && <span className="grid h-5 min-w-5 shrink-0 place-items-center rounded-full bg-aubergine-600 px-1 text-[11px] font-bold text-white">{c.unread}</span>}
                   </div>
                 </div>
@@ -553,10 +586,10 @@ export default function ChatPage() {
       {/* Thread */}
       <div className={`${activeId ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-1 flex-col rounded-sm border border-border bg-card`}>
         {!detail ? (
-          <div className="grid flex-1 place-items-center text-sm text-muted-foreground">Select a conversation</div>
+          <div role="status" className="grid flex-1 place-items-center text-sm text-muted-foreground">{activeId ? 'Loading messages…' : 'Select a conversation'}</div>
         ) : (
           <>
-            <div className="flex items-center gap-2 border-b border-border p-3">
+            <div className="flex flex-wrap items-center gap-1 border-b border-border p-2 sm:gap-2 sm:p-3">
               <Button aria-label="Back" variant="ghost" size="sm" className="md:hidden -ml-2" onClick={() => { activeIdRef.current = null; setActiveId(null); setDetail(null); }}><ArrowLeft className="h-4 w-4" /></Button>
               <div className="min-w-0 flex-1">
                 <p className="truncate font-semibold text-foreground">{detail.title || detail.participants.filter((p) => p.id !== myId).map((p) => p.name).join(', ')}</p>
@@ -575,17 +608,17 @@ export default function ChatPage() {
               <Button variant="ghost" size="sm" onClick={openPeople} aria-label={`View ${detail.participants.length} people in conversation`} title="View people" className="shrink-0 gap-1.5">
                 <Users className="h-4 w-4" /><span className="hidden sm:inline">People</span><span className="tabular-nums text-muted-foreground">{detail.participants.length}</span>
               </Button>
-              <Button variant="ghost" size="icon" disabled={pinning} onClick={togglePin} aria-label={conversations.find((c) => c.id === activeId)?.isPinned ? 'Unpin conversation' : 'Pin conversation'} title={conversations.find((c) => c.id === activeId)?.isPinned ? 'Unpin conversation' : 'Pin conversation'} className="h-8 w-8 shrink-0">
+              {!detail.oversight && <Button variant="ghost" size="icon" disabled={pinning} onClick={togglePin} aria-label={conversations.find((c) => c.id === activeId)?.isPinned ? 'Unpin conversation' : 'Pin conversation'} title={conversations.find((c) => c.id === activeId)?.isPinned ? 'Unpin conversation' : 'Pin conversation'} className="h-8 w-8 shrink-0">
                 {conversations.find((c) => c.id === activeId)?.isPinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
-              </Button>
-              {canDeleteConv && (
+              </Button>}
+              {canDeleteConv && !detail.oversight && (
                 <Button aria-label="Delete conversation" variant="ghost" size="icon" className="h-8 w-8 shrink-0" title="Delete conversation" onClick={deleteConversation}>
                   <Trash2 className="h-4 w-4 text-rose-500" />
                 </Button>
               )}
             </div>
 
-            {focusedMessageId && <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"><span>Viewing a search result</span><Button size="sm" variant="ghost" onClick={() => { setFocusedMessageId(null); if (activeId) openConversation(activeId); }}>Jump to latest</Button></div>}
+            {focusedMessageId && <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"><span>Viewing an earlier message</span><Button size="sm" variant="ghost" onClick={() => { setFocusedMessageId(null); if (activeId) openConversation(activeId); }}>Jump to latest</Button></div>}
             {detail.pinnedMessages.length > 0 && <button type="button" onClick={() => setPinnedOpen(true)} className="flex w-full items-center gap-2 border-b border-border bg-muted/30 px-3 py-2 text-left text-xs text-foreground hover:bg-muted focus-visible:bg-muted">
               <Pin className="h-3.5 w-3.5 shrink-0 text-academic-teal" /><span className="min-w-0 flex-1 truncate">{detail.pinnedMessages.length === 1 ? detail.pinnedMessages[0].body || 'Pinned image' : `${detail.pinnedMessages.length} pinned messages`}</span><span className="shrink-0 text-muted-foreground">View</span>
             </button>}
@@ -596,14 +629,14 @@ export default function ChatPage() {
                 const el = event.currentTarget;
                 shouldStickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
               }}
-              className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
+              role="log" aria-label="Conversation messages" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:p-4"
             >
               {detail.messages.length === 0 ? <p className="py-10 text-center text-sm text-muted-foreground">No messages yet. Say hello.</p> :
                 detail.messages.map((m) => {
                   const sticker = isStickerUrl(m.attachmentUrl) && !m.body;
                   return (
                   <div key={m.id} data-chat-message-id={m.id} className={`group flex ${m.mine ? 'justify-end' : 'justify-start'} ${focusedMessageId === m.id ? 'rounded-sm outline outline-2 outline-academic-teal outline-offset-2' : ''}`}>
-                    <div className={`max-w-[78%] text-sm ${sticker ? '' : `rounded-sm px-3 py-2 ${m.mine ? 'bg-aubergine-600 text-white' : 'bg-muted text-foreground'}`}`}>
+                    <div className={`min-w-0 max-w-[86%] [overflow-wrap:anywhere] text-sm sm:max-w-[78%] ${sticker ? '' : `rounded-sm px-3 py-2 ${m.mine ? 'bg-aubergine-600 text-white' : 'bg-muted text-foreground'}`}`}>
                       {!m.mine && <p className={`mb-0.5 text-[11px] font-bold uppercase tracking-wide ${sticker ? 'text-muted-foreground' : 'opacity-70'}`}>{m.sender.name}</p>}
                       {m.pinnedAt && <span className={`mb-1 inline-flex items-center gap-1 text-[11px] font-medium ${m.mine ? 'text-white/80' : 'text-muted-foreground'}`}><Pin className="h-3 w-3" /> Pinned</span>}
                       {m.attachmentUrl && <img src={m.attachmentUrl} alt={sticker ? 'sticker' : 'attachment'} className={sticker ? 'h-28 w-28' : 'mb-1 max-h-60 rounded-lg'} />}
@@ -616,11 +649,11 @@ export default function ChatPage() {
                       {m.body && <p className="whitespace-pre-wrap break-words">{chatTextParts(m.body).map((part, index) => part.href
                         ? <a key={index} href={part.href} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-2 hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">{part.text}</a>
                         : <span key={index}>{part.text}</span>)}</p>}
-                      <div className={`mt-0.5 flex items-center gap-2 text-[11px] ${sticker ? 'text-muted-foreground' : m.mine ? 'text-white/70' : 'text-muted-foreground'} ${m.mine ? 'justify-end' : ''}`}>
+                      <div className={`mt-0.5 flex items-center gap-2 text-[11px] ${sticker ? 'text-muted-foreground' : m.mine ? 'text-white' : 'text-muted-foreground'} ${m.mine ? 'justify-end' : ''}`}>
                         <span>{timeLabel(m.createdAt)}</span>
-                        {m.mine && <button type="button" onClick={() => deleteMessage(m.id)} className="rounded-sm p-1 opacity-80 hover:opacity-100 focus-visible:opacity-100" title="Delete message" aria-label="Delete message"><Trash2 className="h-3.5 w-3.5" /></button>}
-                        {!m.mine && !detail.oversight && <button type="button" aria-label="Report message" onClick={() => report(m.id)} className="rounded-sm p-1 opacity-70 hover:opacity-100 focus-visible:opacity-100" title="Report message"><Flag className="h-3.5 w-3.5" /></button>}
-                        {canSave && !m.expiresAt && <button type="button" disabled={!!pinningMessageId} aria-label={m.pinnedAt ? 'Unpin message' : 'Pin message'} title={m.pinnedAt ? 'Unpin message' : 'Pin message'} onClick={() => toggleMessagePin(m)} className="rounded-sm p-1 opacity-80 hover:opacity-100 focus-visible:opacity-100"><Pin className={`h-3.5 w-3.5 ${m.pinnedAt ? 'fill-current' : ''}`} /></button>}
+                        {m.mine && <button type="button" onClick={() => deleteMessage(m.id)} className="rounded-sm p-1.5 opacity-80 hover:opacity-100 focus-visible:opacity-100" title="Delete message" aria-label="Delete message"><Trash2 className="h-3.5 w-3.5" /></button>}
+                        {!m.mine && !detail.oversight && <button type="button" aria-label="Report message" onClick={() => report(m.id)} className="rounded-sm p-1.5 opacity-70 hover:opacity-100 focus-visible:opacity-100" title="Report message"><Flag className="h-3.5 w-3.5" /></button>}
+                        {canSave && !detail.oversight && !m.expiresAt && <button type="button" disabled={!!pinningMessageId} aria-label={m.pinnedAt ? 'Unpin message' : 'Pin message'} title={m.pinnedAt ? 'Unpin message' : 'Pin message'} onClick={() => toggleMessagePin(m)} className="rounded-sm p-1.5 opacity-80 hover:opacity-100 focus-visible:opacity-100"><Pin className={`h-3.5 w-3.5 ${m.pinnedAt ? 'fill-current' : ''}`} /></button>}
                       </div>
                     </div>
                   </div>
@@ -658,7 +691,7 @@ export default function ChatPage() {
             {detail.oversight ? (
               <div className="border-t border-border p-3 text-center text-xs text-muted-foreground">Admin oversight — read only</div>
             ) : (
-              <div className="border-t border-border p-3">
+              <div className="border-t border-border p-2 sm:p-3">
                 {attachment && (
                   <div className="relative mb-2 inline-block">
                     <img src={attachment} alt="attachment preview" className="max-h-24 rounded-lg border border-border" />
@@ -667,7 +700,7 @@ export default function ChatPage() {
                     </button>
                   </div>
                 )}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-end gap-1 sm:gap-2">
                   <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) uploadAttachment(f); }} />
                   <Button aria-label="Attach image" variant="ghost" size="icon" className="shrink-0" title="Attach image" onClick={() => fileRef.current?.click()} disabled={uploading || sending}>
                     {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <ImagePlus className="h-4 w-4 text-muted-foreground" />}
@@ -676,8 +709,8 @@ export default function ChatPage() {
                     <Camera className="h-4 w-4 text-muted-foreground" />
                   </Button>
                   <StickerPicker onSelect={sendSticker} />
-                  <Input value={draft} maxLength={5000} onChange={(e) => { setDraft(e.target.value); if (e.target.value.trim() && activeId) sendTyping(activeId); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }} placeholder="Type a message…" disabled={sending} />
-                  <Button onClick={send} disabled={sending || (!draft.trim() && !attachment)}>{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button>
+                  <Textarea aria-label="Message" rows={1} className="min-h-10 max-h-32 min-w-0 flex-1 resize-none max-lg:order-first max-lg:basis-full" value={draft} maxLength={5000} onChange={(e) => { setDraft(e.target.value); if (e.target.value.trim() && activeId) sendTyping(activeId); }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} placeholder="Type a message…" disabled={sending} />
+                  <Button aria-label="Send message" className="ml-auto" onClick={send} disabled={sending || uploading || (!draft.trim() && !attachment)}>{sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}</Button>
                 </div>
               </div>
             )}

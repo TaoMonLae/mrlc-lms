@@ -1,52 +1,24 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useNavigate, useParams, Link } from 'react-router';
 import { AnnouncementForm } from '@/src/components/announcements/AnnouncementForm';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Megaphone } from 'lucide-react';
+import type { AnnouncementFormValues } from '../../../shared/announcements';
+import { apiSend } from '../../lib/api';
 import { toast } from 'sonner';
-import { Announcement } from './AnnouncementsList';
+import { useAnnouncements } from './announcementData';
+import type { Announcement } from './AnnouncementsList';
 
 export default function AnnouncementEdit() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(false);
-  const [announcement, setAnnouncement] = useState<Announcement | null>(null);
+  const { data: announcement, fallback } = useAnnouncements<Announcement>(`/api/announcements/${id}`);
 
-  useEffect(() => {
-    if (!id) return;
-    const fetchAnnouncement = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const res = await fetch(`/api/announcements/${id}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) {
-          toast.error('Announcement not found');
-          navigate('/announcements');
-          return;
-        }
-        setAnnouncement(await res.json());
-      } catch (error) {
-        console.error('Error fetching announcement:', error);
-        toast.error('Failed to load announcement');
-      }
-    };
-    fetchAnnouncement();
-  }, [id, navigate]);
-
-  const handleSubmit = async (values: any) => {
+  const handleSubmit = async (values: AnnouncementFormValues) => {
     setIsLoading(true);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/announcements/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(values),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to update announcement');
-      }
+      await apiSend(`/api/announcements/${id}`, 'PUT', values);
       toast.success('Announcement updated successfully');
       navigate('/announcements');
     } catch (error: any) {
@@ -56,7 +28,7 @@ export default function AnnouncementEdit() {
     }
   };
 
-  if (!announcement) return null;
+  if (!announcement) return fallback;
 
   return (
     <div className="max-w-5xl mx-auto space-y-6">
@@ -80,7 +52,7 @@ export default function AnnouncementEdit() {
         </div>
       </div>
 
-      <AnnouncementForm initialData={announcement} onSubmit={handleSubmit} isLoading={isLoading} />
+      <AnnouncementForm key={id} initialData={announcement} onSubmit={handleSubmit} isLoading={isLoading} />
     </div>
   );
 }

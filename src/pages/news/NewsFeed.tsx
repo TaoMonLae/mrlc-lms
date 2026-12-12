@@ -51,6 +51,7 @@ export default function NewsFeed() {
   const query = params.get("q") || "";
   const listView = params.get("view") === "list";
   const [search, setSearch] = useState(query);
+  const topics = useRef<HTMLElement>(null);
   const [articles, setArticles] = useState<NewsArticle[]>([]);
   const [categories, setCategories] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
@@ -101,6 +102,9 @@ export default function NewsFeed() {
     [category, query],
   );
 
+  const latestLoad = useRef(load);
+  useEffect(() => { latestLoad.current = load; }, [load]);
+
   const loadCategories = useCallback(async () => {
     setCategoriesError(false);
     try {
@@ -122,6 +126,14 @@ export default function NewsFeed() {
   useEffect(() => {
     setSearch(query);
   }, [query]);
+
+  useEffect(() => {
+    const nav = topics.current;
+    const selected = nav?.querySelector<HTMLElement>('[aria-pressed=true]');
+    if (nav && selected && nav.scrollWidth > nav.clientWidth) {
+      nav.scrollLeft += selected.getBoundingClientRect().left - nav.getBoundingClientRect().left - (nav.clientWidth - selected.offsetWidth) / 2;
+    }
+  }, [categories, category]);
 
   const updateFilters = (changes: Record<string, string>) => {
     // Apply onto the latest params, including a change that has not re-rendered
@@ -145,7 +157,7 @@ export default function NewsFeed() {
     try {
       await apiSend("/api/news/refresh", "POST");
       toast.success("News refreshed");
-      await Promise.all([load(), loadCategories()]);
+      await Promise.all([latestLoad.current(), loadCategories()]);
     } catch (err: any) {
       toast.error(err.message || "Refresh failed");
     } finally {
@@ -196,20 +208,8 @@ export default function NewsFeed() {
   return (
     <div className="news-page">
       <header className="news-masthead">
-        <div className="news-edition">
-          <span>MRLC / Learning beyond the classroom</span>
-          <span>World news · Daily digest</span>
-        </div>
         <div className="news-masthead-main">
-          <h1>
-            Newsroom<span aria-hidden="true">.</span>
-          </h1>
-          <p>
-            A wider world. <br />A better-informed classroom.
-          </p>
-        </div>
-        <div className="news-masthead-bottom">
-          <span>Read. Question. Understand.</span>
+          <h1>Newsroom</h1>
           {isAdmin && (
             <div className="news-admin-actions">
               <button
@@ -231,8 +231,8 @@ export default function NewsFeed() {
           )}
         </div>
       </header>
-      <nav className="news-topics" aria-label="News topics">
-        {["ALL", ...categories.filter((item) => item !== "ALL")].map((item) => (
+      <nav ref={topics} className="news-topics" aria-label="News topics">
+        {Array.from(new Set(["ALL", ...categories, category])).map((item) => (
           <button
             key={item}
             type="button"
@@ -289,7 +289,7 @@ export default function NewsFeed() {
       {query && (
         <div className="news-query">
           <span>
-            Search results for <strong>“{query}”</strong>
+            Search results for <strong>“{query}”</strong>{category !== "ALL" && ` in ${category}`}
           </span>
           <button type="button" onClick={() => updateFilters({ q: "" })}>
             Clear search
@@ -351,7 +351,7 @@ export default function NewsFeed() {
         {lead && (
           <AnimatedContent
             key={`${category}-front`}
-            className="news-front"
+            className={briefs.length ? "news-front" : "news-front news-single"}
             distance={14}
             duration={0.45}
             threshold={0}
@@ -377,7 +377,7 @@ export default function NewsFeed() {
               )}
               {footer(lead)}
             </article>
-            <aside className="news-briefing" aria-label="More headlines">
+            {briefs.length > 0 && <aside className="news-briefing" aria-label="More headlines">
               <div className="news-section-label">
                 <span>The briefing</span>
                 <ArrowDown size={14} />
@@ -408,7 +408,7 @@ export default function NewsFeed() {
                   <ArrowUpRight size={15} />
                 </Link>
               </div>
-            </aside>
+            </aside>}
           </AnimatedContent>
         )}
         {archive.length > 0 && (
@@ -453,7 +453,7 @@ export default function NewsFeed() {
         )}
         {error && articles.length > 0 && (
           <div className="news-load-error" role="alert">
-            <p>More stories could not be loaded. Your current stories are still here.</p>
+            <p>{failedPage === 1 ? "Could not refresh these stories." : "More stories could not be loaded."} Your current stories are still here.</p>
             <button className="news-action" onClick={() => load(failedPage)} disabled={loading}>
               Retry loading stories
             </button>
