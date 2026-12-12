@@ -75,6 +75,9 @@ test("toExamResults hides unreleased and score-hidden results", () => {
   ]);
   assert.deepEqual(results.map((result) => [result.id, result.percent, result.passed]), [["shown", 75, true], ["no-pass-mark", 75, null]]);
   assert.equal(results[0].completedAt?.toISOString(), "2026-11-01T00:00:00.000Z");
+  const auto = { ...attempt("auto", "AUTO_SUBMITTED", { releaseMode: "AFTER_GRADING" }), gradingStatus: "COMPLETE", frozenContent: [{ points: 100 }] };
+  const familyResults = toExamResults([auto, { ...auto, invalidatedAt: new Date() }, { ...auto, state: 'PENDING_GRADING' }]);
+  assert.deepEqual(familyResults.map(row => row.percent), [60]);
   assert.equal(isResultReleased({ state: "SUBMITTED", isCompleted: true }, { releaseMode: "SCHEDULED", releaseAt: new Date(1000) }, 999), false);
   assert.equal(isResultReleased({ state: "SUBMITTED", isCompleted: true }, { releaseMode: "SCHEDULED", releaseAt: new Date(1000) }, 1000), true);
 });

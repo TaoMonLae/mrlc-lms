@@ -36,6 +36,7 @@ test('analytics treats empty text, arrays, and matching objects as blank', () =>
 test('selected option arrays are normalized without duplicates', () => {
   assert.deepEqual(analyticsSelectedValues(null, ['executive', 'executive', ' judicial ']), ['executive', 'judicial']);
   assert.deepEqual(analyticsSelectedValues(' Executive ', null), ['Executive']);
+  assert.deepEqual(analyticsSelectedValues(' Executive ', []), ['Executive']);
 });
 
 test('object options preserve stable values and teacher-facing labels', () => {

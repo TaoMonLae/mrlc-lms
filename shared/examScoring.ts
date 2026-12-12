@@ -59,10 +59,14 @@ export function scoreExamObjective(question: any, answer: any, originalDragBank?
     return { score: clamp(score), correct, manual: false };
   }
 
-  if (Array.isArray(answer?.selectedOptions) && answer.selectedOptions.length > 0) {
+  const given = String(answer?.answerText ?? "");
+  const selections = Array.isArray(answer?.selectedOptions) && answer.selectedOptions.length
+    ? answer.selectedOptions
+    : question.multipleSelection && given.trim() ? [given] : [];
+  if (selections.length) {
     // Choice controls represent a set. De-duplicating here prevents crafted
     // payloads from counting one weighted option multiple times.
-    const selectedValues: string[] = (answer.selectedOptions as unknown[]).map((value) => String(value));
+    const selectedValues: string[] = (selections as unknown[]).map((value) => String(value));
     const chosen: string[] = [...new Set<string>(selectedValues)];
     const acceptedSet = new Set(accepted.map(normalize));
     const chosenSet = new Set(chosen.map(normalize));
@@ -90,7 +94,6 @@ export function scoreExamObjective(question: any, answer: any, originalDragBank?
     return { score: 0, correct: false, manual: false };
   }
 
-  const given = String(answer?.answerText ?? "");
   if (!given.trim()) return { score: 0, correct: false, manual: false };
 
   if (question.numericTolerance != null && Number(question.numericTolerance) >= 0 && accepted.length && Number.isFinite(Number(given))) {

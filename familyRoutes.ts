@@ -279,6 +279,7 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
         where: { studentId: student.id, isCompleted: true, score: { not: null } },
         select: {
           id: true, score: true, state: true, isCompleted: true, completedAt: true, submittedAt: true,
+          gradingStatus: true, invalidatedAt: true, frozenContent: true,
           exam: {
             select: {
               title: true, type: true, totalMarks: true, passMark: true,

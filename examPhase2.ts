@@ -3,9 +3,10 @@ import { invigilationChange } from "./lib/examInvigilation";
 import { ensureEditableExamContent } from "./lib/examContent";
 import { examScheduleUpdate } from "./shared/examSchedule";
 import { canWriteExam } from "./shared/examAccess";
-import { manualGradeScores } from "./shared/examGrading";
+import { manualGradeScores, matchingRubricId } from "./shared/examGrading";
 import { summarizeExamAnswers } from "./shared/examReview";
 import { examAvailability } from "./shared/examAvailability";
+import { examAttemptTotal, isResultReleased, isVoidedExamAttempt } from "./shared/examResults";
 import express from "express";
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
@@ -554,7 +555,7 @@ export function registerExamPhase2Routes(deps: Deps): void {
 
       // Resume an in-progress/paused attempt if one exists.
       const existing = await prisma.examAttempt.findFirst({
-        where: { studentId: student.id, examId, state: { in: ["IN_PROGRESS", "PAUSED"] } },
+        where: { studentId: student.id, examId, invalidatedAt: null, state: { in: ["IN_PROGRESS", "PAUSED"] } },
         orderBy: { attemptNumber: "desc" },
       });
       if (existing) {
@@ -612,12 +613,12 @@ export function registerExamPhase2Routes(deps: Deps): void {
       for (let raceRetry = 0; raceRetry < 3 && !attempt; raceRetry++) {
         try {
           attempt = await prisma.$transaction(async (tx: any) => {
-        const priorAttempts = await tx.examAttempt.findMany({ where: { studentId: student.id, examId }, select: { state: true, attemptNumber: true } });
-        if (priorAttempts.some((a: any) => ["IN_PROGRESS", "PAUSED"].includes(a.state))) {
+        const priorAttempts = await tx.examAttempt.findMany({ where: { studentId: student.id, examId }, select: { state: true, attemptNumber: true, invalidatedAt: true } });
+        const validAttempts = priorAttempts.filter((a: any) => !isVoidedExamAttempt(a));
+        if (validAttempts.some((a: any) => ["IN_PROGRESS", "PAUSED"].includes(a.state))) {
           throw Object.assign(new Error("An active attempt already exists. Resume it from My Exams."), { http: 409 });
         }
-        const used = priorAttempts.filter((a: any) => a.state !== "INVALIDATED").length;
-        if (used >= limit) throw Object.assign(new Error("No attempts remaining"), { http: 409 });
+        if (validAttempts.length >= limit) throw Object.assign(new Error("No attempts remaining"), { http: 409 });
         const attemptNumber = priorAttempts.reduce((max: number, a: any) => Math.max(max, a.attemptNumber || 0), 0) + 1;
 
         const accom = assignment?.accommodationId
@@ -802,7 +803,7 @@ export function registerExamPhase2Routes(deps: Deps): void {
         serverTime: new Date().toISOString(),
       },
       exam: {
-        id: exam.id, title: exam.title, durationMinutes: exam.durationMinutes, totalMarks: exam.totalMarks,
+        id: exam.id, title: exam.title, durationMinutes: exam.durationMinutes, totalMarks: examAttemptTotal(attempt, exam.totalMarks),
         settings: {
           audience: exam.settings?.audience || "GED",
           questionTheme: exam.settings?.questionTheme || "ged",
@@ -1043,7 +1044,7 @@ export function registerExamPhase2Routes(deps: Deps): void {
     invigilationEvent?: any,
   ) {
     return prisma.$transaction(async (tx: any) => {
-      const claimWhere: any = { id: attemptId, state: { in: expectedSessionToken ? ["IN_PROGRESS"] : ["IN_PROGRESS", "PAUSED"] } };
+      const claimWhere: any = { id: attemptId, invalidatedAt: null, state: { in: invigilationEvent ? ["IN_PROGRESS", "PAUSED"] : ["IN_PROGRESS"] } };
       if (expectedSessionToken) claimWhere.sessionToken = expectedSessionToken;
       const claimed = await tx.examAttempt.updateMany({ where: claimWhere, data: { sessionToken: null } });
       if (claimed.count !== 1) {
@@ -1056,7 +1057,16 @@ export function registerExamPhase2Routes(deps: Deps): void {
         if (expectedSessionToken && current.state === "IN_PROGRESS") throw Object.assign(new Error("Session changed"), { examCode: "SESSION_CONFLICT" });
         return current;
       }
-      const attempt = await tx.examAttempt.findUnique({ where: { id: attemptId }, include: { exam: { include: { questions: true } }, answers: true } });
+      const attempt = await tx.examAttempt.findUnique({
+        where: { id: attemptId },
+        include: {
+          exam: { include: {
+            questions: true,
+            rubrics: { select: { id: true, questionId: true, criteria: { select: { maxScore: true } } } },
+          } },
+          answers: true,
+        },
+      });
       if (!attempt) throw new Error("attempt missing");
       if (finalAnswers.length) {
         await persistAnswerPayload(tx, attempt, finalAnswers, "SUBMIT", false);
@@ -1094,6 +1104,7 @@ export function registerExamPhase2Routes(deps: Deps): void {
           numericTolerance: frozen.numericTolerance,
           caseSensitive: frozen.caseSensitive,
           partialCredit: frozen.partialCredit,
+          multipleSelection: frozen.multipleSelection,
           requiresManualGrading: frozen.requiresManualGrading,
         } : q;
         // Per-question penalties are only active when negative marking is
@@ -1157,7 +1168,10 @@ export function registerExamPhase2Routes(deps: Deps): void {
         // Queue manual grading items.
         if (r.manual) {
           const existing = await tx.manualGrade.findFirst({ where: { attemptId, questionId: q.id } });
-          if (!existing) await tx.manualGrade.create({ data: { attemptId, questionId: q.id, status: "PENDING" } });
+          if (!existing) {
+            const rubricId = matchingRubricId(attempt.exam.rubrics ?? [], q.id, q.points);
+            await tx.manualGrade.create({ data: { attemptId, questionId: q.id, status: "PENDING", rubricId } });
+          }
         }
       }
 
@@ -1187,7 +1201,7 @@ export function registerExamPhase2Routes(deps: Deps): void {
 
       // Older invigilator actions could change state after a void. The void
       // timestamp still excludes that attempt from released results.
-      if (attempt.invalidatedAt) {
+      if (isVoidedExamAttempt(attempt)) {
         res.json({ released: false, state: "INVALIDATED", message: "This attempt was voided by your teacher." });
         return;
       }
@@ -1195,22 +1209,17 @@ export function registerExamPhase2Routes(deps: Deps): void {
       // A missing policy keeps legacy defaults; a failed lookup must never
       // turn a hidden/scheduled policy into immediate release.
       const policy = await prisma.examResultPolicy.findUnique({ where: { examId: attempt.examId } });
-      const mode = policy?.releaseMode || "IMMEDIATE";
-      const now = Date.now();
-      let released = false;
-      if (mode === "IMMEDIATE") released = ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state);
-      else if (mode === "SCHEDULED") released = !!(policy?.releaseAt && ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state) && now >= new Date(policy.releaseAt).getTime());
-      else if (mode === "AFTER_GRADING") released = ["FINALIZED", "RELEASED"].includes(attempt.state)
-        || (["SUBMITTED", "AUTO_SUBMITTED"].includes(attempt.state) && attempt.gradingStatus === "COMPLETE");
-      else if (mode === "HIDDEN") released = false;
-
-      if (!released) { res.json({ released: false, state: attempt.state, message: "Results are not available yet." }); return; }
+      const summary = { state: attempt.state, title: attempt.exam.title, gradingStatus: attempt.gradingStatus, attemptNumber: attempt.attemptNumber };
+      if (!isResultReleased(attempt, policy)) {
+        res.json({ ...summary, released: false, message: "Results are not available yet." });
+        return;
+      }
 
       const showScore = policy?.showScore !== false;
       const showCorrect = !!policy?.showCorrectAnswers;
       const showExpl = !!policy?.showExplanations;
       const showFeedback = policy?.showTeacherFeedback !== false;
-      const manualGrades = showFeedback ? await prisma.manualGrade.findMany({ where: { attemptId: attempt.id } }) : [];
+      const manualGrades = showFeedback ? await prisma.manualGrade.findMany({ where: { attemptId: attempt.id, isFinalized: true } }) : [];
       const fbByQ: Record<string, any> = {};
       for (const g of manualGrades) fbByQ[g.questionId] = g;
 
@@ -1362,13 +1371,9 @@ export function registerExamPhase2Routes(deps: Deps): void {
       }
 
       res.json({
-        released: true, state: attempt.state,
+        ...summary, released: true,
         score: showScore ? attempt.score : undefined,
-        totalMarks: showScore
-          ? (Array.isArray(attempt.frozenContent) && attempt.frozenContent.length
-              ? attempt.frozenContent.reduce((sum: number, q: any) => sum + Number(q.points || 0), 0)
-              : attempt.exam.totalMarks)
-          : undefined,
+        totalMarks: showScore ? examAttemptTotal(attempt, attempt.exam.totalMarks) : undefined,
         passMark: attempt.exam.passMark,
         passFail: policy?.showPassFail !== false && attempt.exam.passMark != null && attempt.score != null
           ? (attempt.score >= attempt.exam.passMark ? "PASS" : "FAIL") : undefined,
@@ -1722,10 +1727,23 @@ function registerGradingAndOps(deps: any) {
   const { app, prisma, authMiddleware, createAuditLog, logger, helpers } = deps;
   const { user, ipOf, uaOf, num, remainingSeconds, teacherGuard, gradingLimiter, examGuard, attemptExamGuard, canManageExam, finalizeSubmission } = helpers;
 
+  const checkGradeVersion = (grade: { updatedAt: Date } | null, expected: unknown) => {
+    if (expected === undefined) return;
+    if (typeof expected !== "string" || !Number.isFinite(Date.parse(expected))) {
+      throw Object.assign(new Error("Invalid grading timestamp"), { http: 400 });
+    }
+    if (!grade || new Date(grade.updatedAt).getTime() !== Date.parse(expected)) {
+      throw Object.assign(new Error("Another marker changed this response. Reload it before continuing."), { http: 409 });
+    }
+  };
+
   // ── Manual grading queue ─────────────────────────────────────────────────
   app.get("/api/grading/queue", authMiddleware, teacherGuard, async (req: any, res: any) => {
-    const { examId, status } = req.query as Record<string, string>;
+    const { examId, attemptId, questionId, status } = req.query as Record<string, string>;
     try {
+      if ([examId, attemptId, questionId].some(value => value !== undefined && (typeof value !== "string" || !value.trim()))) {
+        res.status(400).json({ error: "Invalid grading filter" }); return;
+      }
       const allowedStatuses = new Set(["PENDING", "IN_REVIEW", "GRADED", "MODERATED", "FINALIZED", "ALL"]);
       if (status && !allowedStatuses.has(status)) { res.status(400).json({ error: "Invalid grading status" }); return; }
       // Teachers only see grading work for exams of classes they teach.
@@ -1737,19 +1755,28 @@ function registerGradingAndOps(deps: any) {
       }
       const rows = await prisma.manualGrade.findMany({
         where: {
-          ...(status === "ALL" ? {} : status ? { status } : { status: { in: ["PENDING", "IN_REVIEW", "GRADED", "MODERATED"] } }),
-          attempt: { ...attemptScope, state: { notIn: ["INVALIDATED", "IN_PROGRESS", "PAUSED", "NOT_STARTED"] } },
+          ...(status === "ALL" ? {} : status ? { status } : { isFinalized: false }),
+          ...(attemptId ? { attemptId } : {}),
+          ...(questionId ? { questionId } : {}),
+          attempt: { ...attemptScope, invalidatedAt: null, state: { notIn: ["INVALIDATED", "IN_PROGRESS", "PAUSED", "NOT_STARTED"] } },
         },
         include: {
-          question: true, rubric: { include: { criteria: true } },
-          attempt: { include: { student: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } } } }, exam: true } },
+          question: true, rubric: { include: { criteria: { orderBy: { orderIndex: "asc" } } } },
+          attempt: { select: {
+            id: true, state: true, attemptNumber: true, studentId: true, examId: true, submittedAt: true, completedAt: true, frozenContent: true,
+            student: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } } } },
+            exam: { select: { id: true, title: true } },
+          } },
         },
         orderBy: { createdAt: "asc" },
       });
       // Fetch all answers for each attempt so the queue can show objective results
       // alongside the written responses that still need marking.
       const attemptIds = [...new Set(rows.map((g: any) => g.attemptId))];
-      const answers = attemptIds.length ? await prisma.examAnswer.findMany({ where: { attemptId: { in: attemptIds } } }) : [];
+      const answers = attemptIds.length ? await prisma.examAnswer.findMany({
+        where: { attemptId: { in: attemptIds } },
+        select: { attemptId: true, questionId: true, answerText: true, selectedOptions: true, maxPoints: true, isCorrect: true, pointsAwarded: true },
+      }) : [];
       const answerMap = new Map(answers.map((a: any) => [`${a.attemptId}:${a.questionId}`, a]));
       const answersByAttempt = new Map<string, any[]>();
       for (const answer of answers) {
@@ -1757,10 +1784,17 @@ function registerGradingAndOps(deps: any) {
         attemptAnswers.push(answer);
         answersByAttempt.set(answer.attemptId, attemptAnswers);
       }
+      const summaries = new Map([...answersByAttempt].map(([id, rows]) => [id, summarizeExamAnswers(rows)]));
       const out = rows.map((g: any) => {
         const ans: any = answerMap.get(`${g.attemptId}:${g.questionId}`);
-        const frozen = Array.isArray(g.attempt?.frozenContent) ? g.attempt.frozenContent.find((q: any) => q.id === g.questionId) : null;
-        return { ...g, question: frozen ? { ...g.question, ...frozen } : g.question, answer: ans ? { answerText: ans.answerText, selectedOptions: ans.selectedOptions, maxPoints: ans.maxPoints } : null, answerSummary: summarizeExamAnswers(answersByAttempt.get(g.attemptId) ?? []) };
+        const { frozenContent, ...attempt } = g.attempt;
+        const frozen = Array.isArray(frozenContent) ? frozenContent.find((q: any) => q.id === g.questionId) : null;
+        return {
+          ...g, attempt,
+          question: frozen ? { ...g.question, ...frozen } : g.question,
+          answer: ans ? { answerText: ans.answerText, selectedOptions: ans.selectedOptions, maxPoints: ans.maxPoints } : null,
+          answerSummary: summaries.get(g.attemptId) ?? summarizeExamAnswers([]),
+        };
       });
       res.json(out);
     } catch (err: any) {
@@ -1782,38 +1816,39 @@ function registerGradingAndOps(deps: any) {
         const grade = await tx.manualGrade.findUnique({ where: { id: req.params.gradeId } });
         if (!grade) throw Object.assign(new Error("not found"), { http: 404 });
         if (grade.isFinalized) throw Object.assign(new Error("already finalized"), { http: 409 });
+        checkGradeVersion(grade, req.body?.expectedUpdatedAt);
         if (grade.scoreOverride == null && grade.score == null) throw Object.assign(new Error("Enter a score before finalizing"), { http: 400 });
 
         // Serialize finalizations per attempt, so the last mark always recomputes the total.
         const attemptLock = await tx.examAttempt.updateMany({
-          where: { id: grade.attemptId, state: { in: ["PENDING_GRADING", "SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } },
+          where: { id: grade.attemptId, invalidatedAt: null, state: { in: ["PENDING_GRADING", "SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } },
           data: { gradingStatus: "PENDING" },
         });
         if (attemptLock.count !== 1) throw Object.assign(new Error("Only submitted, valid attempts can be graded"), { http: 409 });
-        const locked = await tx.manualGrade.updateMany({ where: { id: grade.id, isFinalized: false }, data: { status: grade.status } });
-        if (locked.count !== 1) throw Object.assign(new Error("already finalized"), { http: 409 });
-        const currentGrade = await tx.manualGrade.findUnique({ where: { id: grade.id } });
-        if (!currentGrade) throw Object.assign(new Error("not found"), { http: 404 });
-        if (currentGrade.scoreOverride == null && currentGrade.score == null) throw Object.assign(new Error("Enter a score before finalizing"), { http: 400 });
-        const finalScore = currentGrade.scoreOverride ?? currentGrade.score ?? 0;
-        const answer = await tx.examAnswer.findUnique({ where: { attemptId_questionId: { attemptId: currentGrade.attemptId, questionId: currentGrade.questionId } } });
+        const locked = await tx.manualGrade.updateMany({
+          where: { id: grade.id, isFinalized: false, updatedAt: grade.updatedAt },
+          data: { isFinalized: true, status: "FINALIZED", finalizedAt: new Date(), finalizedById: user(req).userId },
+        });
+        if (locked.count !== 1) throw Object.assign(new Error("This grade changed. Reload it before finalizing."), { http: 409 });
+        const { attemptId, questionId } = grade;
+        const finalScore = grade.scoreOverride ?? grade.score;
+        const answer = await tx.examAnswer.findUnique({ where: { attemptId_questionId: { attemptId, questionId } } });
         const maxPoints = Number(answer?.maxPoints ?? 0);
         if (!answer || !Number.isFinite(finalScore) || finalScore < 0 || finalScore > maxPoints) {
           throw Object.assign(new Error(`Score must be between 0 and ${maxPoints}`), { http: 400 });
         }
-        await tx.manualGrade.update({ where: { id: currentGrade.id }, data: { isFinalized: true, status: "FINALIZED", finalizedAt: new Date(), finalizedById: user(req).userId } });
         // Write the awarded points onto the answer.
-        await tx.examAnswer.updateMany({ where: { attemptId: currentGrade.attemptId, questionId: currentGrade.questionId }, data: { manualScore: finalScore, pointsAwarded: finalScore, gradingState: "GRADED" } });
+        await tx.examAnswer.updateMany({ where: { attemptId, questionId }, data: { manualScore: finalScore, pointsAwarded: finalScore, gradingState: "GRADED" } });
 
         // If no more pending manual grades on this attempt → finalize the attempt score.
-        const pending = await tx.manualGrade.count({ where: { attemptId: currentGrade.attemptId, isFinalized: false } });
-        const attempt = await tx.examAttempt.findUnique({ where: { id: currentGrade.attemptId } });
-        if (pending === 0 && attempt) {
-          const answers = await tx.examAnswer.findMany({ where: { attemptId: currentGrade.attemptId } });
+        const pending = await tx.manualGrade.count({ where: { attemptId, isFinalized: false } });
+        if (pending === 0) {
+          const attempt = await tx.examAttempt.findUnique({ where: { id: attemptId }, select: { state: true } });
+          const answers = await tx.examAnswer.findMany({ where: { attemptId }, select: { pointsAwarded: true } });
           const total = answers.reduce((s: number, a: any) => s + (a.pointsAwarded || 0), 0);
-          await tx.examAttempt.update({ where: { id: currentGrade.attemptId }, data: { score: Math.max(0, total), state: attempt.state === "RELEASED" ? "RELEASED" : "FINALIZED", gradingStatus: "COMPLETE", gradedAt: new Date() } });
+          await tx.examAttempt.update({ where: { id: attemptId }, data: { score: Math.max(0, total), state: attempt.state === "RELEASED" ? "RELEASED" : "FINALIZED", gradingStatus: "COMPLETE", gradedAt: new Date() } });
         }
-        return { gradeId: currentGrade.id, attemptFinalized: pending === 0 };
+        return { gradeId: grade.id, attemptFinalized: pending === 0 };
       });
       await createAuditLog(user(req).userId, user(req).email, "FINALIZE", "MANUAL_GRADE", req.params.gradeId, `Finalized grade.`, ipOf(req), uaOf(req), "SUCCESS");
       res.json(result);
@@ -1830,7 +1865,7 @@ function registerGradingAndOps(deps: any) {
       const answer = await prisma.examAnswer.findUnique({ where: { attemptId_questionId: { attemptId, questionId } } });
       if (!answer) { res.status(404).json({ error: "Question is not part of this attempt" }); return; }
       const attempt = await prisma.examAttempt.findUnique({ where: { id: attemptId } });
-      if (!attempt || !["PENDING_GRADING", "SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state)) {
+      if (!attempt || isVoidedExamAttempt(attempt) || !["PENDING_GRADING", "SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state)) {
         res.status(409).json({ error: "Only submitted, valid attempts can be graded" }); return;
       }
       if (b.status !== undefined && !["PENDING", "IN_REVIEW", "GRADED", "MODERATED"].includes(b.status)) {
@@ -1838,6 +1873,10 @@ function registerGradingAndOps(deps: any) {
       }
       const existing = await prisma.manualGrade.findFirst({ where: { attemptId, questionId } });
       if (existing?.isFinalized) { res.status(409).json({ error: "Grade is finalized and locked" }); return; }
+      checkGradeVersion(existing, b.expectedUpdatedAt);
+      if (existing?.rubricId && b.rubricId !== undefined && existing.rubricId !== b.rubricId) {
+        res.status(409).json({ error: "The grading rubric has changed. Reload this response before marking." }); return;
+      }
       // Partial saves preserve feedback and marker assignments the editor did not send.
       const merged = { ...existing, ...b, status: b.status || "GRADED" };
       const rubric = merged.rubricId ? await prisma.gradingRubric.findUnique({ where: { id: merged.rubricId }, include: { criteria: true } }) : null;
@@ -1856,23 +1895,28 @@ function registerGradingAndOps(deps: any) {
       }
       let grade: any;
       if (existing) {
-        const updated = await prisma.manualGrade.updateMany({ where: { id: existing.id, isFinalized: false }, data });
-        if (updated.count !== 1) { res.status(409).json({ error: "Grade is finalized and locked" }); return; }
-        grade = await prisma.manualGrade.findUnique({ where: { id: existing.id } });
+        [grade] = await prisma.manualGrade.updateManyAndReturn({
+          where: { id: existing.id, isFinalized: false, updatedAt: existing.updatedAt, attempt: { invalidatedAt: null, state: attempt.state } }, data,
+        });
+        if (!grade) { res.status(409).json({ error: "This response changed. Reload it before marking." }); return; }
       } else {
         grade = await prisma.manualGrade.create({ data: { attemptId, questionId, ...data } });
       }
 
       await createAuditLog(user(req).userId, user(req).email, "GRADE", "MANUAL_GRADE", grade.id, `Graded Q ${questionId} on attempt ${attemptId} (status ${data.status}).`, ipOf(req), uaOf(req), "SUCCESS");
       res.json(grade);
-    } catch (err) { logger.error(err); res.status(500).json({ error: "Internal Server Error" }); }
+    } catch (err: any) {
+      if (err?.http) { res.status(err.http).json({ error: err.message }); return; }
+      logger.error(err); res.status(500).json({ error: "Internal Server Error" });
+    }
   });
 
   // Release results for an exam (bulk) → flips eligible attempts to RELEASED.
   app.post("/api/exams/:id/release", authMiddleware, teacherGuard, examGuard(), async (req: any, res: any) => {
     try {
       const updated = await prisma.examAttempt.updateMany({
-        where: { examId: req.params.id, state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED"] } },
+        where: { examId: req.params.id, invalidatedAt: null, isCompleted: true, score: { not: null },
+          state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED"] }, OR: [{ gradingStatus: "COMPLETE" }, { gradingStatus: null }] },
         data: { state: "RELEASED", releasedAt: new Date() },
       });
       await createAuditLog(user(req).userId, user(req).email, "RELEASE", "EXAM", req.params.id, `Released results for ${updated.count} attempt(s).`, ipOf(req), uaOf(req), "SUCCESS");
@@ -1892,7 +1936,7 @@ function registerGradingAndOps(deps: any) {
         include: { optionRows: { orderBy: { orderIndex: "asc" } } },
       });
       const attempts = await prisma.examAttempt.findMany({
-        where: { examId, state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } },
+        where: { examId, invalidatedAt: null, state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } },
         include: { answers: true },
       });
       const activeQuestionIds = questions.map((question: any) => question.id);
@@ -1982,7 +2026,7 @@ function registerGradingAndOps(deps: any) {
   app.get("/api/exams/:id/analytics", authMiddleware, teacherGuard, examGuard(), async (req: any, res: any) => {
     try {
       const stats = await prisma.questionStatistic.findMany({ where: { examId: req.params.id }, include: { question: true } }).catch(() => []);
-      const attempts = await prisma.examAttempt.findMany({ where: { examId: req.params.id, state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } } }).catch(() => []);
+      const attempts = await prisma.examAttempt.findMany({ where: { examId: req.params.id, invalidatedAt: null, state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] } } }).catch(() => []);
       const scores = attempts.map((a: any) => a.score).filter((s: any) => s != null);
       const exam = await prisma.exam.findUnique({ where: { id: req.params.id } });
       res.json({

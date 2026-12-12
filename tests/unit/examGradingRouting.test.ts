@@ -25,6 +25,7 @@ test('Express grading routes save, finalize a zero mark, and reject later edits'
     manualGrade: {
       findFirst: async () => grade,
       findUnique: async ({ where }: any) => where.id === 'g1' ? { ...grade, attempt } : null,
+      updateManyAndReturn: async ({ data }: any) => { if (grade.isFinalized) return []; grade = { ...grade, ...data }; return [grade]; },
       updateMany: async ({ data }: any) => { if (grade.isFinalized) return { count: 0 }; grade = { ...grade, ...data }; return { count: 1 }; },
       update: async ({ data }: any) => { grade = { ...grade, ...data }; return grade; },
       count: async () => grade.isFinalized ? 0 : 1,

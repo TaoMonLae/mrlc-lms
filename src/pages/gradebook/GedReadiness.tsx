@@ -1,9 +1,12 @@
-import React, { Fragment, useEffect, useState } from 'react';
+import { Fragment, useState } from 'react';
 import { Check, MessageSquareText, Target } from 'lucide-react';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { apiGet, apiSend } from '../../lib/api';
+import { useGradeClasses, useGradeQuery } from './useGradebook';
+import { GradeLoadError } from './GradeFilters';
+import { useGradeLeaveGuard } from '../../lib/useGradeLeaveGuard';
+import { apiSend } from '../../lib/api';
 import { usePermissions } from '../../lib/permissions';
 
 const SUBJECT_LABELS: Record<string, string> = {
@@ -48,49 +51,57 @@ export default function GedReadinessPage() {
   const { hasPermission } = usePermissions();
   const canManage = hasPermission('manage_ged_readiness') || hasPermission('manage_grades');
 
-  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
-  const [classId, setClassId] = useState('');
-  const [matrix, setMatrix] = useState<Matrix | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { classes, classId, setClassId, classQuery } = useGradeClasses();
+  const { data: matrix, error, loading, update, reload } = useGradeQuery<Matrix>(
+    classId ? `/api/ged-readiness?classId=${encodeURIComponent(classId)}` : null
+  );
+  const [saveError, setSaveError] = useState('');
   const [saving, setSaving] = useState('');
   const [openNotes, setOpenNotes] = useState('');
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    apiGet<any[]>('/api/classes').then((cs) => {
-      const list = cs.map((c) => ({ id: c.id, name: c.name }));
-      setClasses(list);
-      if (list[0]) setClassId(list[0].id);
-    }).catch(() => {});
-  }, []);
+  const dirty = matrix?.rows.some(row => matrix.subjects.some(subject => {
+    const draft = noteDrafts[`${row.studentId}:${subject}`];
+    return draft != null && draft !== (row.notes?.[subject] ?? '');
+  })) ?? false;
+  const canLeave = useGradeLeaveGuard(dirty, Boolean(saving), 'Discard unsaved family notes?');
 
-  useEffect(() => {
-    if (!classId) return;
-    setLoading(true);
-    apiGet<Matrix>(`/api/ged-readiness?classId=${classId}`)
-      .then(setMatrix)
-      .catch(() => toast.error('Failed to load GED readiness'))
-      .finally(() => setLoading(false));
-  }, [classId]);
+  const changeClass = (id: string) => {
+    if (!id || id === classId || !canLeave()) return;
+    setOpenNotes('');
+    setNoteDrafts({});
+    setSaveError('');
+    setClassId(id);
+  };
 
   const updateStatus = async (studentId: string, subject: string, status: string, note?: string) => {
-    const now = new Date().toISOString();
-    setMatrix((prev) => prev && {
-      ...prev,
-      rows: prev.rows.map((r) => r.studentId === studentId ? {
-        ...r,
-        readiness: { ...r.readiness, [subject]: status },
-        reviewedAt: { ...(r.reviewedAt || {}), [subject]: now },
-        notes: note === undefined ? r.notes : { ...(r.notes || {}), [subject]: note },
-      } : r),
-    });
+    if (saving) return;
     const key = `${studentId}:${subject}`;
     setSaving(key);
+    setSaveError('');
     try {
-      await apiSend('/api/ged-readiness', 'PUT', note === undefined ? { studentId, subject, status } : { studentId, subject, status, note });
-      if (note !== undefined) toast.success('Note saved. Families see it in the Family Portal.');
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to save');
+      const saved = await apiSend<{ updatedAt: string; status: string; note?: string | null }>(
+        '/api/ged-readiness', 'PUT', { studentId, subject, status, note }
+      );
+      update(prev => ({
+        ...prev,
+        rows: prev.rows.map(r => r.studentId === studentId ? {
+          ...r,
+          readiness: { ...r.readiness, [subject]: saved.status },
+          reviewedAt: { ...r.reviewedAt, [subject]: saved.updatedAt },
+          notes: note === undefined ? r.notes : { ...r.notes, [subject]: saved.note ?? '' },
+        } : r),
+      }));
+      if (note !== undefined) {
+        setNoteDrafts(prev => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        toast.success('Note saved. Families see it in the Family Portal.');
+      }
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setSaving('');
     }
@@ -104,41 +115,45 @@ export default function GedReadinessPage() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <Target className="h-6 w-6 text-aubergine-600" /> GED Readiness
+            <Target className="h-6 w-6 text-primary" /> GED Readiness
           </h1>
           <p className="text-sm text-muted-foreground mt-1">Track each student's readiness across the four GED subjects.</p>
         </div>
-        <Select value={classId} onValueChange={setClassId}>
-          <SelectTrigger className="w-[220px]"><SelectValue placeholder="Class">{classes.find((c) => c.id === classId)?.name || 'Class'}</SelectValue></SelectTrigger>
+        <Select value={classId} disabled={Boolean(saving) || !classes.length} onValueChange={changeClass}>
+          <SelectTrigger aria-label="Filter readiness by class" className="w-full sm:w-[220px]"><SelectValue placeholder="Class">{classes.find((c) => c.id === classId)?.name || 'Class'}</SelectValue></SelectTrigger>
           <SelectContent>
             {classes.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
           </SelectContent>
         </Select>
       </div>
 
+      {classQuery.error && <GradeLoadError error={classQuery.error} retry={classQuery.reload} />}
+      {error && <GradeLoadError error={error} retry={reload} />}
+      {saveError && <p role="alert" className="text-sm text-destructive">Changes were not saved. {saveError}</p>}
+      {!classQuery.loading && !classQuery.error && !classId && <p>No classes available.</p>}
       {canManage && totalCells > 0 && staleCount > 0 && (
         <div role="status" className="rounded-md border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-foreground">
           <span className="font-semibold">{staleCount} of {totalCells} ratings</span> have not been reviewed in the last {STALE_DAYS} days. Families see the review date in the Family Portal, so please confirm or update them. Choosing "Still accurate" records today's review without changing the rating.
         </div>
       )}
 
-      <div className="bg-card border border-border rounded-sm shadow-sm overflow-x-auto">
+      {!error && !classQuery.error && (classQuery.loading || classId) && <div className="bg-card border border-border rounded-lg overflow-auto max-h-[68dvh]">
         <table className="w-full text-left text-sm">
-          <thead className="bg-muted/50 text-muted-foreground uppercase tracking-wider font-semibold text-[11px]">
+          <thead className="sticky top-0 z-20 bg-muted text-muted-foreground font-semibold text-xs">
             <tr>
-              <th className="px-6 py-4 min-w-[220px]">Student</th>
+              <th className="sticky left-0 z-10 bg-muted px-4 py-4 min-w-36 sm:min-w-52">Student</th>
               {(matrix?.subjects || ['RLA', 'MATH', 'SCIENCE', 'SOCIAL_STUDIES']).map((s) => (
                 <th key={s} className="px-4 py-4 min-w-[170px]">{SUBJECT_LABELS[s] || s}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {loading && <tr><td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">Loading…</td></tr>}
-            {!loading && (matrix?.rows.length ?? 0) === 0 && <tr><td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">No students in this class.</td></tr>}
+            {(loading || classQuery.loading) && <tr><td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">Loading…</td></tr>}
+            {!loading && matrix?.rows.length === 0 && <tr><td colSpan={5} className="px-6 py-8 text-center text-muted-foreground">No students in this class.</td></tr>}
             {!loading && matrix?.rows.map((r) => (
               <Fragment key={r.studentId}>
               <tr className="hover:bg-muted/50 align-top">
-                <td className="px-6 py-3 font-medium text-foreground">
+                <td className="sticky left-0 z-10 bg-card px-4 py-3 font-medium text-foreground">
                   {r.name} <span className="text-xs text-muted-foreground font-mono ml-1">{r.code}</span>
                   {canManage && <button type="button" onClick={() => setOpenNotes(openNotes === r.studentId ? '' : r.studentId)} aria-expanded={openNotes === r.studentId} className="mt-1 flex min-h-8 items-center gap-1.5 text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                     <MessageSquareText className="h-3.5 w-3.5" aria-hidden="true" />Notes for family{Object.values(r.notes || {}).filter(Boolean).length ? ` (${Object.values(r.notes || {}).filter(Boolean).length})` : ''}
@@ -149,9 +164,9 @@ export default function GedReadinessPage() {
                   return (
                   <td key={sub} className="px-4 py-3">
                     {canManage ? (
-                      <Select value={r.readiness[sub]} onValueChange={(v) => updateStatus(r.studentId, sub, v)}>
-                        <SelectTrigger className={`h-9 ${saving === `${r.studentId}:${sub}` ? 'opacity-60' : ''}`}>
-                          <SelectValue />
+                      <Select disabled={Boolean(saving)} value={r.readiness[sub]} onValueChange={(v) => updateStatus(r.studentId, sub, v)}>
+                        <SelectTrigger aria-label={`${r.name} · ${SUBJECT_LABELS[sub]} readiness`} className={`h-9 ${saving === `${r.studentId}:${sub}` ? 'opacity-60' : ''}`}>
+                          <SelectValue>{STATUS_LABELS[r.readiness[sub]]}</SelectValue>
                         </SelectTrigger>
                         <SelectContent>
                           {matrix.statuses.map((st) => <SelectItem key={st} value={st}>{STATUS_LABELS[st]}</SelectItem>)}
@@ -162,9 +177,9 @@ export default function GedReadinessPage() {
                         {STATUS_LABELS[r.readiness[sub]] || r.readiness[sub]}
                       </span>
                     )}
-                    <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px]">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs">
                       <span className={stale ? 'font-semibold text-warning' : 'text-muted-foreground'}>{reviewLabel(r.reviewedAt?.[sub])}</span>
-                      {canManage && stale && <button type="button" disabled={saving === `${r.studentId}:${sub}`} onClick={() => updateStatus(r.studentId, sub, r.readiness[sub])} className="inline-flex min-h-7 items-center gap-1 font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><Check className="h-3 w-3" aria-hidden="true" />Still accurate</button>}
+                      {canManage && stale && <button type="button" disabled={Boolean(saving)} onClick={() => updateStatus(r.studentId, sub, r.readiness[sub])} className="inline-flex min-h-7 items-center gap-1 font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"><Check className="h-3 w-3" aria-hidden="true" />Still accurate</button>}
                     </div>
                   </td>
                   );
@@ -181,8 +196,8 @@ export default function GedReadinessPage() {
                         return (
                           <div key={sub}>
                             <Label htmlFor={`note-${key}`} className="text-xs font-semibold">{SUBJECT_LABELS[sub] || sub}</Label>
-                            <textarea id={`note-${key}`} value={draft} maxLength={500} rows={3} onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [key]: e.target.value }))} className="mt-1 block w-full resize-y rounded-md border border-input bg-card p-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40" placeholder="For example: Practise fractions 15 minutes each evening." />
-                            <button type="button" disabled={saving === key || draft === (r.notes?.[sub] ?? '')} onClick={() => updateStatus(r.studentId, sub, r.readiness[sub], draft)} className="mt-2 inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">Save note</button>
+                            <textarea disabled={saving === key} id={`note-${key}`} value={draft} maxLength={500} rows={3} onChange={(e) => setNoteDrafts((prev) => ({ ...prev, [key]: e.target.value }))} className="mt-1 block w-full resize-y rounded-md border border-input bg-card p-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40" placeholder="For example: Practise fractions 15 minutes each evening." />
+                            <button type="button" disabled={Boolean(saving) || draft === (r.notes?.[sub] ?? '')} onClick={() => updateStatus(r.studentId, sub, r.readiness[sub], draft)} className="mt-2 inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary/90 disabled:opacity-50">Save note</button>
                           </div>
                         );
                       })}
@@ -194,7 +209,7 @@ export default function GedReadinessPage() {
             ))}
           </tbody>
         </table>
-      </div>
+      </div>}
 
       {/* Legend */}
       <div className="flex flex-wrap gap-2">

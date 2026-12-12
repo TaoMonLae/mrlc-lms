@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { Link, Navigate, useParams, useNavigate } from 'react-router';
-import { ArrowLeft, Edit, Play, Users, BarChart3, Clock, CheckCircle2, Settings, Trash2, BookOpenCheck, Loader2, ChevronDown, CalendarClock, Printer, ListChecks, Radio, KeyRound } from 'lucide-react';
+import { ArrowLeft, Edit, Play, Users, CheckCircle2, Settings, Trash2, BookOpenCheck, Loader2, ChevronDown, CalendarClock, Printer, ListChecks, Radio, KeyRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import './exam-profile.css';
 import { toast } from 'sonner';
-import { apiSend } from '../../lib/api';
+import { apiGet, apiSend } from '../../lib/api';
+import { examAttemptTotal, isVoidedExamAttempt, teacherExamPercentage } from '../../../shared/examResults';
 
 import { useAuth } from '../../providers/AuthProvider';
 import ExamPermissionsDialog, { type PermissionScope } from '../../components/exams/ExamPermissionsDialog';
@@ -16,6 +17,7 @@ type SubmissionRow = {
   studentName: string;
   studentId: string;
   score: number | null;
+  total: number;
   completedAt: string | null;
   startedAt: string | null;
 };
@@ -33,7 +35,8 @@ type ExamData = {
   status: string;
   submissions: number;
   totalStudents: number;
-  avgScore: number;
+  avgScore: number | null;
+  pending: number;
   recentSubmissions: SubmissionRow[];
 };
 
@@ -45,11 +48,13 @@ export default function ExamProfile() {
   const { user } = useAuth();
   const [exam, setExam] = useState<ExamData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(false);
   const [permissionScope, setPermissionScope] = useState<PermissionScope | null>(null);
 
   const handleSyncGradebook = async () => {
-    if (!confirm('Sync best exam scores into the gradebook for this class?')) return;
+    if (!confirm('Sync each student’s best released, visible score to the gradebook? Scores are scaled to the current exam total.')) return;
     setSyncing(true);
     try {
       const res = await apiSend<{ count: number }>(`/api/exams/${id}/sync-gradebook`, 'POST');
@@ -75,37 +80,20 @@ export default function ExamProfile() {
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    setLoading(true); setExam(null); setPermissionScope(null);
+    setLoading(true); setError(''); setExam(null); setPermissionScope(null);
     const fetchExam = async () => {
       try {
-        const token = sessionStorage.getItem('auth_token');
-        const res = await fetch(`/api/exams/${id}`, {
-          signal: controller.signal,
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const data = await apiGet(`/api/exams/${id}`, { signal: controller.signal, timeoutMs: 20000 });
         if (controller.signal.aborted) return;
-        if (!res.ok) {
-          if (res.status === 404) {
-            setExam(null);
-          } else if (res.status === 401 || res.status === 403) {
-            toast.error('You do not have permission to view this exam');
-          } else {
-            throw new Error('Failed to fetch exam');
-          }
-          return;
-        }
-        const data = await res.json();
-        if (controller.signal.aborted) return;
-        const attempts = data.attempts || [];
-        const completed = attempts.filter((a: any) => a.isCompleted);
-        const scored = completed.filter((a: any) => typeof a.score === 'number');
-        const avgScore = scored.length
-          ? Math.round(scored.reduce((s: number, a: any) => {
-              const total = data.totalMarks || 100;
-              return s + ((a.score / total) * 100);
-            }, 0) / scored.length)
-          : 0;
         const totalPoints = data.totalMarks ?? (data.questions || []).reduce((s: number, q: any) => s + (q.points || 0), 0);
+        const completed = (data.attempts || [])
+          .filter((attempt: any) => attempt.isCompleted && !isVoidedExamAttempt(attempt))
+          .sort((a: any, b: any) => Date.parse(b.completedAt || '') - Date.parse(a.completedAt || ''));
+        const percentages = completed.map((attempt: any) => teacherExamPercentage(attempt, totalPoints))
+          .filter((percent: number | null) => percent != null);
+        const avgScore = percentages.length
+          ? Math.round(percentages.reduce((sum: number, percent: number) => sum + percent, 0) / percentages.length * 10) / 10
+          : null;
         setExam({
           id: data.id,
           access: data.access,
@@ -117,29 +105,30 @@ export default function ExamProfile() {
           durationMinutes: data.durationMinutes || 0,
           totalPoints,
           status: data.status || (data.type === 'MOCK' ? 'DRAFT' : 'PUBLISHED'),
-          submissions: completed.length,
-          totalStudents: data.class?._count?.students ?? attempts.length,
+          submissions: new Set(completed.map((a: any) => a.studentId)).size,
+          pending: completed.filter((a: any) => a.score == null || a.state === 'PENDING_GRADING' || a.gradingStatus === 'PENDING').length,
+          totalStudents: data.class?._count?.students ?? 0,
           avgScore,
           recentSubmissions: completed.slice(0, 8).map((a: any) => ({
             id: a.id,
             studentName: fullName(a.student?.user),
             studentId: a.studentId,
-            score: typeof a.score === 'number' ? a.score : null,
+            score: teacherExamPercentage(a, totalPoints) == null ? null : a.score,
+            total: examAttemptTotal(a, totalPoints),
             completedAt: a.completedAt || null,
             startedAt: a.startedAt || null,
           })),
         });
       } catch (error) {
         if (controller.signal.aborted) return;
-        console.error('Error fetching exam:', error);
-        toast.error('Failed to load exam');
+        setError(error instanceof Error ? error.message : 'Could not load this exam.');
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
     };
     void fetchExam();
     return () => controller.abort();
-  }, [id]);
+  }, [id, retry]);
 
   if (loading) {
     return (
@@ -158,7 +147,8 @@ export default function ExamProfile() {
           Back to Exams
         </Button>
         <div className="bg-card border border-border rounded-sm p-8 text-center text-muted-foreground">
-          Exam not found.
+          <p role="alert">{error || 'Exam not found.'}</p>
+          <Button variant="outline" className="mt-3" onClick={() => setRetry(n => n + 1)}>Try again</Button>
         </div>
       </div>
     );
@@ -183,9 +173,8 @@ export default function ExamProfile() {
         </Button>
         <header className="exam-profile-header">
           <div className="exam-profile-title">
-            <div className="exam-profile-eyebrow">EXAM OVERVIEW <Badge className={exam.status === 'PUBLISHED' ? 'bg-emerald-500 hover:bg-emerald-600' : 'bg-amber-100 text-amber-800 hover:bg-amber-100'}>{exam.status}</Badge></div>
             <h1>{exam.title}</h1>
-            <p>{exam.className}<span aria-hidden="true">·</span>{exam.subject}{exam.ownerName && <><span aria-hidden="true">·</span>Owner · {exam.ownerName}</>}</p>
+            <p><Badge variant="secondary">{exam.status}</Badge>{exam.className}<span aria-hidden="true">·</span>{exam.subject}{exam.ownerName && <><span aria-hidden="true">·</span>Owner · {exam.ownerName}</>}</p>
           </div>
           <nav className="exam-commandbar" aria-label="Exam actions">
             <div className="exam-command-groups">
@@ -209,7 +198,7 @@ export default function ExamProfile() {
                   <DropdownMenuItem render={<Link to={`/exams/${id}/results`} />} nativeButton={false}><ListChecks /><span><strong>Review student answers</strong><small>See correct, incorrect & partial responses</small></span></DropdownMenuItem>
                   <DropdownMenuItem render={<Link to={`/exam2/grading?examId=${id}`} />} nativeButton={false}><CheckCircle2 /><span><strong>Grade responses</strong><small>Award marks for written answers</small></span></DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={handleSyncGradebook} disabled={syncing}>{syncing ? <Loader2 className="animate-spin" /> : <BookOpenCheck />}<span><strong>{syncing ? 'Syncing…' : 'Sync to Gradebook'}</strong><small>Transfer each student’s best score</small></span></DropdownMenuItem>
+                  <DropdownMenuItem onClick={handleSyncGradebook} disabled={syncing}>{syncing ? <Loader2 className="animate-spin" /> : <BookOpenCheck />}<span><strong>{syncing ? 'Syncing…' : 'Sync to Gradebook'}</strong><small>Transfer each student’s best released score</small></span></DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -224,71 +213,53 @@ export default function ExamProfile() {
 
       {permissionScope && <ExamPermissionsDialog key={`${id}/${permissionScope}`} examId={exam.id} scope={permissionScope} onClose={() => setPermissionScope(null)} />}
 
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-         <div className="bg-card p-5 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-12 w-12 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600">
-            <Users className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-foreground">{exam.submissions} <span className="text-sm font-normal text-muted-foreground">/ {exam.totalStudents}</span></p>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mt-1">Submitted</p>
-          </div>
+      <dl className="grid grid-cols-2 gap-4 border-y border-border py-4 tabular-nums sm:grid-cols-4">
+        <div>
+          <dt className="text-sm text-muted-foreground">Students submitted</dt>
+          <dd className="mt-1 text-xl font-semibold">{exam.submissions} / {exam.totalStudents}</dd>
         </div>
-        <div className="bg-card p-5 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-12 w-12 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-600">
-            <BarChart3 className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-foreground">{exam.avgScore}%</p>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mt-1">Avg Score</p>
-          </div>
+        <div>
+          <dt className="text-sm text-muted-foreground">Average score</dt>
+          <dd className="mt-1 text-xl font-semibold">{exam.avgScore != null ? `${exam.avgScore}%` : '—'}</dd>
         </div>
-        <div className="bg-card p-5 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-12 w-12 rounded-full bg-aubergine-100 dark:bg-aubergine-900/30 flex items-center justify-center text-aubergine-600">
-            <Clock className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-foreground">{exam.durationMinutes}m</p>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mt-1">Duration</p>
-          </div>
+        <div>
+          <dt className="text-sm text-muted-foreground">Total points</dt>
+          <dd className="mt-1 text-xl font-semibold">{exam.totalPoints}</dd>
         </div>
-        <div className="bg-card p-5 rounded-sm border border-border shadow-sm flex items-center gap-4">
-          <div className="h-12 w-12 rounded-full bg-lavender flex items-center justify-center text-accent-purple">
-            <CheckCircle2 className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-foreground">{exam.totalPoints}</p>
-            <p className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mt-1">Total Points</p>
-          </div>
+        <div>
+          <dt className="text-sm text-muted-foreground">Attempts to grade</dt>
+          <dd className="mt-1 text-xl font-semibold">{exam.pending > 0
+            ? <Link className="text-primary hover:underline" to={`/exam2/grading?examId=${id}`}>{exam.pending} · Grade now</Link>
+            : 0}</dd>
         </div>
-      </div>
+      </dl>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-6">
-          <div className="bg-card border border-border rounded-sm overflow-hidden shadow-sm">
-            <div className="p-4 border-b border-border flex justify-between items-center">
-              <h2 className="font-semibold text-foreground">Recent Submissions</h2>
+        <div className="min-w-0 lg:col-span-2 space-y-6">
+          <div className="bg-card border border-border rounded-lg overflow-hidden">
+            <div className="p-4 border-b border-border flex flex-wrap gap-2 justify-between items-center">
+              <h2 className="font-semibold text-foreground">Recent submissions</h2>
               <Button variant="ghost" size="sm" render={<Link to={`/exams/${id}/results`} />} nativeButton={false}>Review all answers</Button>
             </div>
             <div className="p-0 overflow-x-auto">
                <table className="w-full text-left text-sm">
-                <thead className="bg-muted/50 text-muted-foreground uppercase tracking-wider font-semibold text-[11px]">
+                <thead className="bg-muted/50 text-muted-foreground font-semibold text-xs">
                   <tr>
-                    <th className="px-6 py-3">Student</th>
-                    <th className="px-6 py-3">Score</th>
-                    <th className="px-6 py-3">Time Taken</th>
-                    <th className="px-6 py-3 text-right">Action</th>
+                    <th className="px-3 py-3 sm:px-5">Student</th>
+                    <th className="px-3 py-3 sm:px-5">Score</th>
+                    <th className="hidden px-3 py-3 sm:table-cell sm:px-5">Time taken</th>
+                    <th className="px-3 py-3 sm:px-5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
                   {exam.recentSubmissions.map(sub => (
                     <tr key={sub.id} className="hover:bg-muted/50">
-                      <td className="px-6 py-3 font-medium text-foreground">
-                        <Link to={`/students/${sub.studentId}`} className="hover:underline hover:text-aubergine-600">{sub.studentName}</Link>
+                      <td className="px-3 py-3 sm:px-5 font-medium text-foreground">
+                        <Link to={`/students/${sub.studentId}`} className="hover:underline text-primary">{sub.studentName}</Link>
                       </td>
-                      <td className="px-6 py-3 text-muted-foreground">{sub.score !== null ? `${sub.score}` : 'Pending grading'}</td>
-                      <td className="px-6 py-3 text-muted-foreground">{formatTime(sub.startedAt, sub.completedAt)}</td>
-                      <td className="px-6 py-3 text-right">
+                      <td className="px-3 py-3 sm:px-5 text-muted-foreground">{sub.score !== null ? `${sub.score} / ${sub.total}` : 'Pending grading'}</td>
+                      <td className="hidden px-3 py-3 text-muted-foreground sm:table-cell sm:px-5">{formatTime(sub.startedAt, sub.completedAt)}</td>
+                      <td className="px-3 py-3 sm:px-5 text-right">
                         <Button variant="ghost" size="sm" render={<Link to={`/exams/${id}/results?attemptId=${sub.id}`} />} nativeButton={false}>Review</Button>
                       </td>
                     </tr>
@@ -305,24 +276,24 @@ export default function ExamProfile() {
         </div>
 
         <div className="space-y-6">
-          <div className="bg-card border border-border rounded-sm p-5 shadow-sm">
+          <div className="bg-card border border-border rounded-lg p-5">
             <h2 className="font-semibold text-foreground mb-4 flex items-center">
               <Settings className="h-4 w-4 mr-2" /> Properties
             </h2>
             <div className="space-y-3 text-sm">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4 [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Class Target</span>
                 <span className="font-medium text-foreground">{exam.className}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4 [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Subject</span>
                 <span className="font-medium text-foreground">{exam.subject}</span>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4 [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Type</span>
                 <span className="font-medium text-foreground">{exam.type}</span>
               </div>
-               <div className="flex justify-between">
+               <div className="flex justify-between gap-4 [overflow-wrap:anywhere]">
                 <span className="text-muted-foreground">Timer</span>
                 <span className="font-medium text-foreground">{exam.durationMinutes ? `${exam.durationMinutes} min` : 'None'}</span>
               </div>

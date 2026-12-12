@@ -124,6 +124,7 @@ export default function ExamsList() {
         <div className="bg-card border border-border rounded-sm p-12 text-center">
           <p className="text-lg font-medium text-foreground">No exams found</p>
           <p className="text-sm text-muted-foreground">{searchTerm ? 'Try adjusting your search.' : showArchived ? 'Archived exams will appear here. Your active exams are still available under Show active.' : 'Create your first exam to get started.'}</p>
+          {searchTerm && <Button className="mt-3" variant="outline" onClick={() => setSearchTerm('')}>Clear search</Button>}
         </div>
       ) : (
         <>

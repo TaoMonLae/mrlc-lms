@@ -1,205 +1,106 @@
-import React, { useEffect, useState } from 'react';
-import { apiGet } from '../../lib/api';
-import {
-  GraduationCap,
-  BarChart3, 
-  Trophy, 
-  MessageSquare, 
-  CheckCircle2, 
-  FileText,
-  ChevronRight,
-  TrendingDown,
-  TrendingUp,
-  Download
-} from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { ArrowRight, ChevronRight } from 'lucide-react';
+import { Link, useSearchParams } from 'react-router';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Progress } from '@/components/ui/progress';
-import { Separator } from '@/components/ui/separator';
+import { displayDeadline } from '../../lib/workDeadlines';
+import { useStudentExamData } from '../exam2/useStudentExamData';
 
 interface ResultRow {
-  id: string; title: string; subject: string; score: number; total: number;
-  grade: string; date: string; feedback: string; classAverage: number;
+  id: string;
+  attemptNumber?: number;
+  title: string;
+  subject: string;
+  score: number;
+  total: number | null;
+  grade: string | null;
+  date: string;
+  feedback?: string;
 }
 
-const EMPTY_SUMMARY = { average: 0, gpa: 0, credits: 0 };
+interface Results {
+  average: number | null;
+  results: ResultRow[];
+}
+
+function averagePercentage(rows: ResultRow[]) {
+  const percentages = rows.flatMap(row => row.total > 0 ? [100 * row.score / row.total] : []);
+  if (!percentages.length) return null;
+  const average = percentages.reduce((sum, percentage) => sum + percentage, 0) / percentages.length;
+  return Math.round(average * 10) / 10;
+}
 
 export default function StudentResults() {
-  const [results, setResults] = useState<ResultRow[]>([]);
-  const [perf, setPerf] = useState(EMPTY_SUMMARY);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [hasLoadedData, setHasLoadedData] = useState(false);
-
-  const loadResults = () => {
-    setLoadError(null);
-    return apiGet<{ average: number; gpa: number; credits: number; results: ResultRow[] }>('/api/student/results')
-      .then((d) => {
-        setResults(d?.results ?? []);
-        setPerf({ average: d?.average ?? 0, gpa: d?.gpa ?? 0, credits: d?.credits ?? 0 });
-        setHasLoadedData(true);
-      })
-      .catch(() => {
-        setLoadError(hasLoadedData
-          ? 'We could not refresh your academic results. The last confirmed values remain visible.'
-          : 'We could not load your academic results. Retry when your connection is available.');
-      });
-  };
-
-  useEffect(() => {
-    void loadResults();
-  }, []);
+  const [params, setParams] = useSearchParams();
+  const { data, loading, failed, reload } = useStudentExamData<Results>('/api/student/results');
+  const results = data?.results ?? [];
+  const subjects = Array.from(new Set(results.map(row => row.subject))).sort();
+  const subject = subjects.find(name => name === params.get('subject'));
+  const rows = subject ? results.filter(row => row.subject === subject) : results;
+  const average = subject ? averagePercentage(rows) : data?.average;
 
   return (
-    <div className="space-y-8 pb-10">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <GraduationCap className="h-6 w-6 text-emerald-600" />
-            My Results & Performance
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">Review your scores and academic feedback from teachers.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm">
-            <Download className="mr-2 h-4 w-4" /> Download Transcript
-          </Button>
-        </div>
-      </div>
+    <div className="space-y-6 pb-10">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">My results</h1>
+        <Button variant="outline" nativeButton={false} render={<Link to="/student/exams?view=submitted" />}>
+          Submission history <ArrowRight aria-hidden />
+        </Button>
+      </header>
 
-      {loadError && (
-        <div role="alert" className="flex flex-col gap-3 rounded-sm border border-red-200 bg-red-50 p-4 text-red-800 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <MessageSquare className="mt-0.5 h-5 w-5 shrink-0" />
-            <p className="text-sm font-medium">{loadError}</p>
-          </div>
-          <Button type="button" variant="outline" onClick={() => void loadResults()}>Retry</Button>
+      {loading && <p role="status" className="text-sm text-muted-foreground">Loading results…</p>}
+      {failed && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-card p-4 text-sm">
+          <p>Could not load your results. Check your connection and retry.</p>
+          <Button variant="outline" onClick={reload}>Retry</Button>
         </div>
       )}
-
-      {/* Performance Summary */}
-      {hasLoadedData && <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <Card className="md:col-span-2 border-border shadow-sm bg-card overflow-hidden">
-          <CardHeader className="bg-muted/50 border-b border-border">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <BarChart3 className="h-4 w-4 text-emerald-600" /> Performance Analytics
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-6">
-            <div className="flex flex-col md:flex-row gap-8 items-center">
-              <div className="relative h-32 w-32 shrink-0">
-                <svg className="h-full w-full transform -rotate-90">
-                  <circle cx="64" cy="64" r="58" stroke="currentColor" strokeWidth="12" fill="transparent" className="text-slate-100 dark:text-slate-800" />
-                  <circle cx="64" cy="64" r="58" stroke="currentColor" strokeWidth="12" fill="transparent" strokeDasharray="364.4" strokeDashoffset={364.4 * (1 - (perf.average / 100))} strokeLinecap="round" className="text-emerald-500" />
-                </svg>
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <span className="text-2xl font-black text-foreground tracking-tighter">{perf.average}%</span>
-                  <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest leading-none">AVG</span>
-                </div>
-              </div>
-              <div className="flex-1 w-full space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="p-3 bg-emerald-50 dark:bg-emerald-900/20 rounded-sm border border-emerald-100/50 dark:border-emerald-900/50">
-                    <div className="flex items-center justify-between mb-1">
-                      <p className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest">GPA Equivalent</p>
-                      <TrendingUp className="h-3 w-3 text-emerald-600" />
-                    </div>
-                    <p className="text-lg font-black text-emerald-900 dark:text-white">{perf.gpa} / 4.0</p>
+      {data && !rows.length && (
+        <section className="space-y-2 rounded-lg border border-border bg-card p-6">
+          <h2 className="text-lg font-semibold">No scores released yet</h2>
+          <p className="text-sm text-muted-foreground">Check your submission history for marking updates and feedback.</p>
+        </section>
+      )}
+      {rows.length > 0 && (
+        <section aria-label="Released scores" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground">
+              {rows.length} released {rows.length === 1 ? 'score' : 'scores'}
+              {average != null && Number.isFinite(average) && (
+                <> · Average <strong className="font-semibold text-foreground tabular-nums">{average}%</strong></>
+              )}
+            </p>
+            {subjects.length > 1 && (
+              <label className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                Subject
+                <select className="h-10 min-w-0 rounded-sm border border-input bg-card px-3 text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                  value={subject ?? ''} onChange={event => setParams(event.target.value ? { subject: event.target.value } : {}, { replace: true })}>
+                  <option value="">All subjects</option>
+                  {subjects.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+            )}
+          </div>
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+            {rows.map(row => (
+              <li key={row.id}>
+                <Link to={`/exam2/attempts/${encodeURIComponent(row.id)}/result`} state={{ resultsSubject: subject ?? '' }}
+                  className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 rounded-sm p-4 hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-[minmax(0,1fr)_8rem_5rem_auto] sm:px-5">
+                  <div className="col-span-2 min-w-0 space-y-1 wrap-anywhere sm:col-span-1">
+                    <h2 className="text-base font-semibold leading-relaxed text-primary group-hover:underline">{row.title}</h2>
+                    <p className="text-sm text-muted-foreground">{row.subject} · {row.attemptNumber && `Attempt ${row.attemptNumber} · `}{displayDeadline(row.date, row.date.includes('T'))}</p>
+                    {row.feedback && <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed">{row.feedback}</p>}
                   </div>
-                  <div className="p-3 bg-aubergine-50 dark:bg-aubergine-900/20 rounded-sm border border-aubergine-100/50 dark:border-aubergine-900/50">
-                    <div className="flex items-center justify-between mb-1">
-                      <p className="text-[11px] font-bold text-aubergine-700 dark:text-aubergine-400 uppercase tracking-widest">Credits Earned</p>
-                      <Trophy className="h-3 w-3 text-aubergine-600" />
-                    </div>
-                    <p className="text-lg font-black text-aubergine-900 dark:text-white">{perf.credits}</p>
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">
-                  Performance summary is calculated from graded assessments available in the live system.
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="border-border shadow-sm overflow-hidden">
-          <CardHeader className="bg-muted/50 border-b border-border">
-            <CardTitle className="text-sm flex items-center gap-2">
-              <Trophy className="h-4 w-4 text-amber-500" /> Achievement Highlights
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="h-8 w-8 rounded-full bg-muted flex items-center justify-center text-muted-foreground">
-              <CheckCircle2 className="h-5 w-5" />
-              </div>
-              <p className="text-xs text-muted-foreground">No achievement highlights are available yet.</p>
-            </div>
-          </CardContent>
-        </Card>
-      </div>}
-
-      {/* Detailed Results List */}
-      <div className={hasLoadedData ? "space-y-6" : "hidden"}>
-        <h3 className="text-lg font-bold text-foreground tracking-tight">Recent Graded Assessments</h3>
-        {results.map((result) => (
-          <Card key={result.id} className="border-border hover:shadow-none transition-all overflow-hidden bg-card">
-            <div className="flex flex-col md:flex-row">
-              {/* Left Score Box */}
-              <div className="md:w-48 bg-muted/50 border-b md:border-b-0 md:border-r border-border p-6 flex flex-col items-center justify-center text-center">
-                <div className="h-16 w-16 rounded-full bg-white dark:bg-surface-raised border-4 border-emerald-500 flex items-center justify-center mb-3 shadow-sm">
-                  <span className="text-2xl font-black text-foreground leading-none">{result.grade}</span>
-                </div>
-                <p className="text-lg font-black text-foreground">{result.score} <span className="text-muted-foreground font-normal text-sm">/ {result.total}</span></p>
-                <p className="text-[11px] font-black text-emerald-600 uppercase tracking-widest mt-1">Pass - {Math.round((result.score/result.total)*100)}%</p>
-              </div>
-
-              {/* Main Content Info */}
-              <div className="flex-1 p-6 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <Badge className="bg-aubergine-50 text-aubergine-700 dark:bg-aubergine-900/30 dark:text-aubergine-400 uppercase font-bold text-[11px] tracking-widest border-none">
-                        {result.subject}
-                      </Badge>
-                      <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-tighter">Released {result.date}</span>
-                    </div>
-                    <CardTitle className="text-lg text-foreground font-bold">{result.title}</CardTitle>
-                  </div>
-                  <div className="flex items-center gap-4 bg-muted/50 px-4 py-2 rounded-sm">
-                    <div className="text-center">
-                      <p className="text-[11px] text-muted-foreground font-bold uppercase tracking-widest mb-1">Class Avg</p>
-                      <p className="text-xs font-bold text-foreground">{result.classAverage}</p>
-                    </div>
-                    <Separator orientation="vertical" className="h-8" />
-                    <div className="text-center">
-                      <p className="text-[11px] text-muted-foreground font-bold uppercase tracking-widest mb-1">Position</p>
-                      <p className="text-xs font-bold text-emerald-600">Top 10%</p>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="bg-amber-50/50 dark:bg-amber-900/10 p-4 rounded-sm border border-dashed border-amber-200 dark:border-amber-900/30">
-                  <div className="flex items-center gap-2 mb-2">
-                    <MessageSquare className="h-3.5 w-3.5 text-amber-600" />
-                    <p className="text-[11px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">Teacher's Feedback</p>
-                  </div>
-                  <p className="text-xs text-muted-foreground italic leading-relaxed">"{result.feedback}"</p>
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <Button variant="outline" size="sm" className="h-8 text-xs font-bold gap-2 text-muted-foreground border-border">
-                    <FileText className="h-3.5 w-3.5" /> View Full Paper
-                  </Button>
-                  <Button variant="ghost" size="sm" className="h-8 text-xs font-bold text-aubergine-600 uppercase tracking-widest hover:bg-aubergine-50">
-                    Analysis Report <ChevronRight className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </Card>
-        ))}
-      </div>
+                  <p className="text-base font-semibold tabular-nums sm:text-right">
+                    <span className="sr-only">Score </span>{row.score}
+                    {row.total != null && row.total > 0 && <span className="font-normal text-muted-foreground"> / {row.total}</span>}
+                  </p>
+                  <p className="text-right text-sm font-semibold">{row.grade && <>Grade {row.grade}</>}</p>
+                  <ChevronRight className="hidden size-4 text-primary sm:block" aria-hidden />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }

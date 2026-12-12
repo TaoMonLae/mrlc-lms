@@ -9,6 +9,7 @@ export type ResponseQuestion = {
 export type ResponseAttempt = {
   id: string; studentName: string; attemptNumber: number; score: number | null;
   totalMarks: number; startedAt: string | null; completedAt: string | null;
+  status?: 'NEEDS_GRADING' | 'GRADED';
   questions: ResponseQuestion[];
 };
 
@@ -19,14 +20,18 @@ export type QuestionResponse = {
 
 export type QuestionOverview = {
   id: string; number: number; text: string; type: string; correctAnswer: string | null;
-  maxPoints: number; correct: number; incorrect: number; partial: number; pending: number;
+  maxPoints: number; correct: number; incorrect: number; partial: number; pending: number; graded: number;
   responses: QuestionResponse[];
   distribution: { answer: string; count: number; correct: boolean }[];
   choiceLabels: string[];
 };
 
+const statusCounts = {
+  CORRECT: 'correct', INCORRECT: 'incorrect', PARTIAL: 'partial', PENDING: 'pending', GRADED: 'graded',
+} as const;
+
 export function buildResponseOverview(attempts: ResponseAttempt[]) {
-  const scores = attempts.filter(attempt => attempt.score != null && attempt.totalMarks > 0)
+  const scores = attempts.filter(attempt => attempt.status !== 'NEEDS_GRADING' && Number.isFinite(attempt.score) && attempt.totalMarks > 0)
     .map(attempt => Number(attempt.score) / attempt.totalMarks * 100).sort((a, b) => a - b);
   const durations = attempts.map(attempt => attempt.startedAt && attempt.completedAt
     ? (Date.parse(attempt.completedAt) - Date.parse(attempt.startedAt)) / 1000 : NaN)
@@ -39,13 +44,13 @@ export function buildResponseOverview(attempts: ResponseAttempt[]) {
       overview = {
         id: question.id, number: question.number, text: question.text, type: question.type,
         correctAnswer: question.correctAnswer, maxPoints: question.maxPoints,
-        correct: 0, incorrect: 0, partial: 0, pending: 0, responses: [], distribution: [],
+        correct: 0, incorrect: 0, partial: 0, pending: 0, graded: 0, responses: [], distribution: [],
         choiceLabels: question.choiceLabels ?? [],
       };
       byQuestion.set(question.id, overview);
     }
-    const status = question.status === 'GRADED' ? 'PENDING' : question.status;
-    overview[status.toLowerCase() as 'correct' | 'incorrect' | 'partial' | 'pending']++;
+    const { status } = question;
+    overview[statusCounts[status]]++;
     overview.responses.push({
       attemptId: attempt.id, studentName: attempt.studentName, attemptNumber: attempt.attemptNumber,
       answer: question.studentAnswer, status,
@@ -72,6 +77,6 @@ export function buildResponseOverview(attempts: ResponseAttempt[]) {
     scoreRange: scores.length ? [scores[0], scores[scores.length - 1]] as const : null,
     averageSeconds: durations.length ? durations.reduce((sum, seconds) => sum + seconds, 0) / durations.length : null,
     questions,
-    pendingAttempts: attempts.filter(attempt => attempt.questions.some(question => question.status === 'PENDING')).length,
+    pendingAttempts: attempts.filter(attempt => attempt.status === 'NEEDS_GRADING' || attempt.questions.some(question => question.status === 'PENDING')).length,
   };
 }

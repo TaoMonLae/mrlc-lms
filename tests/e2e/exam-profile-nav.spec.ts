@@ -188,3 +188,23 @@ test('Blue and Slate shell supports light and dark modes', async ({ page }, info
   await expect(page.getByRole('menu')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('blue-slate-light.png'), fullPage: true, animations: 'disabled' });
 });
+
+test('exam overview counts students once and uses valid scored papers for the average', async ({ page }) => {
+  await setup(page);
+  const base = { studentId: 's1', isCompleted: true, state: 'FINALIZED', frozenContent: [{ points: 10 }], score: 5, student: { user: { firstName: 'Ada', lastName: 'Lee' } } };
+  await page.route('**/api/exams/nav-a', route => route.fulfill({ json: {
+    id: 'nav-a', access: 'owner', title: 'Biology', class: { name: 'GED', _count: { students: 12 } }, totalMarks: 100,
+    attempts: [
+      { ...base, id: 'a1' }, { ...base, id: 'a2', score: 0 },
+      { ...base, id: 'a3', invalidatedAt: '2026-06-01T01:00:00Z', studentId: 's3' },
+      { ...base, id: 'a4', state: 'PENDING_GRADING', studentId: 's2', gradingStatus: 'PENDING' },
+    ],
+  } }));
+  await page.reload();
+  await expect(page.getByText('2 / 12', { exact: true })).toBeVisible();
+  await expect(page.getByText('25%', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '1 · Grade now' })).toBeVisible();
+  await expect(page.getByText('5 / 10', { exact: true })).toHaveCount(1);
+  await expect(page.getByText('0 / 10', { exact: true })).toBeVisible();
+  await expect(page.getByText('Pending grading')).toBeVisible();
+});

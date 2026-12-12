@@ -13,7 +13,7 @@ export function hasAnalyticsResponse(answerText: unknown, selectedOptions: unkno
 }
 
 export function analyticsSelectedValues(answerText: unknown, selectedOptions: unknown): string[] {
-  const values = Array.isArray(selectedOptions)
+  const values = Array.isArray(selectedOptions) && selectedOptions.length
     ? selectedOptions.map(clean).filter(Boolean)
     : clean(answerText) ? [clean(answerText)] : [];
   return [...new Set(values)];

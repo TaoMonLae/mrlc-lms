@@ -90,3 +90,37 @@ test('failed finalization explains that the grade was saved and keeps it editabl
   await expect(page.getByText('This grade is finalized and locked.')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('unfinished queue includes saved grades and keeps search across a review', async ({ page }, info) => {
+  await fixture(page);
+  const request = page.waitForRequest(req => req.url().includes('/api/grading/queue'));
+  await page.goto('/exam2/grading?examId=e1');
+  expect(new URL((await request).url()).searchParams.has('status')).toBe(false);
+  const search = page.getByRole('searchbox', { name: 'Search responses' });
+  await search.fill('No such question');
+  await expect(page.getByText('No responses match your search.')).toBeVisible();
+  await search.fill('evaporation');
+  const result = page.getByRole('link').filter({ hasText: 'Ada Lee' });
+  await expect(result).toContainText('In review');
+  await page.screenshot({ path: info.outputPath('marking-queue.png') });
+  const detail = page.waitForRequest(req => req.url().includes('/api/grading/queue'));
+  await result.click();
+  const query = new URL((await detail).url()).searchParams;
+  expect(query.get('attemptId')).toBe('a1');
+  expect(query.get('questionId')).toBe('q1');
+  await page.getByRole('button', { name: 'Back to grading queue' }).click();
+  await expect(search).toHaveValue('evaporation');
+});
+
+test('stale marks keep the draft and offer a deliberate reload', async ({ page }) => {
+  await fixture(page);
+  await page.route('**/api/grading/a1/q1', route => route.fulfill({ status: 409, json: { error: 'This grade changed.' } }));
+  await page.goto('/exam2/grade/a1/q1');
+  await page.getByLabel('Score (out of 5)').fill('3');
+  await page.getByRole('button', { name: 'Save grade', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('This grade changed.');
+  await expect(page.getByLabel('Score (out of 5)')).toHaveValue('3');
+  page.once('dialog', dialog => dialog.accept());
+  await page.getByRole('button', { name: 'Reload response' }).click();
+  await expect(page.getByLabel('Score (out of 5)')).toHaveValue('');
+});

@@ -1,3 +1,5 @@
+import { isVoidedExamAttempt } from './examResults';
+
 type WindowDate = Date | string | null;
 interface AvailabilityExam {
   status: string;
@@ -11,15 +13,16 @@ interface AssignmentOverride {
   availableUntilOverride?: WindowDate;
   attemptLimitOverride?: number | null;
 }
-interface AvailabilityAttempt { id: string; state: string; attemptNumber?: number }
+interface AvailabilityAttempt { id: string; state: string; attemptNumber?: number; invalidatedAt?: unknown }
 
 /** The same scheduling and attempt rules for both student entry points. */
 export function examAvailability(exam: AvailabilityExam, assignment: AssignmentOverride | null | undefined, attempts: AvailabilityAttempt[], now = Date.now()) {
   const availableFrom = assignment?.availableFromOverride ?? exam.availableFrom ?? null;
   const availableUntil = assignment?.availableUntilOverride ?? exam.availableUntil ?? null;
   const attemptLimit = assignment?.attemptLimitOverride ?? exam.attemptLimit;
-  const attemptsUsed = attempts.filter(a => a.state !== 'INVALIDATED').length;
-  const activeAttemptId = [...attempts].sort((a, b) => (b.attemptNumber ?? 0) - (a.attemptNumber ?? 0))
+  const valid = attempts.filter(a => !isVoidedExamAttempt(a));
+  const attemptsUsed = valid.length;
+  const activeAttemptId = valid.sort((a, b) => (b.attemptNumber ?? 0) - (a.attemptNumber ?? 0))
     .find(a => ['IN_PROGRESS', 'PAUSED'].includes(a.state))?.id ?? null;
   const published = ['PUBLISHED', 'ACTIVE', 'SCHEDULED'].includes(exam.status);
   const upcoming = Boolean(availableFrom && now < new Date(availableFrom).getTime());
@@ -29,11 +32,12 @@ export function examAvailability(exam: AvailabilityExam, assignment: AssignmentO
     canStart: openNow && Boolean(activeAttemptId || attemptsUsed < attemptLimit), upcoming, closed };
 }
 
-export function teacherExamStatus(status: string, attempts: { state?: string; isCompleted: boolean; score: number | null }[]) {
+export function teacherExamStatus(status: string, attempts: { state?: string; isCompleted: boolean; score: number | null; invalidatedAt?: unknown }[]) {
   if (status === 'DRAFT' || status === 'ARCHIVED') return status;
-  const completed = attempts.filter(a => a.isCompleted && a.state !== 'INVALIDATED');
-  if (completed.some(a => a.score == null)) return 'NEEDS_GRADING';
-  if (attempts.some(a => ['IN_PROGRESS', 'PAUSED'].includes(a.state || ''))) return 'ACTIVE';
+  const valid = attempts.filter(a => !isVoidedExamAttempt(a));
+  const completed = valid.filter(a => a.isCompleted);
+  if (completed.some(a => a.state === 'PENDING_GRADING' || a.score == null)) return 'NEEDS_GRADING';
+  if (valid.some(a => ['IN_PROGRESS', 'PAUSED'].includes(a.state || ''))) return 'ACTIVE';
   if (completed.length) return 'GRADED';
   return status;
 }

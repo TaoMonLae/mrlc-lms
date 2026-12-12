@@ -52,3 +52,39 @@ test('released student review displays paragraphs, model answers and zero marks'
   await expect(page.getByText('Identify the claim.\nThen explain the evidence.')).toHaveCSS('white-space', 'pre-wrap');
   await page.screenshot({ path: info.outputPath('student-review.png'), fullPage: true });
 });
+
+test('review never substitutes a different student for a stale link and follows search and history', async ({ page }) => {
+  await fixture(page, 'TEACHER');
+  const answer = { id: 'q1', type: 'ESSAY', number: 1, text: 'Describe a cloud.', maxPoints: 5, blankRows: [], status: 'GRADED', pointsAwarded: 4 };
+  const attempt = { attemptNumber: 1, score: 4, totalMarks: 5, status: 'GRADED', completedAt: '2026-03-05T16:10:00Z' };
+  await page.route('**/api/exams/e1/results', route => route.fulfill({ json: {
+    exam: { id: 'e1', title: 'Science checkpoint', className: 'GED', subject: 'Science', studentCount: 2 },
+    attempts: [
+      { ...attempt, id: 'a1', studentName: 'Ada Lee', studentCode: 'S1', questions: [{ ...answer, studentAnswer: 'Response from Ada' }] },
+      { ...attempt, id: 'a2', studentName: 'Bao Sun', studentCode: 'S2', questions: [{ ...answer, studentAnswer: 'Response from Bao' }] },
+    ],
+  } }));
+  await page.goto('/exams/e1/results?attemptId=deleted');
+  await expect(page.getByRole('alert')).toContainText('Submission unavailable');
+  await expect(page.getByText(/Response from/)).toHaveCount(0);
+  await page.getByRole('button', { name: /Ada Lee/ }).click();
+  await expect(page.getByText('Response from Ada')).toBeVisible();
+  const search = page.getByRole('textbox', { name: 'Search student submissions' });
+  await search.fill('no such student');
+  await expect(page.getByText('No students match that search.')).toBeVisible();
+  await expect(page.getByText(/Response from/)).toHaveCount(0);
+  await search.fill('S2');
+  await expect(page.getByText('Response from Bao')).toBeVisible();
+  await page.getByRole('button', { name: 'By question', exact: true }).click();
+  await expect(page.getByText('2 graded responses')).toBeVisible();
+  await page.getByRole('button', { name: 'View 2 student responses' }).click();
+  await page.getByRole('button', { name: 'Review', exact: true }).first().click();
+  await expect(page.getByText('Response from Ada')).toBeVisible();
+  await expect(page.getByText('Response from Bao')).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Question responses' })).toBeVisible();
+  await page.goBack();
+  await expect(search).toHaveValue('S2');
+  await expect(page.getByText('Response from Bao')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+});
