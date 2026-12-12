@@ -144,6 +144,6 @@ test('source management labels its controls and prioritizes disabled status', as
   await expect(page.getByRole('button', { name: 'Add source', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: `Refresh ${source.name}`, exact: true })).toBeAttached();
   await expect(page.getByRole('button', { name: `Remove ${source.name}`, exact: true })).toBeAttached();
-  await expect(page.getByRole('cell', { name: 'Disabled', exact: true })).toBeVisible();
-  await expect(page.getByRole('cell', { name: 'Error', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('cell', { name: 'Turned off', exact: true })).toBeVisible();
+  await expect(page.getByRole('cell', { name: /Last fetch failed/ })).toHaveCount(0);
 });

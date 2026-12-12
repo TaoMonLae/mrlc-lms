@@ -1,4 +1,6 @@
 import {
+  Sprout,
+  Award,
   Bell,
   LayoutDashboard,
   Users,
@@ -60,6 +62,7 @@ export interface NavGroup {
   label: string;
   icon: any;
   items: NavGroupItem[];
+  section?: string;
 }
 
 export interface NavGroupItem {
@@ -68,7 +71,7 @@ export interface NavGroupItem {
   icon: any;
 }
 
-export type AdminNavEntry = { title: string; url: string; icon: any } | NavGroup;
+export type AdminNavEntry = { title: string; url: string; icon: any; section?: string } | NavGroup;
 
 export const isNavGroup = (e: AdminNavEntry): e is NavGroup => 'items' in e;
 
@@ -92,147 +95,195 @@ const LEARNER_LEARNING_TOOL_ITEMS: NavGroupItem[] = [
   ...LEARNING_TOOL_ITEMS,
 ];
 
-/** Grouped sidebar structure for the ADMIN role. */
+const TEACHING_SECTION = "Teaching & learning";
+const STUDENTS_SECTION = "Students & families";
+const OFFICE_SECTION = "School office";
+const ACCOUNT_SECTION = "Account";
+
 export const ADMIN_NAV: AdminNavEntry[] = [
   { title: "Dashboard", url: "/dashboard", icon: LayoutDashboard },
   {
-    label: "Academics",
+    label: "Teaching",
     icon: BookOpen,
+    section: TEACHING_SECTION,
     items: [
       { title: "Timetable", url: "/timetable", icon: CalendarDays },
       { title: "Classes", url: "/classes", icon: BookOpen },
-      { title: "Subjects", url: "/subjects", icon: BookOpen },
-      { title: "Homework", url: "/teacher/homework", icon: FileText },
-      { title: "Classwork", url: "/classwork", icon: Layers },
+      { title: "Subjects", url: "/subjects", icon: BookOpenCheck },
       { title: "Courses", url: "/courses", icon: BookMarked },
+      { title: "Classwork", url: "/classwork", icon: Layers },
+      { title: "Homework", url: "/teacher/homework", icon: FileText },
+      { title: "Flashcards", url: "/flashcards", icon: Layers },
+    ],
+  },
+  {
+    label: "Exams & Grades",
+    icon: FileCheck,
+    section: TEACHING_SECTION,
+    items: [
       { title: "Exams", url: "/exams", icon: FileCheck },
       { title: "Gradebook", url: "/gradebook", icon: ClipboardList },
       { title: "GED Readiness", url: "/gradebook/ged-readiness", icon: GraduationCap },
       { title: "Class Performance", url: "/gradebook/reports", icon: BarChart3 },
       { title: "Documents", url: "/documents", icon: FileText },
-      { title: "Flashcards", url: "/flashcards", icon: Layers },
-    ],
-  },
-  {
-    label: "People",
-    icon: Users,
-    items: [
-      { title: "Students", url: "/students", icon: Users },
-      { title: "Family inbox", url: "/family/inbox", icon: MessageSquare },
-      { title: "Admissions", url: "/admissions", icon: UserPlus },
-      { title: "Placement tests", url: "/placement-results", icon: ClipboardCheck },
-      { title: "Teachers", url: "/teachers", icon: UserSquare2 },
-      { title: "Staff", url: "/staff", icon: UserSquare2 },
-      { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
-      { title: "Users & Roles", url: "/users", icon: Briefcase },
     ],
   },
   {
     label: "Attendance",
     icon: CalendarCheck,
+    section: TEACHING_SECTION,
     items: [
       { title: "Daily Reports", url: "/attendance/reports", icon: CalendarCheck },
       { title: "Session Reports", url: "/attendance/session-reports", icon: CalendarDays },
       { title: "Analytics", url: "/analytics/attendance", icon: BarChart3 },
+      { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
     ],
   },
-  { label: "Learning Tools", icon: GraduationCap, items: LEARNING_TOOL_ITEMS },
+  { label: "Learning Tools", icon: GraduationCap, section: TEACHING_SECTION, items: LEARNING_TOOL_ITEMS },
   {
-    label: "Resources",
+    label: "Library & Videos",
     icon: Library,
+    section: TEACHING_SECTION,
     items: [
       { title: "Library", url: "/library", icon: Library },
+      { title: "Book Catalog", url: "/books", icon: BookMarked },
       { title: "E-Library", url: "/elibrary", icon: Tablet },
       { title: "Reading Analytics", url: "/elibrary/analytics", icon: BarChart3 },
       { title: "Video Lessons", url: "/videos", icon: Video },
-      { title: "Book Catalog", url: "/books", icon: BookMarked },
     ],
   },
-  { title: "Games", url: "/games", icon: Gamepad2 },
-  { label: "Community", icon: MessageSquare, items: COMMUNITY_ITEMS },
+  { title: "Games", url: "/games", icon: Gamepad2, section: TEACHING_SECTION },
   {
-    label: "Finance & HR",
-    icon: Wallet,
+    label: "Students",
+    icon: Users,
+    section: STUDENTS_SECTION,
     items: [
-      { title: "Financial Dashboard", url: "/financial", icon: BarChart3 },
-      { title: "Fees", url: "/fees", icon: Wallet },
-      { title: "Fee Structures", url: "/fee-structures", icon: Wallet },
-      { title: "Donations", url: "/donations", icon: Heart },
-      { title: "Donors", url: "/donors", icon: Heart },
-      { title: "Expenses", url: "/expenses", icon: Wallet },
-      { title: "Vendors", url: "/vendors", icon: UserSquare2 },
-      { title: "Budgets", url: "/budgets", icon: BarChart3 },
+      { title: "Students", url: "/students", icon: Users },
+      { title: "Admissions", url: "/admissions", icon: UserPlus },
+      { title: "Placement tests", url: "/placement-results", icon: ClipboardCheck },
+      { title: "Family inbox", url: "/family/inbox", icon: MessageSquare },
+    ],
+  },
+  {
+    label: "Student Life",
+    icon: Sprout,
+    section: STUDENTS_SECTION,
+    items: [
+      { title: "Student Duties", url: "/duties", icon: CalendarCheck },
+      { title: "Participation", url: "/participation", icon: Sprout },
+      { title: "Conduct", url: "/conduct", icon: ShieldAlert },
+      { title: "Student Success", url: "/student-success", icon: HeartPulse },
+      { title: "Cases", url: "/cases", icon: AlertCircle },
+    ],
+  },
+  { label: "Community", icon: MessageSquare, section: STUDENTS_SECTION, items: COMMUNITY_ITEMS },
+  {
+    label: "Staff & HR",
+    icon: UserSquare2,
+    section: OFFICE_SECTION,
+    items: [
+      { title: "Teachers", url: "/teachers", icon: UserSquare2 },
+      { title: "Staff", url: "/staff", icon: Users },
+      { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
       { title: "Payroll", url: "/payroll", icon: Wallet },
       { title: "Leave", url: "/leave", icon: CalendarCheck },
     ],
   },
   {
-    label: "Operations",
-    icon: ClipboardList,
+    label: "Finance",
+    icon: Wallet,
+    section: OFFICE_SECTION,
     items: [
-      { title: "School Operations", url: "/operations", icon: ClipboardList },
-      { title: "Student Duties", url: "/duties", icon: CalendarCheck },
-      { title: "Cases", url: "/cases", icon: AlertCircle },
-      { title: "Student Success", url: "/student-success", icon: HeartPulse },
-      { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
-      { title: "Conduct", url: "/conduct", icon: ShieldAlert },
-      { title: "Reports", url: "/reports", icon: BarChart3 },
+      { title: "Financial Dashboard", url: "/financial", icon: BarChart3 },
+      { title: "Fees", url: "/fees", icon: Wallet },
+      { title: "Fee Structures", url: "/fee-structures", icon: Wallet },
+      { title: "Expenses", url: "/expenses", icon: Wallet },
+      { title: "Budgets", url: "/budgets", icon: BarChart3 },
+      { title: "Vendors", url: "/vendors", icon: UserSquare2 },
     ],
   },
   {
-    label: "System",
+    label: "Fundraising",
+    icon: Heart,
+    section: OFFICE_SECTION,
+    items: [
+      { title: "Donations", url: "/donations", icon: Heart },
+      { title: "Donors", url: "/donors", icon: Users },
+      { title: "Certificates", url: "/donations/certificates", icon: Award },
+    ],
+  },
+  {
+    label: "Administration",
     icon: Settings,
+    section: OFFICE_SECTION,
     items: [
       { title: "Settings", url: "/settings", icon: Settings },
-      { title: "Account & Security", url: "/profile", icon: ShieldAlert },
-      { title: "Notifications", url: "/notifications/settings", icon: Bell },
+      { title: "Users & Roles", url: "/users", icon: Briefcase },
+      { title: "School Operations", url: "/operations", icon: ClipboardList },
+      { title: "Reports & Export", url: "/reports", icon: BarChart3 },
       { title: "Audit Log", url: "/settings/audit-log", icon: FileText },
       { title: "Export Data", url: "/settings/export", icon: Download },
+    ],
+  },
+  {
+    label: "My Account",
+    icon: UserCheck,
+    section: ACCOUNT_SECTION,
+    items: [
+      { title: "Account & Security", url: "/profile", icon: ShieldCheck },
+      { title: "Notifications", url: "/notifications/settings", icon: Bell },
       { title: "About", url: "/about", icon: Info },
     ],
   },
 ];
 
-/** Grouped sidebar for the TEACHER role. */
 export const TEACHER_NAV: AdminNavEntry[] = [
   { title: "Dashboard", url: "/teacher/dashboard", icon: LayoutDashboard },
   {
     label: "My Teaching",
     icon: BookOpen,
+    section: TEACHING_SECTION,
     items: [
       { title: "My Timetable", url: "/teacher/timetable", icon: CalendarDays },
       { title: "My Classes", url: "/teacher/classes", icon: BookOpen },
-      { title: "Classwork", url: "/classwork", icon: Layers },
-      { title: "Courses", url: "/courses", icon: BookMarked },
-      { title: "Homework", url: "/teacher/homework", icon: FileText },
       { title: "Lesson Planner", url: "/teacher/planner", icon: ClipboardList },
+      { title: "Courses", url: "/courses", icon: BookMarked },
+      { title: "Classwork", url: "/classwork", icon: Layers },
+      { title: "Homework", url: "/teacher/homework", icon: FileText },
+      { title: "Flashcards", url: "/flashcards", icon: Layers },
+    ],
+  },
+  {
+    label: "Exams & Grades",
+    icon: FileCheck,
+    section: TEACHING_SECTION,
+    items: [
       { title: "Exams", url: "/teacher/exams", icon: FileCheck },
       { title: "Gradebook", url: "/gradebook", icon: ClipboardList },
       { title: "GED Readiness", url: "/gradebook/ged-readiness", icon: GraduationCap },
-      { title: "Placement tests", url: "/placement-results", icon: ClipboardCheck },
       { title: "Class Performance", url: "/gradebook/reports", icon: BarChart3 },
+      { title: "Placement tests", url: "/placement-results", icon: ClipboardCheck },
       { title: "Documents", url: "/documents", icon: FileText },
-      { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
-      { title: "Flashcards", url: "/flashcards", icon: Layers },
-      { title: "Conduct", url: "/conduct", icon: ShieldAlert },
-      { title: "Student Success", url: "/student-success", icon: HeartPulse },
-      { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
+      { title: "Reports", url: "/teacher/reports", icon: BarChart3 },
     ],
   },
   {
     label: "Attendance",
     icon: UserCheck,
+    section: TEACHING_SECTION,
     items: [
       { title: "Take Attendance", url: "/teacher/attendance", icon: UserCheck },
       { title: "Bulk Attendance", url: "/teacher/bulk-attendance", icon: CalendarDays },
       { title: "Session Reports", url: "/attendance/session-reports", icon: CalendarCheck },
       { title: "Analytics", url: "/analytics/attendance", icon: BarChart3 },
+      { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
     ],
   },
-  { label: "Learning Tools", icon: GraduationCap, items: LEARNER_LEARNING_TOOL_ITEMS },
+  { label: "Learning Tools", icon: GraduationCap, section: TEACHING_SECTION, items: LEARNER_LEARNING_TOOL_ITEMS },
   {
-    label: "Resources",
+    label: "Library & Videos",
     icon: Library,
+    section: TEACHING_SECTION,
     items: [
       { title: "Teaching Resources", url: "/teacher/library", icon: Library },
       { title: "E-Library", url: "/elibrary", icon: Tablet },
@@ -240,23 +291,34 @@ export const TEACHER_NAV: AdminNavEntry[] = [
       { title: "Video Lessons", url: "/teacher/videos", icon: Video },
     ],
   },
-  { title: "Games", url: "/games", icon: Gamepad2 },
-  { label: "Community", icon: MessageSquare, items: COMMUNITY_ITEMS },
+  { title: "Games", url: "/games", icon: Gamepad2, section: TEACHING_SECTION },
+  {
+    label: "Student Life",
+    icon: Sprout,
+    section: STUDENTS_SECTION,
+    items: [
+      { title: "Participation", url: "/participation", icon: Sprout },
+      { title: "Conduct", url: "/conduct", icon: ShieldAlert },
+      { title: "Student Success", url: "/student-success", icon: HeartPulse },
+    ],
+  },
+  { label: "Community", icon: MessageSquare, section: STUDENTS_SECTION, items: COMMUNITY_ITEMS },
   {
     label: "My Account",
     icon: UserSquare2,
+    section: ACCOUNT_SECTION,
     items: [
-      { title: "Reports", url: "/teacher/reports", icon: BarChart3 },
-      { title: "My Payroll", url: "/my-payroll", icon: Wallet },
       { title: "My Profile", url: "/teacher/profile", icon: UserSquare2 },
-      { title: "Account & Security", url: "/profile", icon: ShieldAlert },
+      { title: "My Payroll", url: "/my-payroll", icon: Wallet },
+      { title: "Volunteer Documents", url: "/documents/volunteers", icon: FileText },
+      { title: "Donation Certificates", url: "/documents/donation-certificates", icon: Award },
+      { title: "Account & Security", url: "/profile", icon: ShieldCheck },
       { title: "Notifications", url: "/notifications/settings", icon: Bell },
       { title: "About", url: "/about", icon: Info },
     ],
   },
 ];
 
-/** Grouped sidebar for the STUDENT role. */
 export const STUDENT_NAV: AdminNavEntry[] = [
   { title: "Dashboard", url: "/student/dashboard", icon: LayoutDashboard },
   {
@@ -264,23 +326,36 @@ export const STUDENT_NAV: AdminNavEntry[] = [
     icon: GraduationCap,
     items: [
       { title: "My Timetable", url: "/timetable", icon: CalendarDays },
-      { title: "Homework", url: "/student/homework", icon: FileText },
-      { title: "Classwork", url: "/classwork", icon: Layers },
       { title: "My Courses", url: "/courses", icon: BookMarked },
+      { title: "Classwork", url: "/classwork", icon: Layers },
+      { title: "Homework", url: "/student/homework", icon: FileText },
+      { title: "Flashcards", url: "/student/flashcards", icon: Layers },
+    ],
+  },
+  {
+    label: "Exams & Results",
+    icon: FileCheck,
+    items: [
       { title: "Exams", url: "/student/exams", icon: FileCheck },
       { title: "My Results", url: "/student/results", icon: GraduationCap },
       { title: "My Progress", url: "/student/grades", icon: ClipboardList },
-      { title: "My Attendance", url: "/student/attendance", icon: CalendarCheck },
       { title: "My Documents", url: "/student/documents", icon: FileText },
-      { title: "My Fees", url: "/student/fees", icon: Wallet },
+    ],
+  },
+  {
+    label: "School Life",
+    icon: Sprout,
+    items: [
+      { title: "My Attendance", url: "/student/attendance", icon: CalendarCheck },
       { title: "My Duties", url: "/student/duties", icon: ClipboardList },
+      { title: "My Participation", url: "/student/participation", icon: Sprout },
       { title: "Duty Expenses", url: "/student/duty-expenses", icon: Wallet },
-      { title: "Flashcards", url: "/student/flashcards", icon: Layers },
+      { title: "My Fees", url: "/student/fees", icon: Wallet },
     ],
   },
   { label: "Learning Tools", icon: GraduationCap, items: LEARNER_LEARNING_TOOL_ITEMS },
   {
-    label: "Resources",
+    label: "Library & Videos",
     icon: Library,
     items: [
       { title: "Library", url: "/student/library", icon: Library },
@@ -295,7 +370,7 @@ export const STUDENT_NAV: AdminNavEntry[] = [
     icon: UserSquare2,
     items: [
       { title: "My Profile", url: "/student/profile", icon: UserSquare2 },
-      { title: "Account & Security", url: "/profile", icon: ShieldAlert },
+      { title: "Account & Security", url: "/profile", icon: ShieldCheck },
       { title: "Notifications", url: "/notifications/settings", icon: Bell },
       { title: "About", url: "/about", icon: Info },
     ],
@@ -603,6 +678,18 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
   },
   {
+    title: "Donation Certificates",
+    url: "/donations/certificates",
+    icon: Award,
+    roles: ["ADMIN", "ACCOUNTANT", "STAFF"],
+  },
+  {
+    title: "Donation Certificates",
+    url: "/documents/donation-certificates",
+    icon: Award,
+    roles: ["TEACHER", "LIBRARIAN", "CASE_WORKER"],
+  },
+  {
     title: "Student Duties",
     url: "/duties",
     icon: CalendarCheck,
@@ -625,6 +712,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     url: "/conduct",
     icon: ShieldAlert,
     roles: ["ADMIN", "TEACHER", "CASE_WORKER", "STAFF"],
+  },
+  {
+    title: "Participation",
+    url: "/participation",
+    icon: Sprout,
+    roles: ["ADMIN", "TEACHER", "STAFF"],
   },
   {
     title: "Account & Security",

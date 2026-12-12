@@ -6,6 +6,8 @@ import { Button } from "@/components/ui/button";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { useNavigate } from "react-router";
 import { apiGet } from "../../lib/api";
+import { localToday } from "../../lib/dates";
+import { toMinutes } from "../../lib/timetable";
 import { DailyQuestCard } from "@/src/components/daily-quest/DailyQuestCard";
 import { WordTrailCard } from "@/src/components/word-trail/WordTrailCard";
 import { useUser } from "@/src/lib/permissions";
@@ -62,9 +64,8 @@ export default function TeacherDashboard() {
       .then((r) => setAnnouncements((r ?? []).slice(0, 4)))
       .catch(() => setAnnouncements([]));
     // Today's sessions — each one deep-links into attendance for that session.
-    const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    apiGet<TodaySession[]>(`/api/timetable?dayOfWeek=${dayNames[new Date().getDay()]}&scheduleType=CLASS&status=ACTIVE`)
-      .then((r) => setTodaySessions((r ?? []).sort((a, b) => a.startTime.localeCompare(b.startTime))))
+    apiGet<TodaySession[]>(`/api/timetable?date=${localToday()}&scheduleType=CLASS`)
+      .then((r) => setTodaySessions((r ?? []).filter((session) => session.status !== 'CANCELLED').sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime))))
       .catch(() => setTodaySessions([]));
   }, []);
 

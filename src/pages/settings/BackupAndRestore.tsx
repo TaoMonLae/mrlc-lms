@@ -1,369 +1,225 @@
-import React, { useState, useEffect } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { 
-  Database, 
-  FileJson, 
-  FileSpreadsheet, 
-  FolderArchive, 
-  Download, 
-  AlertTriangle,
-  History,
-  CheckCircle2,
-  XCircle,
-  Clock,
-  ShieldCheck
-} from 'lucide-react';
+import { Database, Download, FileJson, FileSpreadsheet, FolderArchive, Loader2, RefreshCw, ShieldCheck, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
+import { apiGet, authHeaders, downloadAuthenticatedFile } from '../../lib/api';
+import { SettingsPanelHeader, useSchoolDateTime } from './SettingsPanel';
 
-type BackupLog = {
-  id: string;
-  type: string;
-  fileName: string;
-  fileSize: string;
-  createdById: string;
-  createdAt: string;
-  status: 'SUCCESS' | 'FAILED' | 'PENDING';
-  notes: string;
-  offsite: boolean;
+type BackupKind = 'database' | 'files' | 'json' | 'csv';
+
+type BackupArtifact = { name: string; size: number; createdAt: string; kind: BackupKind | string; offsite: boolean };
+
+type BackupResponse = {
+  backups: BackupArtifact[];
+  retention: number;
+  enabled: boolean;
+  backupHour: number;
+  nextRunAt?: string;
+  offsiteConfigured: boolean;
 };
 
+const BACKUP_ACTIONS: Array<{ kind: BackupKind; title: string; detail: string; action: string; endpoint: string; icon: LucideIcon }> = [
+  { kind: 'database', title: 'Database', detail: 'Every table, as a PostgreSQL archive. Use this to restore the school.', action: 'Back up database', endpoint: '/api/backups/run', icon: Database },
+  { kind: 'files', title: 'Uploaded files', detail: 'Documents, photos and other uploads, as a ZIP file.', action: 'Archive files', endpoint: '/api/backups/files', icon: FolderArchive },
+  { kind: 'json', title: 'JSON export', detail: 'Structured data for moving to another system.', action: 'Export JSON', endpoint: '/api/backups/data?format=json', icon: FileJson },
+  { kind: 'csv', title: 'CSV export', detail: 'Tables that open in a spreadsheet.', action: 'Export CSV', endpoint: '/api/backups/data?format=csv', icon: FileSpreadsheet },
+];
+
+const KIND_LABELS: Record<string, string> = { database: 'Database', files: 'Uploaded files', json: 'JSON export', csv: 'CSV export' };
+
 function humanSize(bytes: number): string {
-  if (!bytes) return '0 B';
+  if (!bytes) return '0 KB';
   const mb = bytes / (1024 * 1024);
-  if (mb >= 1) return `${mb.toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 function relativeTime(iso: string): string {
-  const diff = Date.now() - new Date(iso).getTime();
-  if (diff < 0) return 'just now';
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'just now';
-  if (mins < 60) return `${mins} min ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs} hour${hrs === 1 ? '' : 's'} ago`;
-  const days = Math.floor(hrs / 24);
+  const minutes = Math.floor((Date.now() - new Date(iso).getTime()) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? '' : 's'} ago`;
 }
 
-function nextRunLabel(hour: number): string {
-  const now = new Date();
-  const next = new Date(now);
-  next.setHours(hour, 0, 0, 0);
-  if (next <= now) next.setDate(next.getDate() + 1);
-  const hh = String(hour).padStart(2, '0');
-  const isTomorrow = next.getDate() !== now.getDate();
-  return `${isTomorrow ? 'tomorrow ' : ''}${hh}:00`;
-}
-
 export default function BackupAndRestore() {
-  const [logs, setLogs] = useState<BackupLog[]>([]);
-  const [autoEnabled, setAutoEnabled] = useState<boolean | null>(null);
-  const [backupHour, setBackupHour] = useState(2);
-  const [isBackingUp, setIsBackingUp] = useState(false);
+  const formatDateTime = useSchoolDateTime();
+  const [data, setData] = useState<BackupResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [running, setRunning] = useState<BackupKind | null>(null);
   const [verifying, setVerifying] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState<string | null>(null);
 
-  const token = sessionStorage.getItem('auth_token');
-
-  const loadBackups = async () => {
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
     try {
-      const res = await fetch('/api/backups', { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) return;
-      const data = await res.json();
-      if (typeof data.enabled === 'boolean') setAutoEnabled(data.enabled);
-      if (typeof data.backupHour === 'number') setBackupHour(data.backupHour);
-      const typeLabels: Record<string, string> = {
-        database: 'Database', files: 'Files Archive', json: 'JSON Export', csv: 'CSV Export',
-      };
-      setLogs((data.backups || []).map((b: { name: string; size: number; createdAt: string; kind: string; offsite: boolean }) => ({
-        id: b.name,
-        type: typeLabels[b.kind] || b.kind,
-        fileName: b.name,
-        fileSize: humanSize(b.size),
-        createdById: '',
-        createdAt: b.createdAt,
-        status: 'SUCCESS' as const,
-        notes: b.kind === 'database' ? 'pg_dump custom archive' : 'application export',
-        offsite: b.offsite,
-      })));
-    } catch { /* ignore */ }
-  };
-
-  useEffect(() => { loadBackups(); }, []);
-
-  const handleBackup = async (type: string) => {
-    const endpoints: Record<string, string> = {
-      Database: '/api/backups/run',
-      'Files Archive': '/api/backups/files',
-      'JSON Export': '/api/backups/data?format=json',
-      'CSV Export': '/api/backups/data?format=csv',
-    };
-    setIsBackingUp(true);
-    toast.info(`Creating ${type.toLowerCase()}…`, { icon: <Clock className="h-4 w-4" /> });
-    try {
-      const res = await fetch(endpoints[type], {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Backup failed');
-      toast.success(`${type} created.`, { description: `Stored as ${data.name}` });
-      await loadBackups();
-    } catch (e: any) {
-      toast.error(e.message || 'Backup failed');
+      setData(await apiGet<BackupResponse>('/api/backups'));
+    } catch (error: any) {
+      setLoadError(error.message || 'Backups could not be loaded.');
     } finally {
-      setIsBackingUp(false);
+      setLoading(false);
     }
-  };
+  }, []);
 
-  const handleDownloadBackup = async (name: string) => {
+  useEffect(() => { void load(); }, [load]);
+
+  const runBackup = async (item: typeof BACKUP_ACTIONS[number]) => {
+    setRunning(item.kind);
     try {
-      const res = await fetch(`/api/backups/${encodeURIComponent(name)}/download`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || `Download failed (${res.status})`);
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = name;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e: any) {
-      toast.error(e.message || 'Download failed');
+      const res = await fetch(item.endpoint, { method: 'POST', headers: authHeaders() });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(payload.error || `${item.title} backup failed.`);
+      toast.success(`${item.title} saved`, { description: payload.name });
+      await load();
+    } catch (error: any) {
+      toast.error(error.message || `${item.title} backup failed.`);
+    } finally {
+      setRunning(null);
     }
   };
 
-  const handleVerifyBackup = async (name: string) => {
+  const verify = async (name: string) => {
     setVerifying(name);
     try {
-      const res = await fetch(`/api/backups/${encodeURIComponent(name)}/verify`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.valid) throw new Error(data.detail || 'Verification failed');
-      toast.success('Backup verified', { description: data.detail });
+      const res = await fetch(`/api/backups/${encodeURIComponent(name)}/verify`, { method: 'POST', headers: authHeaders() });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok || !payload.valid) throw new Error(payload.detail || payload.error || 'The file did not pass the check.');
+      toast.success('Backup checked and readable', { description: payload.detail });
     } catch (error: any) {
-      toast.error('Backup verification failed', { description: error.message });
+      toast.error('Backup check failed', { description: error.message });
     } finally {
       setVerifying(null);
     }
   };
 
-  const getStatusIcon = (status: string) => {
-    switch (status) {
-      case 'SUCCESS': return <CheckCircle2 className="h-4 w-4 text-emerald-500" />;
-      case 'FAILED': return <XCircle className="h-4 w-4 text-red-500" />;
-      default: return <Clock className="h-4 w-4 text-blue-500" />;
+  const download = async (name: string) => {
+    setDownloading(name);
+    try {
+      await downloadAuthenticatedFile(`/api/backups/${encodeURIComponent(name)}/download`, name);
+    } catch (error: any) {
+      toast.error(error.message || 'Download failed.');
+    } finally {
+      setDownloading(null);
     }
   };
 
+  const backups = data?.backups ?? [];
+  const latestDatabase = backups.find((backup) => backup.kind === 'database');
+
   return (
-    <div className="p-6 max-w-6xl mx-auto space-y-8">
-      
-      {/* Header Info */}
-      <div className="bg-amber-50 dark:bg-amber-900/10 border-l-4 border-amber-500 p-4 rounded-r-md">
-        <div className="flex items-start gap-4">
-          <AlertTriangle className="h-6 w-6 text-amber-600 dark:text-amber-500 mt-1" />
-          <div className="space-y-1">
-            <h3 className="font-semibold text-amber-800 dark:text-amber-500 text-base">Warning: Sensitive Operations</h3>
-            <p className="text-sm text-amber-700 dark:text-amber-400">
-              Backups contain sensitive school and student data. Verify artifacts before relying on them, keep downloaded copies encrypted, and restrict access to authorized operators.
-            </p>
-          </div>
-        </div>
-      </div>
+    <div>
+      <SettingsPanelHeader
+        title="Backup and restore"
+        description="Backups hold student and staff records. Check a file before you rely on it, keep downloaded copies encrypted, and share them only with authorised staff."
+        actions={<Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh</Button>}
+      />
 
-      {/* Automated backup status */}
-      <div className={`rounded-sm border p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-        autoEnabled
-          ? 'border-emerald-200 dark:border-emerald-900/40 bg-emerald-50 dark:bg-emerald-900/10'
-          : 'border-border bg-card'
-      }`}>
-        <div className="flex items-start gap-3">
-          <div className={`h-9 w-9 rounded-full flex items-center justify-center shrink-0 ${
-            autoEnabled ? 'bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400' : 'bg-muted text-muted-foreground'
-          }`}>
-            <History className="h-5 w-5" />
+      <section aria-labelledby="backup-schedule" className="border-b border-border px-5 py-6 sm:px-7">
+        <h3 id="backup-schedule" className="text-base font-semibold text-foreground">Nightly backup</h3>
+        {loadError ? (
+          <div role="alert" className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <p className="text-destructive">{loadError}</p>
+            <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button>
           </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-semibold text-foreground">Automated Daily Backups</h3>
-              <span className={`text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full ${
-                autoEnabled === null ? 'bg-muted text-muted-foreground'
-                  : autoEnabled ? 'bg-emerald-500 text-white' : 'bg-muted-foreground text-white'
-              }`}>
-                {autoEnabled === null ? '…' : autoEnabled ? 'On' : 'Off'}
-              </span>
+        ) : !data ? (
+          <p className="mt-3 text-sm text-muted-foreground" role="status">Checking the backup schedule…</p>
+        ) : (
+          <dl className="mt-4 grid gap-px border border-border bg-border sm:grid-cols-3">
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Status</dt>
+              <dd className={`mt-1 text-sm font-semibold ${data.enabled ? 'text-success' : 'text-foreground'}`}>{data.enabled ? 'On, every night' : 'Off'}</dd>
             </div>
-            <p className="text-sm text-muted-foreground mt-0.5">
-              {autoEnabled === null ? (
-                'Checking status…'
-              ) : autoEnabled ? (
-                <>
-                  Last backup: <span className="font-medium text-foreground">{logs.some((log) => log.type === 'Database') ? relativeTime(logs.find((log) => log.type === 'Database')!.createdAt) : 'none yet'}</span>
-                  {' · '}Next run: <span className="font-medium text-foreground">{nextRunLabel(backupHour)}</span>
-                </>
-              ) : (
-                'Turn on automatic backups in System Settings to run a daily database backup.'
-              )}
-            </p>
-          </div>
-        </div>
-        {autoEnabled === false && (
-          <Button variant="outline" size="sm" render={<Link to="/settings/system" />} nativeButton={false}>
-            System Settings
-          </Button>
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Last database backup</dt>
+              <dd className="mt-1 text-sm font-semibold text-foreground">{latestDatabase ? `${relativeTime(latestDatabase.createdAt)} (${formatDateTime(latestDatabase.createdAt)})` : 'None yet'}</dd>
+            </div>
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Next run</dt>
+              <dd className="mt-1 text-sm font-semibold text-foreground">
+                {data.enabled
+                  ? (data.nextRunAt ? formatDateTime(data.nextRunAt) : `${String(data.backupHour).padStart(2, '0')}:00 server time`)
+                  : <Link to="/settings/system" className="text-primary underline underline-offset-4">Turn on in System preferences</Link>}
+              </dd>
+            </div>
+          </dl>
         )}
-      </div>
+      </section>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <section aria-labelledby="backup-create" className="border-b border-border px-5 py-6 sm:px-7">
+        <h3 id="backup-create" className="text-base font-semibold text-foreground">Create a backup now</h3>
+        <ul className="mt-4 divide-y divide-border border border-border">
+          {BACKUP_ACTIONS.map((item) => {
+            const Icon = item.icon;
+            const busy = running === item.kind;
+            return (
+              <li key={item.kind} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+                <Icon className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-foreground">{item.title}</p>
+                  <p className="mt-0.5 text-xs leading-5 text-muted-foreground">{item.detail}</p>
+                </div>
+                <Button variant="outline" className="sm:w-44" disabled={running !== null} onClick={() => void runBackup(item)}>
+                  {busy && <Loader2 className="size-4 animate-spin" aria-hidden="true" />}
+                  {busy ? 'Working…' : item.action}
+                </Button>
+              </li>
+            );
+          })}
+        </ul>
+        <p className="mt-4 max-w-3xl text-xs leading-5 text-muted-foreground">
+          Restoring is done by the server operator during a maintenance window: database files with <code className="font-mono">pg_restore</code>, file archives by unpacking them into the upload folder. Use <span className="font-medium text-foreground">Check</span> below first, and confirm the server is healthy on <Link to="/settings/health" className="text-primary underline underline-offset-4">System health</Link>.
+        </p>
+      </section>
 
-        {/* Backup Selection */}
-        <div className="space-y-4">
-          <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <Download className="h-5 w-5" /> Export Data
-          </h2>
-          
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {/* Database Backup */}
-            <div className="border border-border rounded-sm p-4 flex flex-col items-center text-center hover:border-aubergine-500/50 transition-colors bg-card shadow-sm">
-              <div className="h-12 w-12 bg-aubergine-100 dark:bg-aubergine-900/30 text-aubergine-600 dark:text-aubergine-400 rounded-full flex items-center justify-center mb-3">
-                <Database className="h-6 w-6" />
-              </div>
-              <h3 className="font-semibold text-foreground mb-1">Database</h3>
-              <p className="text-xs text-muted-foreground mb-4 flex-1">Complete PostgreSQL custom archive of all tables and relationships.</p>
-              <Button variant="outline" size="sm" className="w-full" disabled={isBackingUp} onClick={() => handleBackup('Database')}>Create Backup</Button>
-            </div>
-
-            {/* Uploaded Files */}
-            <div className="border border-border rounded-sm p-4 flex flex-col items-center text-center hover:border-aubergine-500/50 transition-colors bg-card shadow-sm">
-              <div className="h-12 w-12 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-full flex items-center justify-center mb-3">
-                <FolderArchive className="h-6 w-6" />
-              </div>
-              <h3 className="font-semibold text-foreground mb-1">Uploaded Files</h3>
-              <p className="text-xs text-muted-foreground mb-4 flex-1">Archive of all user uploads, documents, and images.</p>
-              <Button variant="outline" size="sm" className="w-full" disabled={isBackingUp} onClick={() => handleBackup('Files Archive')}>Create Archive</Button>
-            </div>
-
-            {/* JSON Export */}
-            <div className="border border-border rounded-sm p-4 flex flex-col items-center text-center hover:border-aubergine-500/50 transition-colors bg-card shadow-sm">
-              <div className="h-12 w-12 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mb-3">
-                <FileJson className="h-6 w-6" />
-              </div>
-              <h3 className="font-semibold text-foreground mb-1">JSON Export</h3>
-              <p className="text-xs text-muted-foreground mb-4 flex-1">Structured data export for API or migration scripts.</p>
-              <Button variant="outline" size="sm" className="w-full" disabled={isBackingUp} onClick={() => handleBackup('JSON Export')}>Export JSON</Button>
-            </div>
-
-            {/* CSV Export */}
-            <div className="border border-border rounded-sm p-4 flex flex-col items-center text-center hover:border-aubergine-500/50 transition-colors bg-card shadow-sm">
-              <div className="h-12 w-12 bg-sky-100 dark:bg-sky-900/30 text-sky-600 dark:text-sky-400 rounded-full flex items-center justify-center mb-3">
-                <FileSpreadsheet className="h-6 w-6" />
-              </div>
-              <h3 className="font-semibold text-foreground mb-1">CSV Export</h3>
-              <p className="text-xs text-muted-foreground mb-4 flex-1">Tabular data format easy to open in spreadsheet apps.</p>
-              <Button variant="outline" size="sm" className="w-full" disabled={isBackingUp} onClick={() => handleBackup('CSV Export')}>Export CSV</Button>
-            </div>
-          </div>
+      <section aria-labelledby="backup-history" className="px-5 py-6 sm:px-7">
+        <h3 id="backup-history" className="text-base font-semibold text-foreground">Saved backups</h3>
+        {data && <p className="mt-1 text-xs text-muted-foreground">The newest {data.retention} of each kind are kept{data.offsiteConfigured ? ' and copied off-site' : ''}.</p>}
+        <div className="mt-4 overflow-x-auto border border-border">
+          <table className="w-full min-w-[640px] text-left text-sm">
+            <caption className="sr-only">Saved backup files</caption>
+            <thead className="border-b border-border bg-muted/50 text-muted-foreground">
+              <tr>
+                <th scope="col" className="px-4 py-3 font-semibold">Created</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Kind</th>
+                <th scope="col" className="px-4 py-3 font-semibold">File</th>
+                <th scope="col" className="px-4 py-3 text-right font-semibold">Size</th>
+                <th scope="col" className="px-4 py-3 text-right font-semibold"><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border">
+              {loading && !data && <tr><td colSpan={5} className="px-4 py-8 text-center text-muted-foreground" role="status">Loading saved backups…</td></tr>}
+              {data && backups.length === 0 && (
+                <tr><td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">No backups yet. Create a database backup above, or turn on nightly backups.</td></tr>
+              )}
+              {backups.map((backup) => (
+                <tr key={backup.name}>
+                  <td className="whitespace-nowrap px-4 py-3 text-foreground">{formatDateTime(backup.createdAt)}</td>
+                  <td className="px-4 py-3 text-foreground">
+                    {KIND_LABELS[backup.kind] || backup.kind}
+                    {backup.offsite && <span className="ml-2 border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">Off-site copy</span>}
+                  </td>
+                  <td className="max-w-[220px] truncate px-4 py-3 font-mono text-xs text-muted-foreground" title={backup.name}>{backup.name}</td>
+                  <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums text-muted-foreground">{humanSize(backup.size)}</td>
+                  <td className="px-4 py-2">
+                    <div className="flex justify-end gap-1">
+                      <Button variant="ghost" size="sm" disabled={verifying === backup.name} onClick={() => void verify(backup.name)} aria-label={`Check ${backup.name}`}>
+                        {verifying === backup.name ? <Loader2 className="animate-spin" aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />} Check
+                      </Button>
+                      <Button variant="ghost" size="sm" disabled={downloading === backup.name} onClick={() => void download(backup.name)} aria-label={`Download ${backup.name}`}>
+                        {downloading === backup.name ? <Loader2 className="animate-spin" aria-hidden="true" /> : <Download aria-hidden="true" />} Download
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
-
-        {/* Restore readiness */}
-        <div className="space-y-4">
-          <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5" /> Restore Readiness
-          </h2>
-
-          <div className="border border-border bg-card p-6 rounded-sm shadow-sm space-y-4">
-            <div className="h-12 w-12 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center">
-              <ShieldCheck className="h-6 w-6" />
-            </div>
-            <div>
-              <h3 className="font-semibold text-foreground">Verify before restoring</h3>
-              <p className="text-sm text-muted-foreground mt-1">Use Verify in the history table to test database catalogs, ZIP structure, or JSON schema before downloading an artifact.</p>
-            </div>
-            <div className="bg-amber-50 dark:bg-amber-900/10 text-amber-800 dark:text-amber-400 text-xs p-3 rounded text-left">
-              Production restore remains an operator-only action. Database dumps must be restored with <code>pg_restore</code> during a maintenance window; file archives are extracted into the configured upload volume.
-            </div>
-            <Button variant="outline" className="w-full" render={<Link to="/settings/health" />} nativeButton={false}>
-              Check System Health
-            </Button>
-          </div>
-        </div>
-      </div>
-
-      {/* History Table */}
-      <div className="mt-8 space-y-4">
-         <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
-            <History className="h-5 w-5" /> Backup History
-         </h2>
-         
-         <div className="border border-border rounded-sm overflow-hidden bg-card shadow-sm">
-            <div className="overflow-x-auto">
-               <table className="w-full text-sm text-left">
-                  <thead className="bg-muted/50 text-muted-foreground border-b border-border">
-                     <tr>
-                        <th className="px-4 py-3 font-semibold">Date & Time</th>
-                        <th className="px-4 py-3 font-semibold">Type</th>
-                        <th className="px-4 py-3 font-semibold">File Name</th>
-                        <th className="px-4 py-3 font-semibold">Size</th>
-                        <th className="px-4 py-3 font-semibold">Status</th>
-                        <th className="px-4 py-3 font-semibold text-right">Actions</th>
-                     </tr>
-                  </thead>
-                  <tbody>
-                     {logs.length === 0 && (
-                        <tr>
-                           <td colSpan={6} className="px-4 py-8 text-center text-muted-foreground text-sm italic">
-                              No backups yet. Create one above, or enable automatic daily backups in System Settings.
-                           </td>
-                        </tr>
-                     )}
-                     {logs.map((log) => (
-                        <tr key={log.id} className="border-b border-border hover:bg-muted/50">
-                           <td className="px-4 py-3 text-foreground">
-                              {new Date(log.createdAt).toLocaleString()}
-                           </td>
-                           <td className="px-4 py-3 font-medium text-foreground">
-                              {log.type}
-                           </td>
-                           <td className="px-4 py-3 text-muted-foreground truncate max-w-[200px]">
-                              {log.fileName}
-                           </td>
-                           <td className="px-4 py-3 text-muted-foreground">
-                              {log.fileSize}
-                           </td>
-                           <td className="px-4 py-3">
-                              <div className="flex items-center gap-1.5">
-                                 {getStatusIcon(log.status)}
-                                 <span className={
-                                    log.status === 'SUCCESS' ? 'text-emerald-700 dark:text-emerald-400' :
-                                    log.status === 'FAILED' ? 'text-red-700 dark:text-red-400' : 'text-foreground'
-                                 }>{log.status}</span>
-                                 {log.offsite && <span className="ml-1 text-[11px] uppercase tracking-wide text-sky-600 dark:text-sky-400">Off-site</span>}
-                              </div>
-                           </td>
-                           <td className="px-4 py-3 text-right">
-                              <Button variant="ghost" size="sm" className="h-8" disabled={verifying === log.fileName} onClick={() => handleVerifyBackup(log.fileName)}>
-                                 {verifying === log.fileName ? <Clock className="h-3.5 w-3.5 mr-1.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5 mr-1.5" />} Verify
-                              </Button>
-                              <Button variant="ghost" size="sm" className="h-8" onClick={() => handleDownloadBackup(log.fileName)}>
-                                 <Download className="h-3.5 w-3.5 mr-1.5" /> Download
-                              </Button>
-                           </td>
-                        </tr>
-                     ))}
-                  </tbody>
-               </table>
-            </div>
-         </div>
-      </div>
-
+      </section>
     </div>
   );
 }

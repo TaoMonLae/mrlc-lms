@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { ParticipationSummaryData } from "../../components/participation/ParticipationSummary";
 
 export type Learner = { id: string; name: string; className: string | null; level: string | null; profilePhotoUrl: string | null; unreadReplies: number };
 export type AttendanceRecord = { id: string; date: string; status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED"; remarks: string | null };
@@ -8,7 +9,7 @@ export type Fee = { id: string; description: string; amount: number; paidAmount:
 export type Announcement = { id: string; title: string; body: string; pinned: boolean; createdAt: string; audience: string; className: string | null };
 export type Readiness = { subject: GedSubject; status: ReadinessStatus; note: string | null; updatedAt: string };
 export type ExamResult = { id: string; title: string; type: string; subject: string | null; score: number; totalMarks: number; percent: number; passed: boolean | null; completedAt: string | null };
-export type TimetableSlot = { id: string; day: string; start: string; end: string; subject: string | null; teacher: string | null; substituted: boolean; room: string | null };
+export type TimetableSlot = { id: string; day: string; start: string; end: string; subject: string | null; teacher: string | null; substituted: boolean; room: string | null; runsToday?: boolean };
 export type SchoolEvent = { id: string; title: string; eventType: string; startDate: string; endDate: string | null; location: string | null; notes: string | null };
 export type Teacher = { id: string; name: string; subjects: string[] };
 export type StudyDay = { day: string; lessons: number; videos: number; homework: number };
@@ -21,8 +22,9 @@ export type Overview = {
   access: Access; alerts: { emailEnabled: boolean; email: string | null };
   asOf: string; today: string;
   attendance: AttendanceRecord[]; homework: Homework[]; grades: Grade[]; readiness: Readiness[]; examResults: ExamResult[];
-  timetable: TimetableSlot[]; events: SchoolEvent[]; teachers: Teacher[]; studyDays: StudyDay[]; absences: AbsenceNotice[];
+  timetable: TimetableSlot[]; closedToday?: string | null; events: SchoolEvent[]; teachers: Teacher[]; studyDays: StudyDay[]; absences: AbsenceNotice[];
   fees: Fee[]; announcements: Announcement[]; unreadReplies: number;
+  participation?: ParticipationSummaryData | null;
 };
 
 export type GedSubject = "RLA" | "MATH" | "SCIENCE" | "SOCIAL_STUDIES";

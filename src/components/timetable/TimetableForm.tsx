@@ -23,6 +23,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { Clock, MapPin, User, BookOpen, CalendarDays } from 'lucide-react';
 import type { TimetableEntry } from '@/src/lib/timetable';
+import { isDateKey, weekdayOfKey } from '@/shared/timetableCalendar';
 
 type Option = { id: string; name: string };
 
@@ -42,10 +43,10 @@ const timetableSchema = z.object({
   term: z.string().min(1, 'Term is required'),
   // One entry is created per selected day, so a teacher can add e.g. a daily
   // period in the same time slot across every weekday in a single submit.
-  daysOfWeek: z.array(z.enum(DAY_VALUES)).min(1, 'Select at least one day'),
+  daysOfWeek: z.array(z.enum(DAY_VALUES)),
   startTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Invalid time format (HH:mm)'),
   endTime: z.string().regex(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/, 'Invalid time format (HH:mm)'),
-  room: z.string().min(1, 'Room is required'),
+  room: z.string().optional(),
   scheduleType: z.enum(['CLASS', 'HOLIDAY', 'SPECIAL_EVENT', 'EXAM', 'MEETING']),
   recurrence: z.enum(['ONCE', 'WEEKLY', 'BIWEEKLY']),
   effectiveFrom: z.string().optional(),
@@ -55,6 +56,9 @@ const timetableSchema = z.object({
   status: z.enum(['ACTIVE', 'CANCELLED', 'SUBSTITUTED']).optional(),
   cancellationReason: z.string().optional(),
 }).superRefine((data, ctx) => {
+  if (['CLASS', 'EXAM', 'MEETING'].includes(data.scheduleType) && !data.room?.trim()) {
+    ctx.addIssue({ code: 'custom', path: ['room'], message: 'Room is required' });
+  }
   if (['CLASS', 'EXAM'].includes(data.scheduleType)) {
     if (!data.classId) ctx.addIssue({ code: 'custom', path: ['classId'], message: 'Class is required' });
     if (!data.subjectId) ctx.addIssue({ code: 'custom', path: ['subjectId'], message: 'Subject is required' });
@@ -75,8 +79,12 @@ const timetableSchema = z.object({
   
   const isRecurring = data.recurrence === 'WEEKLY' || data.recurrence === 'BIWEEKLY';
   if (isRecurring) {
+    if (!data.daysOfWeek.length) ctx.addIssue({ code: 'custom', path: ['daysOfWeek'], message: 'Select at least one day' });
     if (!data.effectiveFrom) ctx.addIssue({ code: 'custom', path: ['effectiveFrom'], message: 'Effective From date is required' });
     if (!data.effectiveUntil) ctx.addIssue({ code: 'custom', path: ['effectiveUntil'], message: 'Effective Until date is required' });
+    if (data.effectiveFrom && data.effectiveUntil && data.effectiveUntil < data.effectiveFrom) {
+      ctx.addIssue({ code: 'custom', path: ['effectiveUntil'], message: 'Effective Until must be on or after Effective From' });
+    }
   } else {
     if (!data.eventDate) ctx.addIssue({ code: 'custom', path: ['eventDate'], message: 'Event date is required for single occurrences' });
   }
@@ -144,6 +152,7 @@ export function TimetableForm({ initialData, onSubmit, isLoading, defaultClassId
   const recurrence = form.watch('recurrence') || 'WEEKLY';
   const status = form.watch('status') || 'ACTIVE';
   const selectedDays = form.watch('daysOfWeek') || [];
+  const watchedEventDate = form.watch('eventDate');
   const selectedSubject = form.watch('subjectId');
   const selectedClass = form.watch('classId');
   const selectedTeacher = form.watch('teacherId');
@@ -160,13 +169,12 @@ export function TimetableForm({ initialData, onSubmit, isLoading, defaultClassId
     const isC = ['CLASS', 'EXAM'].includes(sType);
     const hasT = ['CLASS', 'EXAM', 'MEETING'].includes(sType);
     const isRec = values.recurrence === 'WEEKLY' || values.recurrence === 'BIWEEKLY';
+    const days = !isRec && values.eventDate && isDateKey(values.eventDate) ? [weekdayOfKey(values.eventDate)] : values.daysOfWeek;
 
     onSubmit({
       ...values,
-      // dayOfWeek kept for single-entry consumers (edit); the parent uses
-      // daysOfWeek to create one entry per selected day on create.
-      daysOfWeek: values.daysOfWeek,
-      dayOfWeek: values.daysOfWeek[0],
+      daysOfWeek: days,
+      dayOfWeek: days[0],
       classId: isC ? (values.classId || null) : null,
       subjectId: isC ? (values.subjectId || null) : null,
       teacherId: hasT ? (values.teacherId || null) : null,
@@ -201,7 +209,7 @@ export function TimetableForm({ initialData, onSubmit, isLoading, defaultClassId
               <div><dt className="text-white/55">Class</dt><dd className="mt-1 truncate">{classOptions.find((option) => option.id === selectedClass)?.name || 'Not set'}</dd></div>
               <div><dt className="text-white/55">Teacher</dt><dd className="mt-1 truncate">{teacherOptions.find((option) => option.id === selectedTeacher)?.name || 'Not set'}</dd></div>
             </dl>
-            <p className="mt-4 border-t border-white/25 pt-3 font-mono text-[11px] uppercase tracking-[0.1em] text-white/65">{selectedDays.length ? selectedDays.join(' · ') : 'No day selected'}</p>
+            <p className="mt-4 border-t border-white/25 pt-3 font-mono text-[11px] uppercase tracking-[0.1em] text-white/65">{!isRecurring ? (watchedEventDate && isDateKey(watchedEventDate) ? `${weekdayOfKey(watchedEventDate)} · ${watchedEventDate}` : 'Choose the event date') : selectedDays.length ? selectedDays.join(' · ') : 'No day selected'}</p>
           </div>
         </section>
 
@@ -408,6 +416,18 @@ export function TimetableForm({ initialData, onSubmit, isLoading, defaultClassId
                   control={form.control}
                   name="daysOfWeek"
                   render={({ field }) => {
+                    if (!isRecurring) {
+                      const eventDate = form.watch('eventDate');
+                      return (
+                        <FormItem>
+                          <FormLabel>Day of the Week</FormLabel>
+                          <p className="border border-border bg-muted/35 px-3 py-2.5 text-sm">
+                            {eventDate && isDateKey(eventDate) ? weekdayOfKey(eventDate) : 'Set from the event date'}
+                          </p>
+                          <FormDescription>A one-time item happens on its event date, so the day follows that date.</FormDescription>
+                        </FormItem>
+                      );
+                    }
                     const selected: string[] = field.value || [];
                     const toggle = (day: string) => {
                       if (initialData) { field.onChange([day]); return; } // editing one entry = single day

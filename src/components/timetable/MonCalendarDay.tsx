@@ -2,12 +2,22 @@ import { ChevronDown } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { monCalendarDay } from '../../lib/monCalendar';
 
-export function MonCalendarDay({ date }: { date: Date }) {
+export function MonCalendarDay({ date, printable = false }: { date: Date; printable?: boolean }) {
   const day = monCalendarDay(date);
   if (!day) return null;
 
   const dateLabel = date.toLocaleDateString('en-US', { dateStyle: 'full' });
   const occasions = day.observance ? [...day.holidays, day.observance] : day.holidays;
+  if (printable) {
+    return (
+      <div className="font-normal">
+        <div lang="mnw" className="mon-calendar-text">{day.lunarDate}</div>
+        {occasions.map(({ en, mnw }) => (
+          <div key={en} lang={mnw ? 'mnw' : 'en'} className="mon-calendar-text">{mnw || en}</div>
+        ))}
+      </div>
+    );
+  }
   return (
     <Popover key={dateLabel}>
       <PopoverTrigger
@@ -26,7 +36,7 @@ export function MonCalendarDay({ date }: { date: Date }) {
       </PopoverTrigger>
       <PopoverContent
         aria-label={`Mon calendar for ${dateLabel}`}
-        className="max-w-[calc(100vw-2rem)] space-y-3 rounded-none text-sm motion-reduce:animate-none print:hidden"
+        className="max-h-[var(--available-height)] max-w-[calc(100vw-2rem)] space-y-3 overflow-y-auto rounded-sm text-sm motion-reduce:animate-none print:hidden"
       >
         <div>
           <p className="font-semibold">{dateLabel}</p>

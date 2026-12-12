@@ -1,3 +1,5 @@
+import { closesClass, closureOn, localDateKey, occursOnDateKey } from '../../shared/timetableCalendar';
+
 export type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday';
 
 export type ScheduleType = 'CLASS' | 'HOLIDAY' | 'SPECIAL_EVENT' | 'EXAM' | 'MEETING';
@@ -74,27 +76,15 @@ export const isSameLocalDate = (first: Date, second: Date) =>
   && first.getDate() === second.getDate();
 
 export function occursOn(entry: TimetableEntry, date: Date) {
-  if (entry.eventDate) {
-    const eventDate = parseLocalDate(entry.eventDate);
-    return eventDate ? isSameLocalDate(eventDate, date) : false;
-  }
+  return occursOnDateKey(entry, localDateKey(date));
+}
 
-  // Older one-off records had no eventDate. They remain visible so the migration
-  // does not silently hide school history.
-  if (entry.recurrence === 'ONCE') return true;
+export function closureForDay(entries: TimetableEntry[], date: Date, classId?: string | null) {
+  return closureOn(entries, localDateKey(date), classId);
+}
 
-  const from = parseLocalDate(entry.effectiveFrom);
-  const until = parseLocalDate(entry.effectiveUntil);
-  if (from && date < from) return false;
-  if (until && date > until) return false;
-
-  if (entry.recurrence === 'BIWEEKLY' && from) {
-    const difference = mondayOfWeek(date).getTime() - mondayOfWeek(from).getTime();
-    const weeks = Math.floor(Math.round(difference / 86_400_000) / 7);
-    return weeks % 2 === 0;
-  }
-
-  return true;
+export function isClosedClass(entry: TimetableEntry, entries: TimetableEntry[], date: Date) {
+  return closesClass(entry) && Boolean(closureForDay(entries, date, entry.classId));
 }
 
 export type PositionedTimetableEntry = {
@@ -148,6 +138,8 @@ export function layoutTimetableDay(entries: TimetableEntry[]): PositionedTimetab
 export function timetableEntryTitle(entry: TimetableEntry) {
   if (entry.scheduleType === 'HOLIDAY') return entry.notes || 'School holiday';
   if (entry.scheduleType === 'SPECIAL_EVENT') return entry.notes || 'Special event';
+  if (entry.scheduleType === 'MEETING') return entry.notes?.trim() || 'Meeting';
+  if (entry.scheduleType === 'EXAM') return `${entry.subjectName || entry.className || 'Class'} exam`;
   return entry.subjectName || entry.className || 'Scheduled period';
 }
 
@@ -156,17 +148,18 @@ export function formatTimetableDay(date: Date) {
 }
 
 export function formatTimetableRange(start: Date, end: Date) {
-  const sameYear = start.getFullYear() === end.getFullYear();
-  const sameMonth = sameYear && start.getMonth() === end.getMonth();
-  const first = start.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: sameYear ? undefined : 'numeric',
-  });
-  const last = sameMonth
-    ? `${end.getDate()}, ${end.getFullYear()}`
-    : end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  return `${first} – ${last}`;
+  const month = (date: Date) => date.toLocaleDateString('en-US', { month: 'short' });
+  if (start.getFullYear() !== end.getFullYear()) {
+    return `${month(start)} ${start.getDate()}, ${start.getFullYear()} – ${month(end)} ${end.getDate()}, ${end.getFullYear()}`;
+  }
+  if (start.getMonth() !== end.getMonth()) {
+    return `${month(start)} ${start.getDate()} – ${month(end)} ${end.getDate()}, ${end.getFullYear()}`;
+  }
+  return `${month(start)} ${start.getDate()} – ${end.getDate()}, ${end.getFullYear()}`;
+}
+
+export function isHolidayEntry(entry: TimetableEntry) {
+  return entry.scheduleType === 'HOLIDAY';
 }
 
 export function csvCell(value: string | number | null | undefined) {

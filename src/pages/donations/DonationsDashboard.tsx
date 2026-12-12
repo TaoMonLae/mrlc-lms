@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router';
-import { Plus, Heart, Users, DollarSign, TrendingUp, Calendar, Pencil, Trash2 } from 'lucide-react';
+import { Plus, Heart, Users, DollarSign, TrendingUp, Calendar, Pencil, Trash2, Award } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -94,6 +94,12 @@ export default function DonationsDashboard() {
           <p className="text-sm text-muted-foreground">Track pledges, received gifts and campaigns. Cash totals exclude in-kind gifts and other currencies.</p>
         </div>
         <div className="flex gap-2">
+          {hasPermission('manage_donations') && (
+            <Button variant="outline" render={<Link to="/donations/certificates" />} nativeButton={false}>
+                <Award className="h-4 w-4 mr-2" />
+                Certificates
+              </Button>
+          )}
           {hasPermission('manage_campaigns') && (
             <Button variant="outline" render={<Link to="/donations/campaigns" />} nativeButton={false}>
                 <TrendingUp className="h-4 w-4 mr-2" />
@@ -183,12 +189,21 @@ export default function DonationsDashboard() {
                   </div>
                   <div className="text-right">
                     <div className="font-semibold text-lg">{formatMoney(donation.amount, donation.currency || currency)}</div>
-                    {donation.isTaxDeductible && (
-                      <div className="text-xs text-green-600">Tax Deductible</div>
-                    )}
                   </div>
                   {hasPermission('manage_donations') && (
                     <div className="flex items-center gap-1 ml-3">
+                      {['RECEIVED', 'PROCESSED'].includes(donation.status) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-8 w-8 p-0"
+                          title="Issue certificate"
+                          aria-label={`Issue certificate for donation ${donation.donationNumber}`}
+                          onClick={() => navigate(`/donations/certificates?donationId=${encodeURIComponent(donation.id)}`)}
+                        >
+                          <Award className="h-4 w-4" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="sm"

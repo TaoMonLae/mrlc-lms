@@ -13,7 +13,6 @@ import {
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Switch } from '@/components/ui/switch';
 import { toast } from 'sonner';
 import { localToday } from '../../lib/dates';
 
@@ -51,7 +50,7 @@ export default function DonationEdit() {
     paymentMethod: '',
     paymentReference: '',
     donationDate: localToday(),
-    isTaxDeductible: true,
+    isTaxDeductible: false,
     notes: '',
   });
 
@@ -327,17 +326,6 @@ export default function DonationEdit() {
                   placeholder="Transaction / check number"
                 />
               </div>
-            </div>
-            <div className="flex items-center justify-between rounded-lg border p-3">
-              <div>
-                <Label htmlFor="isTaxDeductible">Tax Deductible</Label>
-                <p className="text-xs text-muted-foreground">A tax receipt can be issued for this donation</p>
-              </div>
-              <Switch
-                id="isTaxDeductible" disabled={posted}
-                checked={formData.isTaxDeductible}
-                onCheckedChange={(checked) => setFormData({ ...formData, isTaxDeductible: checked })}
-              />
             </div>
           </CardContent>
         </Card>

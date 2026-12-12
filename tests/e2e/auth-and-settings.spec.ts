@@ -87,7 +87,7 @@ test('administrator can see every role from the shared registry', async ({ page 
 test('system health presents live dependency checks', async ({ page }) => {
   await signIn(page);
   await page.goto('/settings/health');
-  await expect(page.getByRole('heading', { name: 'System Health' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'System health' })).toBeVisible();
   await expect(page.getByText('Database', { exact: true })).toBeVisible();
   await expect(page.getByText('Local backup storage', { exact: true })).toBeVisible();
 });
@@ -100,9 +100,18 @@ test('student-success hub and timetable filters render', async ({ page }) => {
 
   await page.goto('/teacher/timetable');
   await expect(page.getByRole('heading', { name: 'Teaching timetable' })).toBeVisible();
-  await page.getByRole('button', { name: 'Filters' }).click();
-  await expect(page.getByRole('combobox', { name: 'Schedule type' })).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Status', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'day', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Day focus' })).toBeVisible();
+  const views = page.getByRole('group', { name: 'Calendar view' });
+  await expect(views).toBeVisible();
+  const filters = page.getByRole('button', { name: 'Filters' });
+  const inSheet = await filters.isVisible();
+  if (inSheet) await filters.click();
+  await expect(page.getByRole('combobox', { name: 'Status', exact: true }).last()).toBeVisible();
+  await expect(page.getByRole('checkbox').first()).toBeVisible();
+  if (inSheet) {
+    await page.getByRole('dialog', { name: 'Filters' }).getByRole('button', { name: 'Close' }).click();
+    await expect(page.getByRole('dialog', { name: 'Filters' })).toBeHidden();
+  }
+  await views.getByRole('button', { name: 'Month', exact: true }).click();
+  await expect(views.getByRole('button', { name: 'Month', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(/view=month/);
 });

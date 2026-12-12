@@ -432,6 +432,7 @@ model Student {
   flashcardMastery    FlashcardCardMastery[]
   flashcardAttempts   FlashcardAttempt[]
   ruleViolations      RuleViolation[]
+  participationRatings ParticipationRating[]
   interventions       InterventionPlan[]
   snakeGameScores     SnakeGameScore[]
   checkerGameScores   CheckerGameScore[]
@@ -1326,6 +1327,7 @@ model Donor {
 
   // Relations
   donations Donation[]
+  certificates DonationCertificate[]
 
   @@index([donorCode])
   @@index([email])
@@ -1379,6 +1381,7 @@ model Donation {
 
   // Relations
   receipt DonationReceipt?
+  certificates DonationCertificate[]
 
   @@index([donorId])
   @@index([campaignId])
@@ -1425,6 +1428,58 @@ model DonationCampaign {
   @@index([status])
   @@index([startDate])
   @@index([endDate])
+}
+
+enum DonationCertificateType {
+  DONATION
+  ANNUAL
+}
+
+model DonationCertificate {
+  id                          String                         @id @default(uuid())
+  certificateNumber           String                         @unique
+  verifyToken                 String                         @unique
+  type                        DonationCertificateType
+  status                      DocumentStatus                 @default(ACTIVE)
+  activeKey                   String?                        @unique
+  donorId                     String
+  donor                       Donor                          @relation(fields: [donorId], references: [id], onDelete: Restrict)
+  donationId                  String?
+  donation                    Donation?                      @relation(fields: [donationId], references: [id], onDelete: Restrict)
+  year                        Int?
+  recipientName               String
+  payload                     Json
+  issuedById                  String
+  issuedByName                String
+  issueDate                   DateTime                       @default(now())
+  cancelledReason             String?
+  signatoryUserId             String
+  organizationSignatoryUserId String?
+  createdAt                   DateTime                       @default(now())
+  updatedAt                   DateTime                       @updatedAt
+  signatures                  DonationCertificateSignature[]
+
+  @@index([donorId])
+  @@index([donationId])
+  @@index([status, createdAt])
+  @@index([signatoryUserId])
+  @@index([organizationSignatoryUserId])
+}
+
+model DonationCertificateSignature {
+  id            String              @id @default(uuid())
+  certificateId String
+  certificate   DonationCertificate @relation(fields: [certificateId], references: [id], onDelete: Restrict)
+  slot          String
+  signerUserId  String
+  signerName    String
+  signerTitle   String
+  imageDataUrl  String
+  contentHash   String
+  signedAt      DateTime            @default(now())
+
+  @@unique([certificateId, slot])
+  @@index([signerUserId])
 }
 
 model DonationReceipt {
@@ -5046,4 +5101,35 @@ model PlacementSettings {
   retakeWaitDays    Int      @default(30)
   updatedAt         DateTime @updatedAt
   updatedByName     String?
+}
+
+model ParticipationRating {
+  id               String   @id @default(uuid())
+  studentId        String
+  student          Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  month            String
+  english          Int?
+  presence         Int?
+  extracurricular  Int?
+  respect          Int?
+  cookingOverride  Int?
+  cleaningOverride Int?
+  overrideReason   String?
+  comment          String?
+  ratedById        String?
+  ratedByName      String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@unique([studentId, month])
+  @@index([month])
+}
+
+model ParticipationRubric {
+  criterion     String   @id
+  guidance      String?
+  descriptors   Json
+  updatedById   String?
+  updatedByName String?
+  updatedAt     DateTime @updatedAt
 }

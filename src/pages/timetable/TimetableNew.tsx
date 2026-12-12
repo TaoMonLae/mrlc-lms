@@ -17,10 +17,9 @@ export default function TimetableNew() {
 
   const handleSubmit = async (values: any) => {
     setIsLoading(true);
-    // One entry per selected day (falls back to the single dayOfWeek).
-    const days: string[] = Array.isArray(values.daysOfWeek) && values.daysOfWeek.length
-      ? values.daysOfWeek
-      : [values.dayOfWeek];
+    const days: string[] = values.recurrence === 'ONCE'
+      ? [values.dayOfWeek]
+      : Array.isArray(values.daysOfWeek) && values.daysOfWeek.length ? values.daysOfWeek : [values.dayOfWeek];
     try {
       const token = sessionStorage.getItem('auth_token');
       const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };

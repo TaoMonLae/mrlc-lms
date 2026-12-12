@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, RefreshCw, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertTriangle, CheckCircle2, RefreshCw, XCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { toast } from 'sonner';
+import { authHeaders } from '../../lib/api';
+import { SettingsPanelHeader, useSchoolDateTime } from './SettingsPanel';
 
 type HealthStatus = 'ok' | 'warning' | 'error';
 
@@ -24,34 +25,41 @@ interface HealthResponse {
   };
 }
 
-const statusStyle: Record<HealthStatus, string> = {
-  ok: 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-900/10 dark:text-emerald-300',
-  warning: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900/50 dark:bg-amber-900/10 dark:text-amber-300',
-  error: 'border-red-200 bg-red-50 text-red-800 dark:border-red-900/50 dark:bg-red-900/10 dark:text-red-300',
+const STATUS_TEXT: Record<HealthStatus, { label: string; tone: string }> = {
+  ok: { label: 'Working', tone: 'text-success' },
+  warning: { label: 'Needs attention', tone: 'text-warning' },
+  error: { label: 'Not working', tone: 'text-destructive' },
+};
+
+const SUMMARY: Record<HealthStatus, string> = {
+  ok: 'Everything the school needs is working.',
+  warning: 'The school can work normally. Some optional tools are not available.',
+  error: 'A required part of the system is not working. Contact the server operator.',
 };
 
 function StatusIcon({ status }: { status: HealthStatus }) {
-  if (status === 'ok') return <CheckCircle2 className="h-5 w-5 text-emerald-500" />;
-  if (status === 'warning') return <AlertTriangle className="h-5 w-5 text-amber-500" />;
-  return <XCircle className="h-5 w-5 text-red-500" />;
+  const className = `size-5 shrink-0 ${STATUS_TEXT[status].tone}`;
+  if (status === 'ok') return <CheckCircle2 className={className} aria-hidden="true" />;
+  if (status === 'warning') return <AlertTriangle className={className} aria-hidden="true" />;
+  return <XCircle className={className} aria-hidden="true" />;
 }
 
 export default function SystemHealth() {
+  const formatDateTime = useSchoolDateTime();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadHealth = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const response = await fetch('/api/system/health', {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      const response = await fetch('/api/system/health', { headers: authHeaders() });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok && !data.checks) throw new Error(data.error || 'Health check failed');
+      if (!response.ok && !data.checks) throw new Error(data.error || 'The health check did not respond.');
       setHealth(data);
     } catch (error: any) {
-      toast.error(error.message || 'Could not load system health');
+      setLoadError(error.message || 'The health check did not respond.');
     } finally {
       setLoading(false);
     }
@@ -59,67 +67,67 @@ export default function SystemHealth() {
 
   useEffect(() => { void loadHealth(); }, [loadHealth]);
 
-  const statusLabel = health?.status === 'ok'
-    ? 'All required systems operational'
-    : health?.status === 'warning'
-      ? 'Operational with optional features unavailable'
-      : 'Required system check failed';
+  const passed = health?.checks.filter((check) => check.status === 'ok').length ?? 0;
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-foreground flex items-center gap-2">
-            <Activity className="h-5 w-5" /> System Health
-          </h2>
-          <p className="text-sm text-muted-foreground mt-1">Live checks for the database, storage, backup utilities, media tools, and comic support.</p>
-        </div>
-        <Button variant="outline" onClick={() => void loadHealth()} disabled={loading}>
-          <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} /> Refresh
-        </Button>
-      </div>
+    <div>
+      <SettingsPanelHeader
+        title="System health"
+        description="Live checks of the database, storage folders, backup tools, media tools and email."
+        actions={<Button variant="outline" onClick={() => void loadHealth()} disabled={loading}><RefreshCw className={`size-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> {loading ? 'Checking…' : 'Check again'}</Button>}
+      />
 
-      {health && (
-        <div className={`rounded-sm border p-4 flex items-start gap-3 ${statusStyle[health.status]}`}>
-          <StatusIcon status={health.status} />
-          <div>
-            <p className="font-semibold">{statusLabel}</p>
-            <p className="text-xs opacity-80 mt-1 flex items-center gap-1.5">
-              <Clock className="h-3.5 w-3.5" /> Checked {new Date(health.checkedAt).toLocaleString()}
-            </p>
+      <div className="space-y-6 px-5 py-6 sm:px-7">
+        {loadError && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 border border-destructive/40 p-4 text-sm">
+            <p className="text-destructive">{loadError}</p>
+            <Button variant="outline" size="sm" onClick={() => void loadHealth()}>Try again</Button>
           </div>
-        </div>
-      )}
+        )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="rounded-lg border border-border p-4">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Checks passed</p>
-          <p className="text-2xl font-bold text-foreground mt-1">{health?.checks.filter((check) => check.status === 'ok').length ?? '—'}</p>
-        </div>
-        <div className="rounded-lg border border-border p-4">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Backup artifacts</p>
-          <p className="text-2xl font-bold text-foreground mt-1">{health?.backups.total ?? '—'}</p>
-        </div>
-        <div className="rounded-lg border border-border p-4">
-          <p className="text-xs uppercase tracking-wide text-muted-foreground">Off-site copy</p>
-          <p className="text-lg font-bold text-foreground mt-1">{health?.backups.offsiteConfigured ? 'Configured' : 'Not configured'}</p>
-        </div>
-      </div>
-
-      <div className="rounded-sm border border-border divide-y divide-border overflow-hidden">
-        {loading && !health && <div className="p-8 text-center text-sm text-muted-foreground">Running system checks…</div>}
-        {health?.checks.map((check) => (
-          <div key={check.id} className="p-4 flex items-start gap-3 bg-card">
-            <StatusIcon status={check.status} />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <p className="font-medium text-foreground">{check.label}</p>
-                {!check.required && <span className="text-[11px] uppercase tracking-wide text-muted-foreground">Optional</span>}
-              </div>
-              <p className="text-xs text-muted-foreground mt-1 break-all">{check.detail}</p>
+        {health && (
+          <div className="flex items-start gap-3 border border-border p-4" role="status">
+            <StatusIcon status={health.status} />
+            <div>
+              <p className="font-semibold text-foreground">{SUMMARY[health.status]}</p>
+              <p className="mt-1 text-xs text-muted-foreground">Checked {formatDateTime(health.checkedAt)}</p>
             </div>
           </div>
-        ))}
+        )}
+
+        {health && (
+          <dl className="grid gap-px border border-border bg-border sm:grid-cols-3">
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Checks passed</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums text-foreground">{passed} of {health.checks.length}</dd>
+            </div>
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Saved backups</dt>
+              <dd className="mt-1 text-lg font-semibold tabular-nums text-foreground">{health.backups.total}</dd>
+            </div>
+            <div className="bg-card p-4">
+              <dt className="text-xs text-muted-foreground">Off-site copy</dt>
+              <dd className="mt-1 text-lg font-semibold text-foreground">{health.backups.offsiteConfigured ? 'Set up' : 'Not set up'}</dd>
+            </div>
+          </dl>
+        )}
+
+        <ul className="divide-y divide-border border border-border">
+          {loading && !health && <li className="p-8 text-center text-sm text-muted-foreground" role="status">Running checks…</li>}
+          {health?.checks.map((check) => (
+            <li key={check.id} className="flex items-start gap-3 bg-card p-4">
+              <StatusIcon status={check.status} />
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+                  <p className="font-medium text-foreground">{check.label}</p>
+                  <span className={`text-xs font-medium ${STATUS_TEXT[check.status].tone}`}>{STATUS_TEXT[check.status].label}</span>
+                  {!check.required && <span className="text-xs text-muted-foreground">· Optional</span>}
+                </div>
+                <p className="mt-1 break-words font-mono text-xs text-muted-foreground">{check.detail}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   );

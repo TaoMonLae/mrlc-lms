@@ -7,6 +7,8 @@ import { Label } from '@/components/ui/label';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ApiError, apiSend } from '../../lib/api';
+import { schoolDateKey } from '../../../shared/schoolTime';
+import { shiftMonth } from '../../../shared/participation';
 import { officialDocumentViewPath } from '@/shared/officialDocuments';
 import { DOCUMENT_TYPE_LABELS, documentTypeNoun } from './documentLabels';
 
@@ -38,6 +40,10 @@ export default function IssueDocumentPanel({
   const [classId, setClassId] = useState('');
   const [type, setType] = useState('REPORT_CARD');
   const [term, setTerm] = useState('');
+  const latestMonth = schoolDateKey().slice(0, 7);
+  const [participationFrom, setParticipationFrom] = useState(shiftMonth(latestMonth, -2));
+  const [participationTo, setParticipationTo] = useState(latestMonth);
+  const participationBody = type === 'REPORT_CARD' ? { participationFrom, participationTo } : {};
   const [busy, setBusy] = useState(false);
   const [confirmLarge, setConfirmLarge] = useState(false);
 
@@ -62,7 +68,7 @@ export default function IssueDocumentPanel({
     setBusy(true);
     try {
       if (mode === 'student') {
-        const doc = await apiSend<{ id: string; type: string; documentNumber: string }>('/api/documents', 'POST', { type, studentId, term: termText || undefined });
+        const doc = await apiSend<{ id: string; type: string; documentNumber: string }>('/api/documents', 'POST', { type, studentId, term: termText || undefined, ...participationBody });
         toast.success(`${DOCUMENT_TYPE_LABELS[type]} issued for ${student!.name}`, {
           description: type === 'STUDENT_ID_CARD' ? 'The learner can now view and print it from My Profile.' : doc.documentNumber,
           action: { label: 'Open', onClick: () => navigate(officialDocumentViewPath(doc)) },
@@ -70,7 +76,7 @@ export default function IssueDocumentPanel({
         setStudentId('');
       } else {
         const r = await apiSend<{ generated: number; skipped: number; failed: number; className: string }>(
-          '/api/documents/bulk', 'POST', { type, classId, term: termText || undefined });
+          '/api/documents/bulk', 'POST', { type, classId, term: termText || undefined, ...participationBody });
         const parts = [
           r.skipped ? `${r.skipped} skipped (already issued)` : '',
           r.failed ? `${r.failed} failed` : '',
@@ -162,6 +168,21 @@ export default function IssueDocumentPanel({
             <datalist id={termListId}>{termSuggestions.map((t) => <option key={t} value={t} />)}</datalist>
           </div>
         </div>
+
+        {type === 'REPORT_CARD' && (
+          <fieldset className="grid gap-3 sm:grid-cols-[repeat(2,minmax(0,12rem))_minmax(0,1fr)] sm:items-end">
+            <legend className="mb-2 text-sm font-medium text-foreground">Out-of-class participation months</legend>
+            <label className="space-y-1.5 text-sm text-foreground">
+              <span className="block">From</span>
+              <input type="month" value={participationFrom} max={participationTo} onChange={(e) => e.target.value && setParticipationFrom(e.target.value)} className={inputClass} />
+            </label>
+            <label className="space-y-1.5 text-sm text-foreground">
+              <span className="block">To</span>
+              <input type="month" value={participationTo} min={participationFrom} max={latestMonth} onChange={(e) => e.target.value && setParticipationTo(e.target.value)} className={inputClass} />
+            </label>
+            <p className="text-xs leading-5 text-muted-foreground">The report card shows each area’s average over these months. Pick the months of the term.</p>
+          </fieldset>
+        )}
 
         <div className="flex flex-col gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-sm text-muted-foreground" aria-live="polite">

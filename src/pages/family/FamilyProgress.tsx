@@ -2,6 +2,8 @@ import { CheckCircle2, ChevronDown, CircleDashed, XCircle, MessageSquareText } f
 import {
   type Overview, type ViewKey, Panel, EmptyLine, ViewHeading, SharingNotice, can, gedSubjects, readinessSteps, dateLabel, dayKey, daysBetween, secondaryButton,
 } from "./familyShared";
+import { CRITERION_LABELS, PARTICIPATION_CRITERIA, levelFor, monthLabel } from "../../../shared/participation";
+import { formatScore, totalLabel } from "../../components/participation/ParticipationSummary";
 
 type Props = { overview: Overview; goTo: (view: ViewKey) => void; askAbout: (topic: string) => void };
 
@@ -110,6 +112,24 @@ export default function FamilyProgress({ overview, askAbout }: Props) {
         </ul> : <EmptyLine>No class work was set in the last 30 days.</EmptyLine>}
       </Panel>
     </div>
+
+    {overview.participation && <Panel title="Life at school" id="participation-title" className="mt-6"
+      action={overview.participation.months.length ? <p className="text-sm text-muted-foreground"><span className="font-semibold tabular-nums text-foreground">{totalLabel(overview.participation.total)}</span></p> : undefined}>
+      <p className="px-5 pt-4 text-sm leading-6 text-muted-foreground sm:px-6">Each month teachers score duties, speaking English, being on campus, activities and respect from 1 to 5. This is separate from class grades.</p>
+      {overview.participation.months.length ? <>
+        <dl className="grid gap-px px-5 py-4 sm:grid-cols-2 sm:px-6">
+          {PARTICIPATION_CRITERIA.map((criterion) => {
+            const value = overview.participation!.averages[criterion];
+            return <div key={criterion} className="flex items-baseline justify-between gap-3 border-b border-border py-2.5 sm:mr-6">
+              <dt className="text-sm text-foreground">{CRITERION_LABELS[criterion]}</dt>
+              <dd className="text-sm"><span className="font-semibold tabular-nums text-foreground">{formatScore(value)}</span>{value !== null && <span className="ml-2 text-muted-foreground">{levelFor(value)}</span>}</dd>
+            </div>;
+          })}
+        </dl>
+        {overview.participation.latestComment && <p className="mx-5 mb-4 rounded-md bg-muted px-3 py-2 text-sm leading-6 text-foreground sm:mx-6"><span className="font-semibold">Teacher note, {monthLabel(overview.participation.latestComment.month)}:</span> {overview.participation.latestComment.text}</p>}
+        <p className="px-5 pb-4 text-xs text-muted-foreground sm:px-6">Average of the {overview.participation.months.length === 1 ? "one month" : `${overview.participation.months.length} months`} scored between {monthLabel(overview.participation.from)} and {monthLabel(overview.participation.to)}.</p>
+      </> : <EmptyLine>No scores yet for the last six months.</EmptyLine>}
+    </Panel>}
 
     <Panel title="Teachers" id="teachers-title" className="mt-6">
       {overview.teachers.length ? <ul className="grid sm:grid-cols-2">
