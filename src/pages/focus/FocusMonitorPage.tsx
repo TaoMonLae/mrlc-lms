@@ -1,78 +1,408 @@
-import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Clock3, Maximize2, ShieldCheck } from 'lucide-react';
-import { apiGet, apiSend } from '../../lib/api';
+import { useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, Clock3, RefreshCw, Search, WifiOff, X } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import { SCHOOL_TIME_ZONE } from '@/shared/schoolTime';
+import { useFocusMonitor, type FocusAction, type FocusRow } from './useFocusMonitor';
 
-type FocusRow = {
-  id: string;
-  studentName: string;
-  className: string;
-  startedAt: string;
-  endsAt: string;
-  lastHeartbeatAt: string | null;
-  isFocused: boolean;
-  isFullscreen: boolean;
-  presentationMode: 'KIOSK' | 'FULLSCREEN' | 'WEB_APP' | 'BROWSER';
-  releaseRequestedAt: string | null;
-  events: { id: string; type: string; createdAt: string }[];
+const clock = new Intl.DateTimeFormat('en-GB', { timeZone: SCHOOL_TIME_ZONE, timeStyle: 'short' });
+const contactClock = new Intl.DateTimeFormat('en-GB', { timeZone: SCHOOL_TIME_ZONE, timeStyle: 'medium' });
+const views = {
+  KIOSK: 'Kiosk window',
+  FULLSCREEN: 'Browser full screen',
+  WEB_APP: 'Installed web app',
+  BROWSER: 'Browser view',
+};
+const routine = 4;
+const eventNames: Record<string, string> = {
+  LMS_LOST_FOCUS: 'LMS lost focus',
+  FOCUS_RETURNED: 'Returned to LMS',
+  FULLSCREEN_EXITED: 'Exited full screen',
+  FULLSCREEN_ENTERED: 'Entered full screen',
+  RELEASE_REQUESTED: 'Requested release',
+  RELEASE_DENIED: 'Release request declined',
+  TIME_CHANGED: 'Time changed',
+  RELEASE_APPROVED: 'Released by staff',
 };
 
-function label(type: string) {
-  return ({ LMS_LOST_FOCUS: 'LMS lost focus', FOCUS_RETURNED: 'Returned to LMS', FULLSCREEN_EXITED: 'Exited full screen', FULLSCREEN_ENTERED: 'Entered full screen', RELEASE_REQUESTED: 'Asked for release', RELEASE_DENIED: 'Release request declined', TIME_CHANGED: 'Time changed', RELEASE_APPROVED: 'Released by staff' } as Record<string, string>)[type] || type;
+function focusStatus(row: FocusRow, now: number) {
+  const lastContact = Date.parse(row.lastHeartbeatAt ?? row.startedAt);
+  const view = views[row.presentationMode];
+  if (now - lastContact > 45_000)
+    return {
+      rank: 1,
+      label: row.lastHeartbeatAt ? 'Contact lost' : 'No contact',
+      detail: row.lastHeartbeatAt ? view : 'No device report',
+      icon: WifiOff,
+      color: 'text-destructive',
+    };
+  if (!row.lastHeartbeatAt)
+    return {
+      rank: routine,
+      label: 'Connecting',
+      detail: 'Waiting for device',
+      icon: Clock3,
+      color: 'text-muted-foreground',
+    };
+  if (!row.isFocused)
+    return { rank: 2, label: 'LMS lost focus', detail: view, icon: AlertTriangle, color: 'text-warning' };
+  if (row.presentationMode === 'BROWSER')
+    return { rank: 3, label: 'Browser view', detail: 'LMS focused', icon: AlertTriangle, color: 'text-warning' };
+  return { rank: routine, label: 'LMS focused', detail: view, icon: CheckCircle2, color: 'text-success' };
+}
+
+function queueEntry(row: FocusRow, now: number) {
+  const status = focusStatus(row, now);
+  return {
+    row,
+    status,
+    rank: row.releaseRequestedAt ? 0 : status.rank,
+    sortTime: Date.parse(row.releaseRequestedAt ?? row.endsAt),
+    remaining: (Date.parse(row.endsAt) - now) / 60_000,
+  };
+}
+
+const columns =
+  'grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-3 px-4 xl:grid-cols-[1.2fr_1.1fr_6.5rem_6rem_16rem] xl:items-center';
+
+function SessionRow({
+  entry,
+  disabled,
+  saving,
+  onAction,
+}: {
+  entry: ReturnType<typeof queueEntry>;
+  disabled: boolean;
+  saving: boolean;
+  onAction: (action: FocusAction) => void;
+}) {
+  const { row, status, remaining } = entry;
+  const [expanded, setExpanded] = useState(false);
+  const requested = row.releaseRequestedAt;
+  const StatusIcon = status.icon;
+  return (
+    <article aria-label={row.studentName} className="text-sm">
+      <div className={columns + ' py-4'}>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
+          <h2 className="font-semibold">{row.studentName}</h2>
+          <p className="text-muted-foreground">{row.className}</p>
+          {requested && (
+            <p className="mt-1 font-medium text-primary">
+              Release requested at {clock.format(Date.parse(requested))}
+            </p>
+          )}
+        </div>
+        <div className="col-start-1 row-start-2 xl:col-auto xl:row-auto">
+          <p className={'flex items-center gap-1.5 font-semibold ' + status.color}>
+            <StatusIcon className="size-4 shrink-0" aria-hidden />
+            {status.label}
+          </p>
+          <p className="text-muted-foreground">{status.detail}</p>
+        </div>
+        <div className="col-start-2 row-start-1 text-right tabular-nums xl:col-auto xl:row-auto xl:text-left">
+          <p className="font-semibold">{Math.ceil(remaining)} min left</p>
+          <p className="text-muted-foreground">Ends {clock.format(Date.parse(row.endsAt))}</p>
+        </div>
+        <div className="text-right tabular-nums xl:text-left">
+          <p className="text-muted-foreground xl:sr-only">Last contact</p>
+          {row.lastHeartbeatAt ? (
+            <time dateTime={row.lastHeartbeatAt}>{contactClock.format(Date.parse(row.lastHeartbeatAt))}</time>
+          ) : (
+            'None yet'
+          )}
+        </div>
+        <div className="col-span-full flex flex-wrap items-center gap-2 xl:col-auto xl:justify-end">
+          {saving ? (
+            <span role="status">Saving…</span>
+          ) : (
+            requested && (
+              <>
+                <Button size="sm" className="h-10 xl:h-9" disabled={disabled} onClick={() => onAction('release')}>
+                  Approve
+                </Button>
+                <Button
+                  size="sm"
+                  className="h-10 xl:h-9"
+                  variant="outline"
+                  disabled={disabled}
+                  onClick={() => onAction('deny')}
+                >
+                  Decline
+                </Button>
+              </>
+            )
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-10 xl:ml-0 xl:h-9"
+            aria-expanded={expanded}
+            aria-controls={expanded ? 'details-' + row.id : undefined}
+            onClick={() => setExpanded(!expanded)}
+          >
+            Details <ChevronDown aria-hidden className={expanded ? 'rotate-180' : ''} />
+          </Button>
+        </div>
+      </div>
+      {expanded && (
+        <div
+          id={'details-' + row.id}
+          className="flex flex-wrap items-start justify-between gap-4 border-t bg-muted/40 px-4 py-4"
+        >
+          <section className="w-full max-w-sm">
+            <h3 className="font-semibold">Recent activity</h3>
+            <ul className="mt-2 space-y-1.5">
+              {row.events.map((event) => (
+                <li key={event.id} className="flex justify-between gap-3">
+                  {eventNames[event.type] || event.type}
+                  <time className="tabular-nums text-muted-foreground" dateTime={event.createdAt}>
+                    {clock.format(Date.parse(event.createdAt))}
+                  </time>
+                </li>
+              ))}
+              <li className="flex justify-between gap-3">
+                Session started{' '}
+                <time className="tabular-nums text-muted-foreground" dateTime={row.startedAt}>
+                  {clock.format(Date.parse(row.startedAt))}
+                </time>
+              </li>
+            </ul>
+          </section>
+          <div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" disabled={disabled || remaining <= 15} onClick={() => onAction(-15)}>
+                −15 min
+              </Button>
+              <Button variant="outline" disabled={disabled || remaining > 465} onClick={() => onAction(15)}>
+                +15 min
+              </Button>
+              {!requested && (
+                <Button variant="outline" disabled={disabled} onClick={() => onAction('release')}>
+                  End session
+                </Button>
+              )}
+            </div>
+            {remaining <= 15 && <p className="mt-2 text-sm text-muted-foreground">15 minutes or less remain.</p>}
+            {remaining > 465 && (
+              <p className="mt-2 text-sm text-muted-foreground">The remaining time cannot exceed 8 hours.</p>
+            )}
+          </div>
+        </div>
+      )}
+    </article>
+  );
 }
 
 export default function FocusMonitorPage() {
-  const [rows, setRows] = useState<FocusRow[]>([]);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
-  const load = useCallback(async () => {
-    try { setRows(await apiGet<FocusRow[]>('/api/focus/monitor')); setError(''); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not load focus sessions'); }
-  }, []);
-
-  useEffect(() => {
-    void load();
-    const poll = window.setInterval(() => { setNow(Date.now()); void load(); }, 10_000);
-    return () => window.clearInterval(poll);
-  }, [load]);
-
-  const update = async (id: string, action: 'extend' | 'reduce' | 'release' | 'deny', endsAt?: string) => {
-    setBusy(id);
-    try {
-      if (action === 'release' || action === 'deny') await apiSend(`/api/focus/sessions/${id}/${action}`, 'POST');
-      else {
-        const current = Math.max(0, Math.ceil((new Date(endsAt!).getTime() - Date.now()) / 60_000));
-        const minutesRemaining = action === 'extend' ? Math.min(480, current + 15) : Math.max(0, current - 15);
-        await apiSend(`/api/focus/sessions/${id}/time`, 'PATCH', { minutesRemaining });
-      }
-      await load();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not update session'); }
-    finally { setBusy(null); }
+  const { rows, now, lastUpdated, loading, loadError, saving, actionError, refresh, update, dismissError } =
+    useFocusMonitor();
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<'all' | 'attention' | 'requests'>('all');
+  const [release, setRelease] = useState<FocusRow | null>(null);
+  const active = rows.map((row) => queueEntry(row, now)).filter((entry) => entry.remaining > 0);
+  const filters = {
+    all: { label: 'All', entries: active },
+    attention: { label: 'Attention', entries: active.filter((entry) => entry.rank < routine) },
+    requests: { label: 'Requests', entries: active.filter((entry) => entry.row.releaseRequestedAt) },
   };
+  const search = query.trim().toLowerCase();
+  const visible = filters[filter].entries
+    .filter(({ row }) => [row.studentName, row.className].some((value) => value.toLowerCase().includes(search)))
+    .sort(
+      (a, b) => a.rank - b.rank || a.sortTime - b.sortTime || a.row.studentName.localeCompare(b.row.studentName),
+    );
+  const staleRelease =
+    release &&
+    !active.some(
+      ({ row }) =>
+        row.id === release.id &&
+        row.endsAt === release.endsAt &&
+        row.releaseRequestedAt === release.releaseRequestedAt,
+    );
 
-  const warnings = rows.filter((row) => row.releaseRequestedAt || !row.isFocused || row.presentationMode === 'BROWSER' || !row.lastHeartbeatAt || now - new Date(row.lastHeartbeatAt).getTime() > 45_000).length;
-  return <div className="mx-auto max-w-6xl space-y-6 pb-10">
-    <header className="flex flex-wrap items-end justify-between gap-4">
-      <div><p className="text-xs font-bold uppercase tracking-[0.18em] text-aubergine-700 dark:text-aubergine-300">Supervised learning</p><h1 className="mt-1 text-3xl font-bold tracking-tight">Focus monitor</h1><p className="mt-2 max-w-2xl text-sm text-muted-foreground">Track school students during their assigned LMS time. Focus alerts mean the LMS page lost focus; browsers cannot tell which tab or app was opened. App view labels are reported by the student device and do not prove a device lock.</p></div>
-      <div className="flex gap-3 text-sm"><span className="rounded-lg border bg-card px-4 py-2 font-semibold">{rows.length} active</span><span className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-100">{warnings} need attention</span></div>
-    </header>
-    {error && <p role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:bg-red-950 dark:text-red-100">{error}</p>}
-    {rows.length === 0 ? <div className="rounded-xl border bg-card p-10 text-center text-sm text-muted-foreground">No active student focus sessions in your classes.</div> :
-      <div className="grid gap-4 md:grid-cols-2">{rows.map((row) => {
-        const stale = !row.lastHeartbeatAt || now - new Date(row.lastHeartbeatAt).getTime() > 45_000;
-        const minutes = Math.max(0, Math.ceil((new Date(row.endsAt).getTime() - now) / 60_000));
-        const alert = stale || !row.isFocused || row.presentationMode === 'BROWSER' || Boolean(row.releaseRequestedAt);
-        return <article key={row.id} className={`rounded-xl border bg-card p-5 shadow-sm ${alert ? 'border-amber-300 dark:border-amber-700' : 'border-border'}`}>
-          <div className="flex items-start justify-between gap-3"><div><h2 className="text-lg font-bold">{row.studentName}</h2><p className="text-xs text-muted-foreground">{row.className} · Started {new Date(row.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p></div><span className="flex items-center gap-1 rounded-full bg-muted px-3 py-1 text-xs font-bold"><Clock3 className="h-3 w-3" /> {minutes} min left</span></div>
-          <div className="mt-4 flex flex-wrap gap-2 text-xs font-semibold">
-            {stale ? <span className="flex items-center gap-1 rounded-full bg-red-100 px-2 py-1 text-red-800"><AlertTriangle className="h-3 w-3" /> Connection missing</span> : row.isFocused ? <span className="rounded-full bg-emerald-100 px-2 py-1 text-emerald-800">LMS focused</span> : <span className="rounded-full bg-amber-100 px-2 py-1 text-amber-900">LMS lost focus</span>}
-            <span className={`flex items-center gap-1 rounded-full px-2 py-1 ${row.presentationMode === 'BROWSER' ? 'bg-amber-100 text-amber-900' : row.presentationMode === 'WEB_APP' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'}`}><Maximize2 className="h-3 w-3" /> {{ KIOSK: 'Kiosk window', FULLSCREEN: 'Browser full screen', WEB_APP: 'Installed web app', BROWSER: 'Browser view' }[row.presentationMode]}</span>
-            {row.releaseRequestedAt && <span className="rounded-full bg-blue-100 px-2 py-1 text-blue-800">Release requested</span>}
+  return (
+    <div className="mx-auto max-w-7xl space-y-5 pb-20">
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-2xl">
+          <h1 className="text-2xl font-bold">Focus monitor</h1>
+          <p className="mt-1 text-pretty text-sm text-muted-foreground">
+            The LMS detects lost focus but can’t identify other tabs or apps. Students’ devices report their view,
+            which doesn’t prove a device is locked.
+          </p>
+        </div>
+        <div className="flex items-center gap-3">
+          {lastUpdated && (
+            <p className="text-sm tabular-nums text-muted-foreground">
+              Updated {contactClock.format(lastUpdated)} MYT
+            </p>
+          )}
+          <Button variant="outline" disabled={loading || Boolean(saving)} onClick={() => void refresh()}>
+            <RefreshCw aria-hidden />
+            {loadError ? 'Retry' : 'Refresh'}
+          </Button>
+        </div>
+      </header>
+      {loadError && (
+        <p role="alert" className="text-sm text-destructive">
+          {loadError} {lastUpdated && 'Showing the last update. Refresh before making changes.'}
+        </p>
+      )}
+      {actionError && (
+        <div className="flex items-center justify-between gap-3 border bg-card px-4 py-2 text-sm">
+          <p role="alert" className="text-destructive">
+            {actionError}
+          </p>
+          <Button variant="ghost" size="icon" aria-label="Dismiss error" onClick={dismissError}>
+            <X aria-hidden />
+          </Button>
+        </div>
+      )}
+      {!lastUpdated && !loadError && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading focus sessions…
+        </p>
+      )}
+      {lastUpdated && (
+        <section aria-label="Active focus sessions" className="rounded-sm border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b p-3">
+            <div role="group" aria-label="Filter sessions" className="flex flex-wrap gap-1">
+              {(Object.keys(filters) as (keyof typeof filters)[]).map((key) => (
+                <Button
+                  key={key}
+                  variant="ghost"
+                  size="sm"
+                  className="h-10 px-2 aria-pressed:bg-primary/10 aria-pressed:text-primary"
+                  aria-pressed={key === filter}
+                  onClick={() => setFilter(key)}
+                >
+                  {filters[key].label} <span className="tabular-nums">{filters[key].entries.length}</span>
+                </Button>
+              ))}
+            </div>
+            <div className="relative w-full sm:max-w-xs">
+              <Search
+                className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                type="search"
+                aria-label="Search by student or class"
+                placeholder="Search by student or class"
+                className="pl-9"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
           </div>
-          <p className="mt-3 text-xs text-muted-foreground">{row.lastHeartbeatAt ? `Last contact ${new Date(row.lastHeartbeatAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : 'No contact yet'} · Ends {new Date(row.endsAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
-          {row.events.length > 0 && <div className="mt-4 border-t pt-3"><p className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground">Recent activity</p><ul className="mt-2 space-y-1 text-xs">{row.events.map((event) => <li key={event.id} className="flex justify-between gap-2"><span>{label(event.type)}</span><time className="text-muted-foreground">{new Date(event.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time></li>)}</ul></div>}
-          <div className="mt-4 flex flex-wrap gap-2 border-t pt-4"><button disabled={busy === row.id} onClick={() => void update(row.id, 'extend', row.endsAt)} className="rounded-lg border px-3 py-2 text-xs font-bold hover:bg-muted disabled:opacity-50">+15 min</button><button disabled={busy === row.id} onClick={() => void update(row.id, 'reduce', row.endsAt)} className="rounded-lg border px-3 py-2 text-xs font-bold hover:bg-muted disabled:opacity-50">−15 min</button>{row.releaseRequestedAt && <button disabled={busy === row.id} onClick={() => void update(row.id, 'deny')} className="rounded-lg border px-3 py-2 text-xs font-bold hover:bg-muted disabled:opacity-50">Decline request</button>}<button disabled={busy === row.id} onClick={() => void update(row.id, 'release')} className="ml-auto inline-flex items-center gap-1 rounded-lg bg-aubergine-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-50 dark:bg-aubergine-500"><ShieldCheck className="h-3.5 w-3.5" /> Approve release</button></div>
-        </article>;
-      })}</div>}
-  </div>;
+          {rows.length === 250 && (
+            <p className="border-b px-4 py-2 text-sm text-muted-foreground">
+              Showing up to 250 sessions. Counts and search cover this list only.
+            </p>
+          )}
+          {visible.length > 0 ? (
+            <>
+              <div
+                aria-hidden
+                className={
+                  columns + ' hidden border-b bg-muted/50 py-2 text-xs font-semibold text-muted-foreground xl:grid'
+                }
+              >
+                <span>Student</span>
+                <span>Focus</span>
+                <span>Time left</span>
+                <span>Last contact</span>
+                <span className="text-right">Actions</span>
+              </div>
+              <div className="divide-y">
+                {visible.map((entry) => (
+                  <SessionRow
+                    key={entry.row.id}
+                    entry={entry}
+                    disabled={Boolean(saving || loadError)}
+                    saving={saving === entry.row.id}
+                    onAction={(action) => {
+                      if (action === 'release') setRelease(entry.row);
+                      else void update(entry.row, action);
+                    }}
+                  />
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3 px-4 py-10 text-center text-sm">
+              <p role="status">
+                {!active.length
+                  ? 'No active focus sessions in your classes.'
+                  : search
+                    ? 'No sessions match your search.'
+                    : filter === 'requests'
+                      ? 'No pending release requests.'
+                      : 'No sessions need attention.'}
+              </p>
+              {(query || filter !== 'all') && (
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setQuery('');
+                    setFilter('all');
+                  }}
+                >
+                  Show all sessions
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+      {release && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setRelease(null);
+          }}
+        >
+          <DialogContent className="shadow-none" showCloseButton={false}>
+            <DialogHeader>
+              <DialogTitle className="leading-snug [overflow-wrap:anywhere]">
+                End the focus session for {release.studentName}?
+              </DialogTitle>
+              <DialogDescription className="[overflow-wrap:anywhere]">
+                {release.className} · Scheduled to end at {clock.format(Date.parse(release.endsAt))} MYT.{' '}
+                {release.releaseRequestedAt
+                  ? 'Approving the request ends the session immediately.'
+                  : 'This student has not requested release. Ending the session takes effect immediately.'}
+              </DialogDescription>
+            </DialogHeader>
+            {(staleRelease || loadError) && (
+              <p role="alert" className="text-destructive">
+                This session may have changed. Close this dialog and review the latest session.
+              </p>
+            )}
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRelease(null)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={Boolean(staleRelease || loadError || saving)}
+                onClick={() => {
+                  setRelease(null);
+                  void update(release, 'release');
+                }}
+              >
+                {release.releaseRequestedAt ? 'Approve release' : 'End session'}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+    </div>
+  );
 }

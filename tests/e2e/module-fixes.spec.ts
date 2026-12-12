@@ -57,7 +57,7 @@ test('a deep-linked attendance session waits for its roster and submits the righ
   const { writes } = await fixture(page);
   await page.route('**/api/teacher/classes', route => route.fulfill({ json: [{ id: 'other', name: 'Other class' }] }));
   await page.route('**/api/timetable?**', route => route.fulfill({ json: [{ id: 'session1', classId: 'class1', className: 'Class One', subjectId: 'subject1', subjectName: 'Science', status: 'ACTIVE', scheduleType: 'CLASS', startTime: '09:00', endTime: '10:00' }] }));
-  await page.route('**/api/teacher/roster?classId=class1', route => route.fulfill({ json: [{ id: 'student1', studentId: 'S001', name: 'Ada Learner' }] }));
+  await page.route('**/api/teacher/roster?classId=class1&timetableEntryId=session1&date=*', route => route.fulfill({ json: [{ id: 'student1', studentId: 'S001', name: 'Ada Learner' }] }));
   let saved: any;
   await page.route('**/api/attendance', async route => { saved = route.request().postDataJSON(); await route.fulfill({ json: { ok: true } }); });
   await page.goto('/teacher/attendance?sessionId=session1');

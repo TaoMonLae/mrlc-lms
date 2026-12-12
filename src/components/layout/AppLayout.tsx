@@ -19,7 +19,7 @@ export function AppLayout() {
   const { user } = useAuth();
   const takingExam = /^\/exam2\/attempts\/[^/]+\/play\/?$/.test(location.pathname);
   const editingGrades = /^\/(gradebook(?:\/ged-readiness)?\/?$|exam2\/grade\/)/.test(location.pathname);
-  const reviewingRecords = /^\/(?:documents|student\/documents|teacher\/reports|reports(?:\/[^/]+)?|attendance\/(?:session-)?reports)\/?$/.test(location.pathname);
+  const reviewingRecords = /^\/(?:documents|student\/documents|teacher\/reports|reports(?:\/[^/]+)?|attendance\/(?:session-)?reports|analytics\/attendance|focus-monitor)\/?$/.test(location.pathname);
   const printingExam = /^\/exam2\/[^/]+\/print\/?$/.test(location.pathname);
   const playingWordConnect = /^\/games\/word-connect\/play\/[^/]+\/?$/.test(location.pathname);
 

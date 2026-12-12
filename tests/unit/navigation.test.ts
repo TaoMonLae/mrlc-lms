@@ -100,3 +100,16 @@ test('admin navigation separates teaching, students and school office work', () 
   assert.equal(label('/users'), 'Administration');
   assert.equal(label('/profile'), 'My Account');
 });
+
+test('teachers and administrators can find all four attendance views in the sidebar and search', () => {
+  const pages = ['/attendance/reports', '/attendance/session-reports', '/analytics/attendance', '/focus-monitor'];
+  for (const entries of [ADMIN_NAV, TEACHER_NAV]) {
+    const group = entries.find(entry => isNavGroup(entry) && entry.label === 'Attendance');
+    assert.ok(group && isNavGroup(group));
+    assert.deepEqual(group.items.map(item => item.url).filter(url => pages.includes(url)), pages);
+  }
+  for (const url of pages) {
+    const item = NAVIGATION_ITEMS.find(item => item.url === url);
+    assert.deepEqual(item?.roles, ['ADMIN', 'TEACHER']);
+  }
+});

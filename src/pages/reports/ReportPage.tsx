@@ -1,22 +1,19 @@
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, type ReactNode, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { ArrowLeft, Download, FileSpreadsheet, Printer, RotateCw } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, buttonVariants } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
-import { feeMonthLabel, feeMonthOptions, normalizeFeeMonth } from '../../../shared/feePeriods';
-import { schoolDateKey } from '../../../shared/schoolTime';
+import { FilterField, hasValidMonth, useRequest, type Filter, type Filters } from './ReportFilters';
 import { PrintLayout } from '../../components/reports/PrintLayout';
-import { apiGet, qs } from '../../lib/api';
+import { qs } from '../../lib/api';
 import type { ExportSection } from '../../lib/exportReport';
 import { usePermissions } from '../../lib/permissions';
 
-type Option = { value: string; label: string };
-type Filter = { name: string; label: string; options: Option[]; source?: string; monthInput?: boolean };
-type Filters = Record<string, Option>;
+export { classFilter, monthFilter } from './ReportFilters';
+
 type Section = ExportSection & {
+  rowDetails?: string[];
   rowLinks?: (string | undefined)[];
   numericFrom?: number;
   formatNumber?: (value: number) => string;
@@ -24,8 +21,9 @@ type Section = ExportSection & {
   empty?: string;
 };
 
-type ReportView = {
+export type ReportView = {
   sections: Section[];
+  labels?: Record<string, string>;
   summary?: { label: string; value: string }[];
   note?: string;
   empty?: string;
@@ -36,125 +34,17 @@ interface ReportProps<T> {
   endpoint: string;
   filters?: Filter[];
   build: (data: T) => ReportView;
+  initialFilters?: Filters;
+  related?: (filters: Filters) => ReactNode;
+  refine?: ReactNode;
   instant?: boolean;
   csv?: boolean;
-}
-
-export const classFilter: Filter = {
-  name: 'classId',
-  label: 'Class',
-  options: [{ value: 'all', label: 'All Classes' }],
-  source: '/api/reports/class-options',
-};
-
-export function monthFilter(kind: 'daily' | 'billing' | 'session' = 'daily'): Filter {
-  const date = new Date(schoolDateKey() + 'T12:00:00');
-  const billing = kind === 'billing';
-  return {
-    name: 'month',
-    label: billing ? 'Billing month' : 'Month',
-    monthInput: kind === 'session',
-    options: billing
-      ? [{ value: 'all', label: 'All months' }, ...feeMonthOptions(date, 36, 12)]
-      : feeMonthOptions(date, 11, 0),
-  };
-}
-
-function useRequest<T>(path?: string) {
-  const [version, setVersion] = useState(0);
-  const [result, setResult] = useState<{ path: string; version: number; data?: T; error?: string }>();
-  useEffect(() => {
-    setResult(undefined);
-    if (!path) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    apiGet<T>(path, { signal, timeoutMs: 30000 })
-      .then((data) => {
-        if (!signal.aborted) setResult({ path, version, data });
-      })
-      .catch((error) => {
-        if (!signal.aborted)
-          setResult({ path, version, error: error.message || 'Check your connection and try again.' });
-      });
-    return () => controller.abort();
-  }, [path, version]);
-
-  const current = path && result?.path === path && result.version === version ? result : undefined;
-  return { data: current?.data, error: current?.error, retry: () => setVersion((v) => v + 1) };
-}
-
-function FilterField({
-  filter,
-  selected,
-  onChange,
-}: {
-  filter: Filter;
-  selected: Option;
-  onChange: (option: Option) => void;
-}) {
-  const { name, label, source } = filter;
-  const { data, error, retry } = useRequest<{ id: string; name: string }[]>(source);
-  const options = [...filter.options, ...(data ?? []).map((item) => ({ value: item.id, label: item.name }))];
-  const id = 'report-' + name;
-  return (
-    <div className={`min-w-0 sm:w-56 sm:max-w-full ${filter.monthInput ? 'col-span-full' : ''}`}>
-      <label className="mb-1.5 block text-sm font-medium" htmlFor={id}>
-        {label}
-      </label>
-      {filter.monthInput ? (
-        <Input
-          id={id}
-          type="month"
-          required
-          value={selected.value}
-          aria-invalid={!normalizeFeeMonth(selected.value)}
-          onChange={(event) => onChange({ value: event.target.value, label: feeMonthLabel(event.target.value) })}
-          className="h-11 w-full min-w-0 bg-card sm:h-10"
-        />
-      ) : error ? (
-        <Button
-          type="button"
-          variant="outline"
-          aria-label={`Retry loading ${label.toLowerCase()} list`}
-          id={id}
-          onClick={retry}
-          className="w-full"
-        >
-          <RotateCw /> Retry loading {label.toLowerCase()} list
-        </Button>
-      ) : (
-        <Select
-          value={selected.value}
-          disabled={!!source && !data}
-          onValueChange={(value) => {
-            const option = options.find((item) => item.value === value);
-            if (option) onChange(option);
-          }}
-        >
-          <SelectTrigger
-            id={id}
-            aria-label={label}
-            className="w-full rounded-sm bg-card data-[size=default]:h-11 sm:data-[size=default]:h-10"
-          >
-            <SelectValue className="min-w-0 truncate data-[slot=select-value]:block" />
-          </SelectTrigger>
-          <SelectContent>
-            {options.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      )}
-    </div>
-  );
 }
 
 const ReportTable = memo(function ReportTable({ section }: { section: Section }) {
   const { heading, rows, columns, footer, numericFrom = columns.length, formatNumber } = section;
   const align = (index: number) => (index >= numericFrom ? 'text-right' : 'text-left');
-  const cells = (row: (string | number)[], link?: string) =>
+  const cells = (row: (string | number)[], link?: string, detail?: string) =>
     row.map((value, index) => {
       const display = typeof value === 'number' && formatNumber ? formatNumber(value) : value;
       return index === 0 ? (
@@ -165,6 +55,14 @@ const ReportTable = memo(function ReportTable({ section }: { section: Section })
             </Link>
           ) : (
             display
+          )}
+          {detail && (
+            <span
+              aria-hidden="true"
+              className="mt-1 block text-xs font-normal text-muted-foreground lg:hidden print:hidden"
+            >
+              {detail}
+            </span>
           )}
         </th>
       ) : (
@@ -202,7 +100,7 @@ const ReportTable = memo(function ReportTable({ section }: { section: Section })
             </thead>
             <tbody>
               {rows.map((row, index) => (
-                <tr key={index}>{cells(row, section.rowLinks?.[index])}</tr>
+                <tr key={index}>{cells(row, section.rowLinks?.[index], section.rowDetails?.[index])}</tr>
               ))}
             </tbody>
             {footer && (
@@ -219,7 +117,17 @@ const ReportTable = memo(function ReportTable({ section }: { section: Section })
   );
 });
 
-export function ReportPage<T>({ title, endpoint, filters: fields = [], build, instant, csv }: ReportProps<T>) {
+export function ReportPage<T>({
+  title,
+  endpoint,
+  filters: fields = [],
+  build,
+  instant,
+  csv,
+  initialFilters,
+  related,
+  refine,
+}: ReportProps<T>) {
   const { user, isTeacher, isAccountant } = usePermissions();
   const backTo = isAccountant ? '/fees' : isTeacher ? '/teacher/reports' : '/reports';
   const filters = fields.map((field) =>
@@ -228,18 +136,21 @@ export function ReportPage<T>({ title, endpoint, filters: fields = [], build, in
       : field,
   );
   const [draft, setDraft] = useState<Filters>(() =>
-    Object.fromEntries(filters.map((f) => [f.name, f.options[0]])),
+    Object.fromEntries(filters.map((f) => [f.name, initialFilters?.[f.name] ?? f.options[0]])),
   );
   const [applied, setApplied] = useState(draft);
   const [downloading, setDownloading] = useState(false);
   const active = instant ? draft : applied;
   const changed = filters.some((f) => draft[f.name].value !== active[f.name].value);
-  const valid = !active.month || active.month.value === 'all' || !!normalizeFeeMonth(active.month.value);
+  const valid = hasValidMonth(active);
   const params = Object.fromEntries(filters.map((f) => [f.name, active[f.name].value]));
   const labels = Object.fromEntries(filters.map((f) => [f.label, active[f.name].label]));
   if (endpoint === 'classes') labels.Scope = isTeacher ? 'My classes' : 'All Classes';
   const { data, error, retry } = useRequest<T>(valid ? '/api/reports/' + endpoint + qs(params) : undefined);
   const view = useMemo(() => (data ? build(data) : null), [build, data]);
+  Object.assign(labels, view?.labels);
+  const validDraft = hasValidMonth(draft);
+  const inlineApply = filters.length === 1 || (filters.length === 2 && filters[0].monthInput);
   const disabled = changed || !view || !!view.empty || downloading;
 
   async function download(format: 'csv' | 'xlsx') {
@@ -273,14 +184,17 @@ export function ReportPage<T>({ title, endpoint, filters: fields = [], build, in
   }
 
   return (
-    <div className="mx-auto min-w-0 max-w-6xl space-y-5 pb-8">
+    <div className="mx-auto min-w-0 max-w-6xl space-y-4 pb-8 sm:space-y-5">
       <header className="space-y-2 print:hidden">
-        <Link
-          to={backTo}
-          className={buttonVariants({ variant: 'ghost', className: '-ml-3 text-muted-foreground' })}
-        >
-          <ArrowLeft /> {isAccountant ? 'Back to Fees' : 'Back to Reports'}
-        </Link>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <Link
+            to={backTo}
+            className={buttonVariants({ variant: 'ghost', className: '-ml-3 text-muted-foreground' })}
+          >
+            <ArrowLeft /> {isAccountant ? 'Back to Fees' : 'Back to Reports'}
+          </Link>
+          {valid && !changed && related?.(active)}
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h1 className="text-2xl font-bold tracking-tight">{title}</h1>
           <div className="flex flex-wrap items-center gap-2 max-sm:[&_button]:h-11 max-sm:[&_button]:px-2.5">
@@ -319,12 +233,13 @@ export function ReportPage<T>({ title, endpoint, filters: fields = [], build, in
           className="space-y-2 print:hidden"
           onSubmit={(event) => {
             event.preventDefault();
+            if (!validDraft) return;
             if (changed) setApplied(draft);
             else retry();
           }}
         >
           <div
-            className={`grid items-end gap-3 sm:flex sm:flex-wrap ${filters.length === 1 ? 'grid-cols-[minmax(0,1fr)_auto]' : 'min-[360px]:grid-cols-2'}`}
+            className={`grid items-end gap-3 sm:flex sm:flex-wrap ${inlineApply ? 'grid-cols-[minmax(0,1fr)_auto]' : 'min-[360px]:grid-cols-2'}`}
           >
             {filters.map((filter) => (
               <FilterField
@@ -337,20 +252,27 @@ export function ReportPage<T>({ title, endpoint, filters: fields = [], build, in
             {!instant && (
               <Button
                 type="submit"
-                disabled={!changed && !data && !error}
-                className={`h-11 sm:h-10 ${filters.length === 2 ? 'col-span-full' : ''}`}
+                disabled={!validDraft || (!changed && !data && !error)}
+                className={`h-11 sm:h-10 ${filters.length === 2 && !inlineApply ? 'col-span-full' : ''}`}
               >
                 Apply
               </Button>
             )}
           </div>
-          {changed && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Filters changed. Apply them to update the report before printing or downloading.
+          {!validDraft && !instant ? (
+            <p role="alert" className="text-sm text-destructive">
+              Choose a valid month.
             </p>
+          ) : (
+            changed && (
+              <p role="status" className="text-sm text-muted-foreground">
+                Filters changed. Apply them to update the report before printing or downloading.
+              </p>
+            )
           )}
         </form>
       )}
+      {refine}
       {!valid ? (
         <p role="alert" className="text-sm text-destructive">
           Choose a month to load attendance.

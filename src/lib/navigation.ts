@@ -274,7 +274,8 @@ export const TEACHER_NAV: AdminNavEntry[] = [
     items: [
       { title: "Take Attendance", url: "/teacher/attendance", icon: UserCheck },
       { title: "Bulk Attendance", url: "/teacher/bulk-attendance", icon: CalendarDays },
-      { title: "Session Reports", url: "/attendance/session-reports", icon: CalendarCheck },
+      { title: "Daily Reports", url: "/attendance/reports", icon: CalendarCheck },
+      { title: "Session Reports", url: "/attendance/session-reports", icon: CalendarDays },
       { title: "Analytics", url: "/analytics/attendance", icon: BarChart3 },
       { title: "Focus Monitor", url: "/focus-monitor", icon: ShieldAlert },
     ],
@@ -546,10 +547,10 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     roles: ["ADMIN"],
   },
   {
-    title: "Attendance",
+    title: "Daily Attendance",
     url: "/attendance/reports",
     icon: CalendarCheck,
-    roles: ["ADMIN"],
+    roles: ["ADMIN", "TEACHER"],
   },
   {
     title: "Session Attendance",
@@ -561,6 +562,12 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     title: "Attendance Analytics",
     url: "/analytics/attendance",
     icon: BarChart3,
+    roles: ["ADMIN", "TEACHER"],
+  },
+  {
+    title: "Focus Monitor",
+    url: "/focus-monitor",
+    icon: ShieldAlert,
     roles: ["ADMIN", "TEACHER"],
   },
   {

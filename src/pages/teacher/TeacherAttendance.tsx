@@ -1,19 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
-  Users,
-  Check,
-  X,
-  Clock,
-  AlertCircle,
-  Calendar as CalendarIcon,
   Search,
-  CheckCircle2,
-  ChevronRight,
-  Filter,
   Save,
   BookOpen,
   Clock as ClockIcon,
@@ -22,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
+import { isDateOnlyKey, schoolDateKey } from '@/shared/schoolTime';
 import { apiGet } from "../../lib/api";
 import { toMinutes } from "../../lib/timetable";
 import { sendOrQueueMutation } from "../../lib/offlineQueue";
@@ -49,17 +41,12 @@ type AttendanceMode = 'daily' | 'session';
 type FamilyNotice = { id: string; studentId: string; type: string; startDate: string; endDate: string; status: string };
 const NOTICE_LABELS: Record<string, string> = { ILLNESS: 'Illness', MEDICAL: 'Medical appointment', FAMILY: 'Family matter', TRAVEL: 'Travel', HOME_VISIT: 'Home visit', OTHER: 'Other reason' };
 
-/** Today's date in the user's local timezone as YYYY-MM-DD (toISOString would give the UTC day). */
-const localToday = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
-
 export default function TeacherAttendance() {
   // Deep link from the dashboard: /teacher/attendance?sessionId=... opens that
   // session directly in session mode.
   const initialSessionId = new URLSearchParams(window.location.search).get('sessionId') || '';
-  const [mode, setMode] = useState<AttendanceMode>(initialSessionId ? 'session' : 'daily');
+  const [mode, setMode] = useState<AttendanceMode>('session');
+  const defaultToDailyIfEmpty = useRef(!initialSessionId);
   const [classOptions, setClassOptions] = useState<{ value: string; label: string }[]>([]);
   const [selectedClass, setSelectedClass] = useState("");
   const [students, setStudents] = useState<RosterStudent[]>([]);
@@ -77,20 +64,8 @@ export default function TeacherAttendance() {
   // Session attendance state
   const [sessions, setSessions] = useState<TimetableSession[]>([]);
   const [selectedSession, setSelectedSession] = useState(initialSessionId);
-  const [sessionDate, setSessionDate] = useState(localToday());
-
-  // Without a deep link, default the mode from the timetable: teachers with
-  // scheduled sessions today start in session mode instead of choosing.
-  useEffect(() => {
-    if (initialSessionId) return;
-    apiGet<TimetableSession[]>(`/api/timetable?date=${localToday()}&scheduleType=CLASS`)
-      .then((r) => {
-        const todays = (r ?? []).filter((s) => s.status !== 'CANCELLED');
-        if (todays.length > 0) setMode('session');
-      })
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const [sessionDate, setSessionDate] = useState(schoolDateKey);
+  const attendanceDate = mode === 'session' ? sessionDate : schoolDateKey();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -109,50 +84,54 @@ export default function TeacherAttendance() {
     if (mode !== 'session') return;
     const controller = new AbortController();
     setSessions([]); setSessionError('');
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(sessionDate)) return;
+    if (!isDateOnlyKey(sessionDate)) return;
     apiGet<TimetableSession[]>(`/api/timetable?date=${encodeURIComponent(sessionDate)}&scheduleType=CLASS`, { signal: controller.signal })
       .then(r => {
         if (controller.signal.aborted) return;
-        const list = (r ?? []).filter(s => s.status !== 'CANCELLED').sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
+        const list = (r ?? []).filter(s => s.status !== 'CANCELLED' && s.classId).sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
+        if (defaultToDailyIfEmpty.current && !list.length) setMode('daily');
+        defaultToDailyIfEmpty.current = false;
         setSessions(list);
-        setSelectedSession(prev => list.some(s => s.id === prev) ? prev : list[0]?.id || '');
+        setSelectedSession(prev => {
+          if (list.some(s => s.id === prev)) return prev;
+          if (prev && prev === initialSessionId) return '';
+          return list[0]?.id || '';
+        });
       }).catch(() => { if (!controller.signal.aborted) setSessionError('Could not load scheduled sessions.'); });
     return () => controller.abort();
-  }, [mode, sessionDate, retry]);
+  }, [mode, sessionDate, retry, initialSessionId]);
 
   // Wait for the deep-linked session to load before resolving its roster.
   const rosterClassId = mode === 'session' ? sessions.find(s => s.id === selectedSession)?.classId : selectedClass;
   useEffect(() => {
     const controller = new AbortController();
-    setStudents([]); setAttendance({}); setRosterError('');
+    const { signal } = controller;
+    setStudents([]); setAttendance({}); setNotices({}); setRosterError(''); setSearchTerm('');
     setRosterLoading(Boolean(rosterClassId));
     if (!rosterClassId) return;
-    apiGet<RosterStudent[]>(`/api/teacher/roster?classId=${encodeURIComponent(rosterClassId)}`, { signal: controller.signal })
-      .then(r => { if (!controller.signal.aborted) setStudents(r ?? []); })
-      .catch(() => { if (!controller.signal.aborted) setRosterError('Could not load students. Attendance has not been changed.'); })
-      .finally(() => { if (!controller.signal.aborted) setRosterLoading(false); });
+    const query = new URLSearchParams({ classId: rosterClassId });
+    if (mode === 'session') {
+      query.set('timetableEntryId', selectedSession);
+      query.set('date', attendanceDate);
+    }
+    const noticeQuery = new URLSearchParams({ classId: rosterClassId, date: attendanceDate });
+    Promise.all([
+      apiGet<RosterStudent[]>(`/api/teacher/roster?${query}`, { signal, timeoutMs: 20000 }),
+      apiGet<FamilyNotice[]>(`/api/family/absences/for-class?${noticeQuery}`, { signal, timeoutMs: 10000 })
+        .catch(() => null),
+    ]).then(([roster, rows]) => {
+      if (signal.aborted) return;
+      if (!rows) toast.warning('Family notices unavailable. Check absences before submitting.');
+      const enrolled = new Set(roster.map(student => student.id));
+      const notices = (rows ?? []).filter(row => enrolled.has(row.studentId));
+      setNotices(Object.fromEntries(notices.map(row => [row.studentId, row])));
+      setAttendance(Object.fromEntries(notices.map(row => [row.studentId, 'excused'])));
+      setStudents(roster);
+    })
+      .catch(() => { if (!signal.aborted) setRosterError('Could not load students. Attendance has not been changed.'); })
+      .finally(() => { if (!signal.aborted) setRosterLoading(false); });
     return () => controller.abort();
-  }, [rosterClassId, mode, selectedSession, sessionDate, retry]);
-
-  const attendanceDate = mode === 'session' ? sessionDate : localToday();
-  useEffect(() => {
-    setNotices({});
-    if (!rosterClassId || !students.length) return;
-    const controller = new AbortController();
-    apiGet<FamilyNotice[]>(`/api/family/absences/for-class?classId=${encodeURIComponent(rosterClassId)}&date=${attendanceDate}`, { signal: controller.signal })
-      .then((rows) => {
-        if (controller.signal.aborted) return;
-        const byStudent = Object.fromEntries(rows.map((row) => [row.studentId, row]));
-        setNotices(byStudent);
-        setAttendance((prev) => {
-          const next = { ...prev };
-          rows.forEach((row) => { if (!next[row.studentId]) next[row.studentId] = 'excused'; });
-          return next;
-        });
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
-  }, [rosterClassId, students, attendanceDate]);
+  }, [rosterClassId, mode, selectedSession, attendanceDate, retry]);
 
   const handleStatusChange = (studentId: string, status: 'present' | 'late' | 'absent' | 'excused') => {
     setAttendance(prev => ({ ...prev, [studentId]: status }));
@@ -160,9 +139,8 @@ export default function TeacherAttendance() {
 
   const handleSave = async () => {
     if (savingRef.current || rosterLoading || !students.length || rosterError || (mode === 'session' ? sessionError : classError)) return;
-    const markedCount = Object.keys(attendance).length;
-    if (markedCount < students.length) {
-      const unmarked = students.length - markedCount;
+    const unmarked = students.filter(s => !attendance[s.id]).length;
+    if (unmarked) {
       toast.warning(`${unmarked} student${unmarked > 1 ? 's' : ''} not yet marked.`, {
         description: 'Please mark attendance for all students before submitting.',
       });
@@ -187,7 +165,7 @@ export default function TeacherAttendance() {
 
       const payload: any = {
         classId: classIdForApi,
-        date: mode === 'session' ? sessionDate : localToday(),
+        date: attendanceDate,
         records,
       };
 
@@ -205,7 +183,7 @@ export default function TeacherAttendance() {
       toast.success(result.queued ? 'Attendance saved offline' : successMsg, {
         description: result.queued
           ? `${students.length} records will sync automatically when this device reconnects.`
-          : `${students.length} students recorded for ${new Date(sessionDate).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })}.`,
+          : `${students.length} student${students.length === 1 ? '' : 's'} recorded for ${new Date(attendanceDate).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'long', day: 'numeric', year: 'numeric' })}.`,
       });
     } catch (err: any) {
       toast.error(err.message || 'Failed to save attendance.');
@@ -215,8 +193,8 @@ export default function TeacherAttendance() {
   };
 
   const markAllPresent = () => {
-    const merged: Record<string, 'present' | 'late' | 'absent' | 'excused'> = {};
-    students.forEach(s => {
+    const merged = { ...attendance };
+    filteredStudents.forEach(s => {
       merged[s.id] = notices[s.id] ? 'excused' : 'present';
     });
     setAttendance(merged);
@@ -238,9 +216,9 @@ export default function TeacherAttendance() {
           <h1 className="text-2xl font-bold text-foreground tracking-tight uppercase">Take Attendance</h1>
           <p className="text-sm text-muted-foreground mt-1 font-medium">Record attendance for your assigned classes and sessions.</p>
         </div>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={markAllPresent} className="h-10 px-4 font-bold text-[11px] uppercase tracking-widest border-border">
-            Mark All Present
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={markAllPresent} disabled={saving || rosterLoading || !filteredStudents.length} className="h-10 px-4 font-bold text-[11px] uppercase tracking-widest border-border">
+            {searchTerm ? 'Mark Shown Present' : 'Mark All Present'}
           </Button>
           <Button size="sm" onClick={handleSave} disabled={saving || rosterLoading || !students.length || Boolean(rosterError || (mode === 'session' ? sessionError : classError))} className="h-10 px-6 bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-[11px] uppercase tracking-widest shadow-none">
             <Save className="h-3.5 w-3.5 mr-2" /> Save Attendance
@@ -254,8 +232,13 @@ export default function TeacherAttendance() {
             {/* Mode Selector */}
             <div className="flex flex-col gap-1.5 min-w-[140px]">
               <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest px-1">Mode</span>
-              <Select value={mode} onValueChange={(v) => setMode(v as AttendanceMode)}>
-                <SelectTrigger className="h-10 border-border bg-card">
+              <Select value={mode} disabled={saving} onValueChange={(v) => {
+                if (!v || v === mode) return;
+                defaultToDailyIfEmpty.current = false;
+                setSessions([]);
+                setMode(v as AttendanceMode);
+              }}>
+                <SelectTrigger aria-label="Mode" className="h-10 border-border bg-card">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -269,8 +252,8 @@ export default function TeacherAttendance() {
             {mode === 'daily' && (
               <div className="flex flex-col gap-1.5 min-w-[200px]">
                 <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest px-1">Class</span>
-                <Select value={selectedClass} onValueChange={setSelectedClass}>
-                  <SelectTrigger className="h-10 border-border bg-card">
+                <Select value={selectedClass} onValueChange={setSelectedClass} disabled={saving}>
+                  <SelectTrigger aria-label="Class" className="h-10 border-border bg-card">
                     <SelectValue placeholder="Select Class">
                       {classOptions.find(o => o.value === selectedClass)?.label ?? 'Select Class'}
                     </SelectValue>
@@ -291,15 +274,22 @@ export default function TeacherAttendance() {
                   <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest px-1">Date</span>
                   <Input
                     type="date"
+                    aria-label="Date"
                     value={sessionDate}
-                    onChange={(e) => setSessionDate(e.target.value)}
+                    disabled={saving}
+                    onChange={(e) => {
+                      defaultToDailyIfEmpty.current = false;
+                      setSessions([]);
+                      setSelectedSession('');
+                      setSessionDate(e.target.value);
+                    }}
                     className="h-10 border-border bg-card"
                   />
                 </div>
                 <div className="flex flex-col gap-1.5 min-w-[280px]">
                   <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest px-1">Session</span>
-                  <Select value={selectedSession} onValueChange={setSelectedSession} disabled={sessions.length === 0}>
-                    <SelectTrigger className="h-10 border-border bg-card">
+                  <Select value={selectedSession} onValueChange={setSelectedSession} disabled={saving || sessions.length === 0}>
+                    <SelectTrigger aria-label="Session" className="h-10 border-border bg-card">
                       <SelectValue placeholder="Select Session">
                         {selectedSessionData ? (
                           <div className="flex items-center gap-2">
@@ -333,6 +323,7 @@ export default function TeacherAttendance() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               placeholder="Find student..."
+              aria-label="Find student"
               className="pl-10 h-10 bg-card border-border"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -343,7 +334,7 @@ export default function TeacherAttendance() {
         {/* Session Info Banner */}
         {mode === 'session' && selectedSessionData && (
           <div className="bg-muted/50 border-b border-border px-6 py-3">
-            <div className="flex items-center gap-6 text-xs">
+            <div className="flex flex-wrap items-center gap-6 text-xs">
               <div className="flex items-center gap-2">
                 <Badge className={`h-2 w-2 rounded-full p-0 ${selectedSessionData.subjectColor?.replace('bg-', 'bg-') || 'bg-blue-500'}`} />
                 <span className="font-bold text-foreground">{selectedSessionData.subjectName}</span>
@@ -386,6 +377,9 @@ export default function TeacherAttendance() {
                   <Button
                     variant={attendance[student.id] === 'present' ? 'default' : 'ghost'}
                     size="sm"
+                    disabled={saving}
+                    aria-pressed={attendance[student.id] === 'present'}
+                    aria-label={`${student.name} present`}
                     onClick={() => handleStatusChange(student.id, 'present')}
                     className={`h-9 px-3 font-bold text-[11px] uppercase tracking-wider rounded-md ${
                       attendance[student.id] === 'present'
@@ -398,6 +392,9 @@ export default function TeacherAttendance() {
                   <Button
                     variant={attendance[student.id] === 'late' ? 'default' : 'ghost'}
                     size="sm"
+                    disabled={saving}
+                    aria-pressed={attendance[student.id] === 'late'}
+                    aria-label={`${student.name} late`}
                     onClick={() => handleStatusChange(student.id, 'late')}
                     className={`h-9 px-3 font-bold text-[11px] uppercase tracking-wider rounded-md ${
                       attendance[student.id] === 'late'
@@ -410,6 +407,9 @@ export default function TeacherAttendance() {
                   <Button
                     variant={attendance[student.id] === 'absent' ? 'default' : 'ghost'}
                     size="sm"
+                    disabled={saving}
+                    aria-pressed={attendance[student.id] === 'absent'}
+                    aria-label={`${student.name} absent`}
                     onClick={() => handleStatusChange(student.id, 'absent')}
                     className={`h-9 px-3 font-bold text-[11px] uppercase tracking-wider rounded-md ${
                       attendance[student.id] === 'absent'
@@ -422,6 +422,9 @@ export default function TeacherAttendance() {
                   <Button
                     variant={attendance[student.id] === 'excused' ? 'default' : 'ghost'}
                     size="sm"
+                    disabled={saving}
+                    aria-pressed={attendance[student.id] === 'excused'}
+                    aria-label={`${student.name} excused`}
                     onClick={() => handleStatusChange(student.id, 'excused')}
                     className={`h-9 px-3 font-bold text-[11px] uppercase tracking-wider rounded-md ${
                       attendance[student.id] === 'excused'
@@ -439,12 +442,12 @@ export default function TeacherAttendance() {
 
         <div className="p-6 bg-muted/30 border-t border-border">
           <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
-            <div className="flex gap-6 text-[11px] font-bold text-muted-foreground uppercase tracking-widest">
+            <div className="flex flex-wrap gap-6 text-[11px] font-bold text-muted-foreground uppercase tracking-widest">
               <div className="flex items-center gap-2"><div className="h-2 w-2 rounded-full bg-emerald-500" /> Present: {Object.values(attendance).filter(v => v === 'present').length}</div>
               <div className="flex items-center gap-2"><div className="h-2 w-2 rounded-full bg-amber-500" /> Late: {Object.values(attendance).filter(v => v === 'late').length}</div>
               <div className="flex items-center gap-2"><div className="h-2 w-2 rounded-full bg-red-500" /> Absent: {Object.values(attendance).filter(v => v === 'absent').length}</div>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <p className="text-[11px] text-muted-foreground font-medium italic">All records are logged with server timestamp.</p>
               <Button onClick={handleSave} disabled={saving || rosterLoading || !students.length || Boolean(rosterError || (mode === 'session' ? sessionError : classError))} className="bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-bold text-[11px] uppercase tracking-widest px-6 h-10 shadow-none">
                 {saving ? 'Saving…' : 'Finalize & Submit'}
