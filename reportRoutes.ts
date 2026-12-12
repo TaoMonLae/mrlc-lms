@@ -4,6 +4,8 @@ import type { Express } from "express";
 import type { PrismaClient } from "@prisma/client";
 import express from "express";
 import { normalizeFeeMonth } from "./shared/feePeriods";
+import { schoolDateKey } from "./shared/schoolTime";
+import { clockMinutes, closesClass, closureOn, occursOnDateKey } from "./shared/timetableCalendar";
 import type { JwtPayload, authMiddleware, logger } from "./server";
 
 export type ReportRoutesContext = {
@@ -96,7 +98,7 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
       todayStart.setHours(0, 0, 0, 0);
       const tomorrowStart = new Date(todayStart);
       tomorrowStart.setDate(tomorrowStart.getDate() + 1);
-      const dayName = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][now.getDay()];
+      const todayKey = schoolDateKey(now);
 
       const [students, classes, openCases, todayAttendance, announcements, todaySchedule, recentCases] = await Promise.all([
         prisma.student.count(),
@@ -108,7 +110,7 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
           orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
           take: 3,
         }),
-        prisma.timetableEntry.findMany({ where: { dayOfWeek: dayName }, orderBy: { startTime: "asc" } }),
+        prisma.timetableEntry.findMany({ where: { status: { not: "CANCELLED" } }, orderBy: { startTime: "asc" } }),
         canSeeCases
           ? prisma.caseRecord.findMany({
               orderBy: { createdAt: "desc" },
@@ -129,10 +131,15 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
           id: a.id, title: a.title, category: a.audience, pinned: a.pinned,
           date: a.createdAt,
         })),
-        schedule: todaySchedule.map(t => ({
-          time: t.startTime, subject: t.subjectName || "—", subjectColor: t.subjectColor || "bg-blue-500",
-          class: t.className || "—", teacher: t.teacherName || "—", room: t.room || "—",
-        })),
+        schedule: todaySchedule
+          .filter(t => occursOnDateKey(t, todayKey) && !(closesClass(t) && closureOn(todaySchedule, todayKey, t.classId)))
+          .sort((first, second) => clockMinutes(first.startTime) - clockMinutes(second.startTime))
+          .map(t => t.scheduleType === "HOLIDAY"
+            ? { time: "All day", subject: `School holiday: ${t.notes?.trim() || "No classes"}`, subjectColor: "bg-academic-coral", class: t.className || "Whole school", teacher: "—", room: "—" }
+            : {
+              time: t.startTime, subject: t.subjectName || t.notes?.trim() || t.scheduleType.replaceAll("_", " ").toLowerCase(), subjectColor: t.subjectColor || "bg-blue-500",
+              class: t.className || "—", teacher: t.substituteTeacherName || t.teacherName || "—", room: t.room || "—",
+            }),
         recentCases: recentCases.map(c => ({
           id: c.id,
           name: c.student?.user ? `${c.student.user.firstName ?? ""} ${c.student.user.lastName ?? ""}`.trim() : "Unknown",

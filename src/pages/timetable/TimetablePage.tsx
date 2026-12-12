@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import {
-  BookOpen, CalendarDays, ChevronLeft, ChevronRight, Edit, Filter, MapPin,
-  MoreVertical, Plus, Printer, RefreshCw, Trash2, User,
+  Ban, BookOpen, CalendarDays, ChevronLeft, ChevronRight, Edit, Filter, MapPin,
+  Plus, Printer, RefreshCw, RotateCcw, Trash2, User,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -10,10 +10,8 @@ import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
@@ -21,7 +19,7 @@ import { usePermissions } from '@/src/lib/permissions';
 import { qs } from '../../lib/api';
 import {
   TIMETABLE_DAYS, addCalendarDays, formatTimetableDay, formatTimetableRange,
-  isClosedClass, isHolidayEntry, isSameLocalDate, layoutTimetableDay, mondayOfWeek, occursOn,
+  closureForDay, isClosedClass, isHolidayEntry, isSameLocalDate, layoutTimetableDay, mondayOfWeek, occursOn,
   timetableEntryTitle, toMinutes, type TimetableEntry,
 } from '../../lib/timetable';
 
@@ -59,6 +57,10 @@ export default function TimetablePage() {
   const [weekStart, setWeekStart] = useState(() => mondayOfWeek(new Date()));
   const [deleteTarget, setDeleteTarget] = useState<TimetableEntry | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [selected, setSelected] = useState<{ entry: TimetableEntry; date: Date; closedBy: TimetableEntry | null } | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [working, setWorking] = useState(false);
   const { isAdmin, hasPermission, isTeacher, isStudent } = usePermissions();
 
   const canManage = isAdmin || hasPermission('manage_timetable');
@@ -170,14 +172,64 @@ export default function TimetablePage() {
       const response = await fetch(`/api/timetable/${deleteTarget.id}`, {
         method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
       });
-      if (!response.ok) throw new Error('Failed to delete');
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.error || 'The item could not be deleted. Try again.');
+      }
       setTimetable((current) => current.filter((entry) => entry.id !== deleteTarget.id));
       setDeleteTarget(null);
-      toast.success('Timetable slot deleted');
-    } catch {
-      toast.error('Failed to delete slot');
+      setSelected(null);
+      toast.success(`${timetableEntryTitle(deleteTarget)} deleted`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The item could not be deleted.');
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const openItem = (entry: TimetableEntry, date: Date) => {
+    setCancelling(false);
+    setCancelReason('');
+    setSelected({ entry, date, closedBy: isClosedClass(entry, timetable, date) ? closureForDay(timetable, date, entry.classId) : null });
+  };
+
+  const changeStatus = async (entry: TimetableEntry, nextStatus: 'CANCELLED' | 'ACTIVE', reason = '') => {
+    setWorking(true);
+    try {
+      const token = sessionStorage.getItem('auth_token');
+      const response = nextStatus === 'CANCELLED'
+        ? await fetch(`/api/timetable/${entry.id}/cancel`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ reason: reason.trim() || undefined }),
+        })
+        : await fetch(`/api/timetable/${entry.id}`, {
+          method: 'PUT', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ status: entry.substituteTeacherId ? 'SUBSTITUTED' : 'ACTIVE', cancellationReason: null }),
+        });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const details = Array.isArray(body.conflicts) ? ` ${body.conflicts.map((conflict: { message: string }) => conflict.message).join('; ')}` : '';
+        throw new Error(`${body.error || 'The change could not be saved.'}${details}`);
+      }
+      const updated: TimetableEntry = { ...entry, ...body };
+      const hidden = status !== 'all' && updated.status !== status && !(status === 'ACTIVE' && updated.status === 'SUBSTITUTED');
+      setTimetable((current) => hidden ? current.filter((item) => item.id !== entry.id) : current.map((item) => item.id === entry.id ? updated : item));
+      setSelected(hidden ? null : (current) => current && { ...current, entry: updated });
+      setCancelling(false);
+      setCancelReason('');
+      if (nextStatus === 'CANCELLED') {
+        toast.success(`${timetableEntryTitle(entry)} cancelled`, {
+          description: hidden ? 'It is hidden while the Status filter shows active items.' : undefined,
+          action: { label: 'Undo', onClick: () => void changeStatus(updated, 'ACTIVE') },
+        });
+      } else {
+        toast.success(`${timetableEntryTitle(entry)} restored`);
+        if (hidden) void loadTimetable();
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The change could not be saved.');
+    } finally {
+      setWorking(false);
     }
   };
 
@@ -287,7 +339,7 @@ export default function TimetablePage() {
                       <span className={`font-mono text-sm font-semibold tabular-nums ${isToday ? 'text-academic-gold-foreground' : ''}`}>{formatTimetableDay(weekDates[index])}</span>
                     </div>
                     <p className="mt-2 text-[11px] text-muted-foreground">{gridEntries[index].length} item{gridEntries[index].length === 1 ? '' : 's'}</p>
-                    {dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} canManage={canManage} />)}
+                    {dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} onOpen={() => openItem(holiday, weekDates[index])} />)}
                   </div>
                 );
               })}
@@ -310,7 +362,7 @@ export default function TimetablePage() {
                         const top = (toMinutes(entry.startTime) - minHour * 60) * PX_PER_MINUTE;
                         const height = Math.max(38, (toMinutes(entry.endTime) - toMinutes(entry.startTime)) * PX_PER_MINUTE - 2);
                         const width = 100 / lanes;
-                        return <div key={entry.id} className="absolute px-0.5 py-px" style={{ top, height, left: `${lane * width}%`, width: `${width}%` }}><ScheduleBlock entry={entry} viewType={viewType} canManage={canManage} compact={height < 72} closed={isClosedOn(entry, index)} onDelete={setDeleteTarget} /></div>;
+                        return <div key={entry.id} className="absolute px-0.5 py-px" style={{ top, height, left: `${lane * width}%`, width: `${width}%` }}><ScheduleBlock entry={entry} viewType={viewType} compact={height < 72} closed={isClosedOn(entry, index)} onOpen={() => openItem(entry, weekDates[index])} /></div>;
                       })}
                     </div>
                   );
@@ -331,8 +383,8 @@ export default function TimetablePage() {
                   <div><p className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{day}</p><p className="mt-0.5 text-sm font-semibold">{formatTimetableDay(weekDates[index])}</p></div>
                   <span className="font-mono text-xs text-muted-foreground">{entries.length} scheduled</span>
                 </header>
-                {dayHolidays[index].length > 0 && <div className="border-b border-border px-4 py-2">{dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} canManage={canManage} />)}</div>}
-                <div className="divide-y divide-border">{entries.map((entry) => <ScheduleBlock key={entry.id} entry={entry} viewType={viewType} canManage={canManage} mobile closed={isClosedOn(entry, index)} onDelete={setDeleteTarget} />)}</div>
+                {dayHolidays[index].length > 0 && <div className="border-b border-border px-4 py-2">{dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} onOpen={() => openItem(holiday, weekDates[index])} />)}</div>}
+                <div className="divide-y divide-border">{entries.map((entry) => <ScheduleBlock key={entry.id} entry={entry} viewType={viewType} mobile closed={isClosedOn(entry, index)} onOpen={() => openItem(entry, weekDates[index])} />)}</div>
               </section>
             );
           })}
@@ -346,13 +398,61 @@ export default function TimetablePage() {
         <LegendItem marker="border-border" label="No class — school holiday" />
       </div>
 
+      <Dialog open={Boolean(selected) && !deleteTarget} onOpenChange={(open) => { if (!open && !working) setSelected(null); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto rounded-none border-foreground sm:max-w-lg" showCloseButton={!working}>
+          {selected && (() => {
+            const { entry, date, closedBy } = selected;
+            const recurring = !entry.eventDate;
+            const isCancelled = entry.status === 'CANCELLED';
+            return <>
+              <DialogHeader>
+                <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-academic-teal">{isHolidayEntry(entry) ? (entry.classId ? 'Class holiday' : 'School holiday') : scheduleTypeLabel(entry)}{isCancelled ? ' · cancelled' : entry.status === 'SUBSTITUTED' ? ' · substituted' : ''}</p>
+                <DialogTitle className={isCancelled ? 'line-through decoration-1' : ''}>{timetableEntryTitle(entry)}</DialogTitle>
+                <DialogDescription>{describeWhen(entry)}</DialogDescription>
+              </DialogHeader>
+              {closedBy && <p className="border-l-[3px] border-academic-coral bg-academic-coral/10 px-3 py-2 text-sm">No class on {date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}: {timetableEntryTitle(closedBy)}.</p>}
+              <dl className="divide-y divide-border border-y border-border">
+                {entry.className && <DetailRow label="Class" value={entry.className} />}
+                {entry.subjectName && <DetailRow label="Subject" value={entry.subjectName} />}
+                {(entry.teacherName || entry.teacherId) && <DetailRow label="Teacher" value={entry.teacherName || 'Unnamed teacher'} />}
+                {entry.substituteTeacherName && <DetailRow label="Substitute" value={entry.substituteTeacherName} />}
+                {!isHolidayEntry(entry) && <DetailRow label="Room" value={entry.room || 'No room'} />}
+                {entry.notes && entry.notes.trim() !== timetableEntryTitle(entry) && <DetailRow label="Notes" value={entry.notes} />}
+                {isCancelled && <DetailRow label="Reason" value={entry.cancellationReason || 'No reason recorded'} />}
+              </dl>
+              {canManage && cancelling && <div className="space-y-2">
+                <label htmlFor="timetable-cancel-reason" className="text-sm font-medium">Reason for cancelling (optional)</label>
+                <Textarea id="timetable-cancel-reason" value={cancelReason} maxLength={300} onChange={(event) => setCancelReason(event.target.value)} placeholder="e.g. Teacher at a training day" disabled={working} />
+                <p className="text-xs text-muted-foreground">The item stays on the timetable, crossed out, so you can restore it later.</p>
+              </div>}
+              {canManage && recurring && <p className="text-xs leading-5 text-muted-foreground">This is a repeating item. Edits, cancelling and deleting change every week in the series. To stop it for one day only, add a one-time school holiday or class holiday for that date.</p>}
+              {canManage && <DialogFooter className="flex-col gap-2 sm:flex-row sm:justify-between">
+                {cancelling ? <>
+                  <Button variant="outline" className="rounded-none" disabled={working} onClick={() => setCancelling(false)}>Back</Button>
+                  <Button variant="destructive" className="rounded-none" disabled={working} onClick={() => void changeStatus(entry, 'CANCELLED', cancelReason)}><Ban className="h-4 w-4" />{working ? 'Cancelling…' : 'Cancel this item'}</Button>
+                </> : <>
+                  <Button variant="ghost" className="rounded-none text-academic-coral hover:text-academic-coral" disabled={working} onClick={() => setDeleteTarget(entry)}><Trash2 className="h-4 w-4" />Delete</Button>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    {isCancelled
+                      ? <Button variant="outline" className="rounded-none" disabled={working} onClick={() => void changeStatus(entry, 'ACTIVE')}><RotateCcw className="h-4 w-4" />{working ? 'Restoring…' : 'Restore'}</Button>
+                      : <Button variant="outline" className="rounded-none" disabled={working} onClick={() => setCancelling(true)}><Ban className="h-4 w-4" />Cancel item</Button>}
+                    <Button className="rounded-none" render={<Link to={`/timetable/${entry.id}/edit`} />} nativeButton={false}><Edit className="h-4 w-4" />Edit</Button>
+                  </div>
+                </>}
+              </DialogFooter>}
+            </>;
+          })()}
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}>
         <DialogContent className="rounded-none border-foreground" showCloseButton={!deleting}>
           <DialogHeader>
             <p className="font-mono text-[11px] uppercase tracking-[0.12em] text-academic-coral">Permanent timetable change</p>
             <DialogTitle>Delete this schedule item?</DialogTitle>
-            <DialogDescription>{deleteTarget ? `${timetableEntryTitle(deleteTarget)} · ${deleteTarget.dayOfWeek} ${deleteTarget.startTime}–${deleteTarget.endTime}` : ''}</DialogDescription>
+            <DialogDescription>{deleteTarget ? `${timetableEntryTitle(deleteTarget)} · ${describeWhen(deleteTarget)}` : ''}</DialogDescription>
           </DialogHeader>
+          <p className="text-sm text-muted-foreground">{deleteTarget && !deleteTarget.eventDate ? 'This removes every week of this repeating item. ' : ''}Attendance already taken stays in the records. To keep it visible but not running, cancel it instead.</p>
           <DialogFooter>
             <DialogClose render={<Button variant="outline" className="rounded-none" disabled={deleting} />}>Keep item</DialogClose>
             <Button variant="destructive" className="rounded-none" onClick={() => void deleteEntry()} disabled={deleting}>{deleting ? 'Deleting…' : 'Delete item'}</Button>
@@ -379,28 +479,43 @@ function EmptyWeek({ canManage }: { canManage: boolean }) {
   return <div className="grid min-h-80 place-items-center px-6 py-12 text-center"><div className="max-w-sm"><CalendarDays className="mx-auto h-7 w-7 text-academic-teal" /><h2 className="mt-4 text-lg font-semibold">The weekly field is clear</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">No records match this date window and filter set. Change the focus or publish a schedule item.</p>{canManage && <Button className="mt-5 rounded-none" render={<Link to="/timetable/new" />} nativeButton={false}><Plus className="h-4 w-4" /> Add first item</Button>}</div></div>;
 }
 
-function ScheduleBlock({ entry, viewType, canManage, onDelete, mobile = false, compact = false, closed = false }: { entry: TimetableEntry; viewType: 'class' | 'teacher' | 'room'; canManage: boolean; onDelete: (entry: TimetableEntry) => void; mobile?: boolean; compact?: boolean; closed?: boolean }) {
+function ScheduleBlock({ entry, viewType, onOpen, mobile = false, compact = false, closed = false }: { entry: TimetableEntry; viewType: 'class' | 'teacher' | 'room'; onOpen: () => void; mobile?: boolean; compact?: boolean; closed?: boolean }) {
   const counterpart = viewType === 'teacher' ? entry.className || 'No class' : entry.teacherName || 'Unassigned';
   const DetailIcon = viewType === 'teacher' ? BookOpen : User;
   const cancelled = entry.status === 'CANCELLED' || closed;
   const typeLabel = closed ? 'Holiday · no class' : scheduleTypeLabel(entry);
+  const opener = <button type="button" onClick={onOpen} className="absolute inset-0 z-10 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" aria-label={`Open ${timetableEntryTitle(entry)}, ${entry.startTime} to ${entry.endTime}`} />;
+
   if (mobile) {
-    return <article className={`grid grid-cols-[74px_minmax(0,1fr)_auto] border-l-4 px-4 py-4 ${eventTone(entry, closed)}`}><div><p className="font-mono text-xs font-semibold tabular-nums">{entry.startTime}</p><p className="mt-1 font-mono text-[11px] text-muted-foreground">{entry.endTime}</p></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-academic-teal">{typeLabel}</span>{!closed && entry.status && entry.status !== 'ACTIVE' && <span className={cancelled ? 'text-academic-coral' : 'text-academic-gold-foreground'}>· {entry.status}</span>}</div><h3 className={`mt-1 truncate text-sm font-semibold ${cancelled ? 'line-through opacity-70' : ''}`}>{timetableEntryTitle(entry)}</h3><p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{entry.room || 'No room'}</span><span className="inline-flex items-center gap-1"><DetailIcon className="h-3.5 w-3.5" />{counterpart}</span></p></div>{canManage && <ScheduleMenu entry={entry} onDelete={onDelete} />}</article>;
+    return <article className={`relative grid grid-cols-[74px_minmax(0,1fr)] border-l-4 px-4 py-4 transition-colors hover:bg-accent/45 ${eventTone(entry, closed)}`}>{opener}<div><p className="font-mono text-xs font-semibold tabular-nums">{entry.startTime}</p><p className="mt-1 font-mono text-[11px] text-muted-foreground">{entry.endTime}</p></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-academic-teal">{typeLabel}</span>{!closed && entry.status && entry.status !== 'ACTIVE' && <span className={cancelled ? 'text-academic-coral' : 'text-academic-gold-foreground'}>· {entry.status}</span>}</div><h3 className={`mt-1 truncate text-sm font-semibold ${cancelled ? 'line-through opacity-70' : ''}`}>{timetableEntryTitle(entry)}</h3><p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{entry.room || 'No room'}</span><span className="inline-flex items-center gap-1"><DetailIcon className="h-3.5 w-3.5" />{counterpart}</span></p></div></article>;
   }
-  return <article className={`group relative h-full overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 transition-colors hover:bg-accent/45 ${eventTone(entry, closed)}`}><div className="flex items-start justify-between gap-1"><p className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] tabular-nums text-muted-foreground">{entry.startTime}–{entry.endTime}</p>{canManage && !compact && <ScheduleMenu entry={entry} onDelete={onDelete} compact />}</div><h3 className={`truncate font-semibold leading-tight ${compact ? 'mt-0.5 text-[11px]' : 'mt-1 text-xs'} ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</h3>{!compact && <div className="mt-1.5 space-y-1 text-[11px] leading-tight text-muted-foreground"><p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" />{entry.room || 'No room'}</p><p className="flex items-center gap-1 truncate"><DetailIcon className="h-3 w-3 shrink-0" />{counterpart}</p><p className="truncate font-mono text-[11px] uppercase tracking-[0.08em] text-academic-teal">{typeLabel}{!closed && entry.status && entry.status !== 'ACTIVE' ? ` · ${entry.status}` : ''}</p></div>}</article>;
+
+  return <article className={`group relative h-full overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 transition-colors hover:bg-accent/45 ${eventTone(entry, closed)}`}>{opener}<p className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] tabular-nums text-muted-foreground">{entry.startTime}–{entry.endTime}</p><h3 className={`truncate font-semibold leading-tight ${compact ? 'mt-0.5 text-[11px]' : 'mt-1 text-xs'} ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</h3>{!compact && <div className="mt-1.5 space-y-1 text-[11px] leading-tight text-muted-foreground"><p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" />{entry.room || 'No room'}</p><p className="flex items-center gap-1 truncate"><DetailIcon className="h-3 w-3 shrink-0" />{counterpart}</p><p className="truncate font-mono text-[11px] uppercase tracking-[0.08em] text-academic-teal">{typeLabel}{!closed && entry.status && entry.status !== 'ACTIVE' ? ` · ${entry.status}` : ''}</p></div>}</article>;
 }
 
-function HolidayBanner({ entry, canManage }: { entry: TimetableEntry; canManage: boolean }) {
+function HolidayBanner({ entry, onOpen }: { entry: TimetableEntry; onOpen: () => void }) {
   const cancelled = entry.status === 'CANCELLED';
-  const label = <><span className="font-mono text-[10px] uppercase tracking-[0.1em]">{cancelled ? 'Holiday cancelled' : entry.classId ? `Holiday · ${entry.className || 'one class'}` : 'School holiday'}</span><span className={`block truncate text-xs font-semibold ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</span></>;
-  const style = 'mt-2 block border-l-[3px] border-academic-coral bg-academic-coral/10 px-2 py-1 text-left text-foreground';
-  return canManage
-    ? <Link to={`/timetable/${entry.id}/edit`} className={`${style} hover:bg-academic-coral/16`} title={`Edit ${timetableEntryTitle(entry)}`}>{label}</Link>
-    : <div className={style}>{label}</div>;
+  return <button type="button" onClick={onOpen} className="mt-2 block w-full border-l-[3px] border-academic-coral bg-academic-coral/10 px-2 py-1 text-left text-foreground hover:bg-academic-coral/16 focus-visible:outline-2 focus-visible:outline-ring" aria-label={`Open ${timetableEntryTitle(entry)}`}><span className="block font-mono text-[10px] uppercase tracking-[0.1em]">{cancelled ? 'Holiday cancelled' : entry.classId ? `Holiday · ${entry.className || 'one class'}` : 'School holiday'}</span><span className={`block truncate text-xs font-semibold ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</span></button>;
 }
 
-function ScheduleMenu({ entry, onDelete, compact = false }: { entry: TimetableEntry; onDelete: (entry: TimetableEntry) => void; compact?: boolean }) {
-  return <DropdownMenu><DropdownMenuTrigger render={<Button variant="ghost" size="icon-xs" className={`${compact ? 'opacity-0 group-hover:opacity-100 focus:opacity-100' : ''} print:hidden`} />} nativeButton={true}><MoreVertical className="h-3.5 w-3.5" /><span className="sr-only">Actions for {timetableEntryTitle(entry)}</span></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-40 rounded-none"><DropdownMenuItem render={<Link to={`/timetable/${entry.id}/edit`} className="flex w-full items-center" />}><Edit className="mr-2 h-3.5 w-3.5" /> Edit item</DropdownMenuItem><DropdownMenuItem className="text-academic-coral" onClick={() => onDelete(entry)}><Trash2 className="mr-2 h-3.5 w-3.5" /> Delete item</DropdownMenuItem></DropdownMenuContent></DropdownMenu>;
+function formatEntryDate(value: string | null | undefined) {
+  if (!value) return '';
+  const [year, month, day] = value.slice(0, 10).split('-').map(Number);
+  return new Date(year, month - 1, day).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function describeWhen(entry: TimetableEntry) {
+  const time = isHolidayEntry(entry) ? 'All day' : `${entry.startTime}–${entry.endTime}`;
+  if (entry.eventDate) return `${formatEntryDate(entry.eventDate)} · ${time}`;
+  const repeat = entry.recurrence === 'BIWEEKLY' ? `Every other ${entry.dayOfWeek}` : `Every ${entry.dayOfWeek}`;
+  const from = formatEntryDate(entry.effectiveFrom);
+  const until = formatEntryDate(entry.effectiveUntil);
+  const window = from && until ? ` · ${from} to ${until}` : from ? ` · from ${from}` : until ? ` · until ${until}` : '';
+  return `${repeat} · ${time}${window}`;
+}
+
+function DetailRow({ label, value }: { label: string; value: ReactNode }) {
+  return <div className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-3 py-2.5 text-sm"><dt className="text-muted-foreground">{label}</dt><dd className="min-w-0 break-words font-medium">{value}</dd></div>;
 }
 
 function LegendItem({ marker, label }: { marker: string; label: string }) {

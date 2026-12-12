@@ -138,6 +138,8 @@ export function layoutTimetableDay(entries: TimetableEntry[]): PositionedTimetab
 export function timetableEntryTitle(entry: TimetableEntry) {
   if (entry.scheduleType === 'HOLIDAY') return entry.notes || 'School holiday';
   if (entry.scheduleType === 'SPECIAL_EVENT') return entry.notes || 'Special event';
+  if (entry.scheduleType === 'MEETING') return entry.notes?.trim() || 'Meeting';
+  if (entry.scheduleType === 'EXAM') return `${entry.subjectName || entry.className || 'Class'} exam`;
   return entry.subjectName || entry.className || 'Scheduled period';
 }
 
