@@ -1,4 +1,5 @@
 import PDFDocument from "pdfkit";
+import { SCHOOL_TIME_ZONE } from "./shared/schoolTime";
 
 const MM = 72 / 25.4;
 export const STUDENT_CARD_WIDTH_PT = 53.98 * MM;
@@ -30,7 +31,7 @@ function formatDate(value: Date | string | null): string {
     day: "2-digit",
     month: "short",
     year: "numeric",
-    timeZone: "UTC",
+    timeZone: SCHOOL_TIME_ZONE,
   }).format(date);
 }
 

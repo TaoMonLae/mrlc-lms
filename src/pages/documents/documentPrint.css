@@ -17,6 +17,7 @@
 .official-doc .od-keep { break-inside: avoid; page-break-inside: avoid; }
 
 @media print {
+  html:has(#doc-sheet) { page: officialDoc; }
   @page officialDoc { size: A4 portrait; margin: 12mm 13mm 11mm; }
 
   .official-doc {
@@ -29,5 +30,54 @@
     padding: 0;
     box-shadow: none;
     font-size: 10.5pt;
+  }
+}
+
+@media screen and (max-width: 639px) {
+  .official-doc {
+    padding: 1rem;
+    min-height: auto;
+  }
+
+  .official-doc .od-participation,
+  .official-doc .od-participation :is(thead, tbody, tr) {
+    display: block;
+  }
+
+  .official-doc .od-participation {
+    display: grid;
+    grid-template-columns: 1fr auto;
+  }
+
+  .official-doc .od-participation :is(td, th) {
+    display: block;
+    width: auto;
+    text-align: left;
+    padding: 0.25rem 0;
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: normal;
+    line-height: 1.5;
+  }
+
+  .official-doc .od-participation tr {
+    border-width: 0;
+  }
+}
+
+@media print {
+  .official-doc :is(section, footer, header) {
+    overflow-wrap: anywhere;
+  }
+  .official-doc section {
+    margin-top: 0.75rem;
+  }
+  .official-doc footer {
+    padding-top: 1rem;
+  }
+  .official-doc .od-participation th {
+    letter-spacing: normal;
+    text-transform: none;
   }
 }

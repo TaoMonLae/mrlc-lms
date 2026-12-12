@@ -1,10 +1,14 @@
 // Extracted from server.ts. Route order is preserved: registerReportRoutes is called where these routes used to be registered.
 import type { registerFinanceRoutes } from "./financeRoutes";
 import type { Express } from "express";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import express from "express";
 import { normalizeFeeMonth } from "./shared/feePeriods";
 import { schoolDateKey } from "./shared/schoolTime";
+import {
+  attendanceAnalytics, attendanceCounts, attendanceRate, attendanceRosterSummary, bestExamPercentages, countAttendance, reportAverage,
+  reportDates, reportMonthRange as monthRange, sessionSubject, summarizeMarks,
+} from "./shared/schoolReports";
 import { clockMinutes, closesClass, closureOn, occursOnDateKey } from "./shared/timetableCalendar";
 import type { JwtPayload, authMiddleware, logger } from "./server";
 
@@ -31,12 +35,6 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
   const round1 = (n: number) => Math.round(n * 10) / 10;
   const fullName = (u?: { firstName?: string | null; lastName?: string | null } | null) =>
     `${u?.firstName ?? ""} ${u?.lastName ?? ""}`.trim() || "Unknown";
-  const monthRange = (month?: string): { start: Date; end: Date } | null => {
-    if (!month) return null;
-    const [y, m] = month.split("-").map(Number);
-    if (!y || !m) return null;
-    return { start: new Date(Date.UTC(y, m - 1, 1)), end: new Date(Date.UTC(y, m, 1)) };
-  };
   const reportRole = (roles: string[]) =>
     (req: express.Request, res: express.Response, next: express.NextFunction): void => {
       const user = (req as any).user as JwtPayload | undefined;
@@ -47,40 +45,145 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
       next();
     };
 
-  // Lightweight KPI summary for the Reports dashboard
-  app.get("/api/reports/summary", authMiddleware, reportRole(["ADMIN", "TEACHER", "ACCOUNTANT", "CASE_WORKER"]), async (_req, res) => {
-    try {
-      const now = new Date();
-      const todayStart = new Date(now);
-      todayStart.setHours(0, 0, 0, 0);
-      const tomorrowStart = new Date(todayStart);
-      tomorrowStart.setDate(tomorrowStart.getDate() + 1);
+  const profileClasses = async (req: express.Request) => {
+    const user = (req as any).user as JwtPayload;
+    return user.role === "TEACHER" ? await getTeacherClassIds(user.userId) : null;
+  };
 
-      const [students, classes, exams, openCases, attendance, fees, monthlyFees] = await Promise.all([
-        prisma.student.count(),
-        prisma.class.count(),
-        prisma.exam.count(),
-        prisma.caseRecord.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
-        prisma.attendance.findMany({ where: { date: { gte: todayStart, lt: tomorrowStart } }, select: { status: true } }),
-        prisma.feePayment.findMany({ select: { amount: true, status: true } }),
-        prisma.feePayment.findMany({
-          where: { status: "PAID", paidDate: { gte: todayStart, lt: tomorrowStart } },
-          select: { amount: true },
-        }),
+  const classScope = async (req: express.Request, res: express.Response, profileIds?: string[] | null) => {
+    const { classId } = req.query;
+    if (classId != null && (typeof classId !== "string" || !classId.trim())) {
+      res.status(400).json({ error: "Select a valid class" });
+      return null;
+    }
+    const requested = typeof classId === "string" && classId !== "all" ? classId : undefined;
+    const allowed = profileIds === undefined ? await profileClasses(req) : profileIds;
+    if (requested && allowed && !allowed.includes(requested)) {
+      res.status(403).json({ error: "Forbidden: Not your class" });
+      return null;
+    }
+    return { classId: requested ?? (allowed ? { in: allowed } : undefined) };
+  };
+
+  const sessionScope = (user: JwtPayload): Prisma.TimetableEntryWhereInput => ({
+    status: { not: "CANCELLED" },
+    ...(user.role === "TEACHER" && {
+      OR: [{ teacher: { userId: user.userId } }, { substituteTeacher: { userId: user.userId } }],
+    }),
+  });
+
+  const attendanceScope = async (
+    req: express.Request, res: express.Response, mode: "daily" | "session", profileIds?: string[] | null,
+  ): Promise<Prisma.AttendanceWhereInput | null> => {
+    const { classId, subjectId } = req.query;
+    const valid = (id: unknown) => id === undefined || (typeof id === "string" && id.trim().length > 0);
+    if (!valid(classId) || !valid(subjectId) || (mode === "daily" && subjectId && subjectId !== "all")) {
+      res.status(400).json({ error: "Select a valid class and subject" });
+      return null;
+    }
+    if (mode === "daily") {
+      const scope = await classScope(req, res, profileIds);
+      return scope && { ...scope, timetableEntryId: null };
+    }
+    const user = (req as any).user as JwtPayload;
+    const timetableEntry = sessionScope(user);
+    const requested = typeof classId === "string" && classId !== "all" ? classId : undefined;
+    if (requested) {
+      timetableEntry.classId = requested;
+      if (user.role === "TEACHER" && !await prisma.timetableEntry.findFirst({ where: timetableEntry, select: { id: true } })) {
+        res.status(403).json({ error: "Forbidden: No sessions for this class" });
+        return null;
+      }
+    }
+    if (typeof subjectId === "string" && subjectId !== "all") timetableEntry.subjectId = subjectId;
+    return { classId: requested, timetableEntry };
+  };
+
+  const dailyAttendanceSummary = async (where: Prisma.AttendanceWhereInput) => {
+    const counts = await prisma.attendance.groupBy({
+      by: ["status"], where: { ...where, timetableEntryId: null }, _count: true,
+    });
+    let total = 0;
+    let attended = 0;
+    for (const { status, _count } of counts) {
+      total += _count;
+      if (status === "PRESENT" || status === "LATE") attended += _count;
+    }
+    return { total, rate: total ? attendanceRate(attended, total) : null };
+  };
+
+  const collectedFees = async (dates: { gte?: Date; lt?: Date }) => {
+    const profile = await prisma.schoolProfile.findFirst({ select: { currency: true } });
+    const currency = profile?.currency || "MYR";
+    const receipts = await prisma.feeCollection.aggregate({
+      where: { paymentDate: dates, currency, feePayment: { status: { not: "WAIVED" } } },
+      _sum: { amount: true },
+    });
+    return { currency, feeCollection: receipts._sum.amount ?? 0 };
+  };
+
+  app.get("/api/reports/class-options", authMiddleware, reportRole(["ADMIN", "TEACHER", "ACCOUNTANT"]), async (req, res) => {
+    try {
+      const user = (req as any).user as JwtPayload;
+      const where: Prisma.ClassWhereInput = { status: { not: "ARCHIVED" } };
+      if (user.role === "TEACHER") {
+        if (req.query.sessions === "1") {
+          const sessions = await prisma.timetableEntry.findMany({
+            where: sessionScope(user), select: { classId: true }, distinct: ["classId"],
+          });
+          where.id = { in: sessions.map(s => s.classId).filter(id => id != null) };
+        } else {
+          where.id = { in: await getTeacherClassIds(user.userId) };
+        }
+      }
+      const classes = await prisma.class.findMany({
+        where,
+        select: { id: true, name: true },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
+      });
+      res.json(classes);
+    } catch (err) {
+      logger.error("Error fetching report classes:", err);
+      res.status(500).json({ error: "Internal Server Error" });
+    }
+  });
+
+  app.get("/api/reports/summary", authMiddleware, reportRole(["ADMIN", "TEACHER", "ACCOUNTANT", "CASE_WORKER"]), async (req, res) => {
+    try {
+      const { role } = (req as any).user as JwtPayload;
+      const academics = role === "ADMIN" || role === "TEACHER";
+      const finance = role === "ADMIN" || role === "ACCOUNTANT";
+      const cases = role === "ADMIN" || role === "CASE_WORKER";
+      const scope = await classScope(req, res);
+      if (!scope) return;
+      const today = schoolDateKey();
+      const date = reportDates(undefined, today, today)!;
+      const [students, classes, exams, openCases, attendance, assignments, payments, feePayments, receipts] = await Promise.all([
+        academics ? prisma.student.count({ where: scope }) : null,
+        academics ? prisma.class.count({ where: { id: scope.classId } }) : null,
+        academics ? prisma.exam.count({ where: scope }) : null,
+        cases ? prisma.caseRecord.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }) : null,
+        academics ? dailyAttendanceSummary({ ...scope, date }) : null,
+        finance ? prisma.feeAssignment.aggregate({
+          where: { status: { not: "WAIVED" } },
+          _sum: { totalAmount: true, paidAmount: true },
+        }) : null,
+        finance ? prisma.feePayment.aggregate({
+          where: { assignmentId: null, status: { not: "WAIVED" } },
+          _sum: { amount: true, paidAmount: true },
+        }) : null,
+        finance ? prisma.feePayment.count({ where: { status: { not: "WAIVED" } } }) : null,
+        finance ? collectedFees(date) : null,
       ]);
-      const present = attendance.filter(a => a.status === "PRESENT" || a.status === "LATE").length;
-      const paid = fees.filter(f => f.status === "PAID").reduce((sum, f) => sum + f.amount, 0);
-      const expected = fees.reduce((sum, f) => sum + f.amount, 0);
+      const paid = (assignments?._sum.paidAmount ?? 0) + (payments?._sum.paidAmount ?? 0);
+      const expected = (assignments?._sum.totalAmount ?? 0) + (payments?._sum.amount ?? 0);
       res.json({
-        students,
-        classes,
-        exams,
-        openCases,
-        attendanceRecords: attendance.length,
-        attendanceRate: attendance.length ? Math.round((present / attendance.length) * 100) : null,
-        feePayments: fees.length,
-        feeCollectionRate: expected ? Math.round((paid / expected) * 100) : null,
-        todaysFeeCollection: monthlyFees.reduce((sum, f) => sum + f.amount, 0),
+        students, classes, exams, openCases,
+        attendanceRecords: attendance?.total ?? null,
+        attendanceRate: attendance?.rate ?? null,
+        feePayments,
+        feeCollectionRate: expected ? Math.round(paid / expected * 100) : null,
+        todaysFeeCollection: receipts?.feeCollection ?? null,
       });
     } catch (err) {
       logger.error("Error building report summary:", err);
@@ -93,18 +196,14 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
     try {
       const role = ((req as any).user as JwtPayload)?.role;
       const canSeeCases = role === "ADMIN" || role === "CASE_WORKER";
-      const now = new Date();
-      const todayStart = new Date(now);
-      todayStart.setHours(0, 0, 0, 0);
-      const tomorrowStart = new Date(todayStart);
-      tomorrowStart.setDate(tomorrowStart.getDate() + 1);
-      const todayKey = schoolDateKey(now);
+      const todayKey = schoolDateKey();
+      const date = reportDates(undefined, todayKey, todayKey)!;
 
       const [students, classes, openCases, todayAttendance, announcements, todaySchedule, recentCases] = await Promise.all([
         prisma.student.count(),
         prisma.class.count(),
         prisma.caseRecord.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
-        prisma.attendance.findMany({ where: { date: { gte: todayStart, lt: tomorrowStart } }, select: { status: true } }),
+        dailyAttendanceSummary({ date }),
         prisma.announcement.findMany({
           where: { status: "ACTIVE" },
           orderBy: [{ pinned: "desc" }, { createdAt: "desc" }],
@@ -120,13 +219,8 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
           : Promise.resolve([] as any[]),
       ]);
 
-      const presentCount = todayAttendance.filter(a => a.status === "PRESENT" || a.status === "LATE").length;
-      const attendanceRate = todayAttendance.length > 0
-        ? Math.round((presentCount / todayAttendance.length) * 100)
-        : null;
-
       res.json({
-        stats: { students, classes, openCases, attendanceRate, attendanceRecords: todayAttendance.length },
+        stats: { students, classes, openCases, attendanceRate: todayAttendance.rate, attendanceRecords: todayAttendance.total },
         announcements: announcements.map(a => ({
           id: a.id, title: a.title, category: a.audience, pinned: a.pinned,
           date: a.createdAt,
@@ -154,66 +248,92 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
     }
   });
 
-  // Attendance report: per-student rates for a class/month
+  const studentName = (student: { user: Parameters<typeof fullName>[0]; preferredName: string | null }) =>
+    student.user ? fullName(student.user) : student.preferredName?.trim() || "Unknown";
+  const studentFields = {
+    studentCode: true, preferredName: true,
+    user: { select: { firstName: true, lastName: true } },
+  } as const;
+
+  const attendanceReport = async (where: Prisma.AttendanceWhereInput, profileIds: string[] | null) => {
+    const allowed = profileIds && new Set(profileIds);
+    const records = await prisma.attendance.findMany({
+      where,
+      select: {
+        date: true, classId: true, studentId: true, status: true,
+        class: { select: { name: true } },
+        student: { select: { ...studentFields, classId: true } },
+        timetableEntry: { select: { id: true, subjectId: true, subjectName: true, subjectColor: true } },
+      },
+      orderBy: [{ date: "desc" }, { id: "asc" }],
+    });
+    const group = (r: typeof records[number], subject: ReturnType<typeof sessionSubject> | null) => ({
+      studentId: r.studentId,
+      canViewStudent: !allowed || allowed.has(r.student.classId),
+      studentName: studentName(r.student),
+      studentCode: r.student.studentCode,
+      classId: r.classId,
+      className: r.class.name,
+      subjectId: subject?.subjectId ?? null,
+      subjectName: subject?.subjectName ?? "Unknown",
+      subjectColor: subject?.subjectColor ?? "bg-gray-500",
+      ...attendanceCounts(),
+    });
+    const groups = new Map<string, ReturnType<typeof group>>();
+    const subjects = new Map<string, {
+      subjectId: string | null; subjectName: string; subjectColor: string;
+      students: Set<string>; sessions: Set<string>; attended: number; totalRecords: number;
+    }>();
+    for (const r of records) {
+      const entry = r.timetableEntry;
+      const subject = entry && sessionSubject(entry);
+      const key = JSON.stringify([r.studentId, r.classId, subject?.key]);
+      const row = groups.get(key) ?? group(r, subject);
+      countAttendance(row, r.status);
+      groups.set(key, row);
+      const wasPresent = r.status === "PRESENT" || r.status === "LATE";
+      if (!entry || !subject) continue;
+      const stats = subjects.get(subject.key) ?? {
+        subjectId: row.subjectId, subjectName: row.subjectName, subjectColor: row.subjectColor,
+        students: new Set<string>(), sessions: new Set<string>(), attended: 0, totalRecords: 0,
+      };
+      stats.students.add(r.studentId);
+      stats.sessions.add(entry.id + "/" + schoolDateKey(r.date));
+      stats.totalRecords++;
+      if (wasPresent) stats.attended++;
+      subjects.set(subject.key, stats);
+    }
+    const rows = Array.from(groups.values(), row => ({
+      ...row, rate: attendanceRate(row.present + row.late, row.total),
+    })).sort((a, b) => a.studentName.localeCompare(b.studentName) || a.studentCode.localeCompare(b.studentCode)
+      || a.className.localeCompare(b.className) || a.subjectName.localeCompare(b.subjectName));
+    const subjectStats = Array.from(subjects.values(), s => ({
+      subjectId: s.subjectId, subjectName: s.subjectName, subjectColor: s.subjectColor,
+      totalStudents: s.students.size, totalSessions: s.sessions.size, totalRecords: s.totalRecords,
+      avgRate: attendanceRate(s.attended, s.totalRecords),
+    })).sort((a, b) => a.subjectName.localeCompare(b.subjectName));
+    return { rows, subjectStats, overall: attendanceRosterSummary(rows) };
+  };
+
   app.get("/api/reports/attendance", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { classId, month } = req.query as { classId?: string; month?: string };
     try {
-      const where: any = {};
-
-      // For teachers, scope to their classes unless they're admins
-      if (jwtUser.role === "TEACHER") {
-        const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
-        if (classId && classId !== "all") {
-          // Verify teacher has access to requested class
-          if (!teacherClassIds.includes(classId)) {
-            res.status(403).json({ error: "Forbidden: Not your class" });
-            return;
-          }
-          where.classId = classId;
-        } else {
-          // Scope to all teacher's classes
-          where.classId = { in: teacherClassIds };
-        }
-      } else if (classId && classId !== "all") {
-        where.classId = classId;
+      const { month, startDate, endDate } = req.query as Record<string, string | undefined>;
+      const date = reportDates(month, startDate, endDate);
+      if (!date) {
+        res.status(400).json({ error: "Select a valid month or date range" });
+        return;
       }
-
-      const range = monthRange(month);
-      if (range) where.date = { gte: range.start, lt: range.end };
-
-      const records = await prisma.attendance.findMany({
-        where,
-        include: { student: { include: { user: true } } },
-      });
-
-      const map = new Map<string, any>();
-      for (const r of records) {
-        if (!map.has(r.studentId)) {
-          map.set(r.studentId, {
-            studentId: r.studentId,
-            name: fullName(r.student.user),
-            code: r.student.studentCode,
-            total: 0, present: 0, absent: 0, late: 0, excused: 0,
-          });
-        }
-        const row = map.get(r.studentId);
-        row.total += 1;
-        if (r.status === "PRESENT") row.present += 1;
-        else if (r.status === "ABSENT") row.absent += 1;
-        else if (r.status === "LATE") row.late += 1;
-        else if (r.status === "EXCUSED") row.excused += 1;
-      }
-
-      const rows = Array.from(map.values())
-        .map((r) => ({ ...r, rate: r.total ? round1((r.present / r.total) * 100) : 0 }))
-        .sort((a, b) => a.name.localeCompare(b.name));
-      const classAverage = rows.length ? round1(rows.reduce((a, r) => a + r.rate, 0) / rows.length) : 0;
+      const profileIds = await profileClasses(req);
+      const scope = await attendanceScope(req, res, "daily", profileIds);
+      if (!scope) return;
+      const { rows, overall } = await attendanceReport({ ...scope, date }, profileIds);
       res.json({
-        rows,
-        classAverage,
-        perfectCount: rows.filter((r) => r.rate === 100).length,
-        atRiskCount: rows.filter((r) => r.rate < 80).length,
+        rows: rows.map(({ studentId, canViewStudent, studentName, studentCode, classId, className, total, present, absent, late, excused, rate }) => ({
+          studentId, canViewStudent, name: studentName, code: studentCode, classId, className, total, present, absent, late, excused, rate,
+        })),
+        classAverage: overall.overallRate,
+        perfectCount: overall.perfectCount,
+        atRiskCount: overall.atRiskCount,
       });
     } catch (err) {
       logger.error("Error building attendance report:", err);
@@ -221,355 +341,63 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
     }
   });
 
-  // Session-based attendance report: per-student, per-subject attendance
   app.get("/api/reports/session-attendance", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { classId, subjectId, month, startDate, endDate } = req.query as {
-      classId?: string;
-      subjectId?: string;
-      month?: string;
-      startDate?: string;
-      endDate?: string;
-    };
-
     try {
-      const where: any = { timetableEntryId: { not: null } }; // Only session-based attendance
-
-      // For teachers, scope to their sessions
-      if (jwtUser.role === "TEACHER") {
-        const teacherRecord = await prisma.teacher.findUnique({
-          where: { userId: jwtUser.userId },
-          select: { id: true }
-        });
-
-        if (!teacherRecord) {
-          res.status(403).json({ error: "Forbidden: Teacher record not found" });
-          return;
-        }
-
-        // Get timetable entries where this teacher is assigned
-        const teacherSessions = await prisma.timetableEntry.findMany({
-          where: {
-            OR: [
-              { teacherId: teacherRecord.id },
-              { substituteTeacherId: teacherRecord.id }
-            ],
-            status: "ACTIVE"
-          },
-          select: { id: true, classId: true, subjectId: true }
-        });
-
-        if (classId && classId !== "all") {
-          // Verify teacher has access to requested class via sessions
-          const hasAccess = teacherSessions.some(s => s.classId === classId);
-          if (!hasAccess) {
-            res.status(403).json({ error: "Forbidden: No sessions for this class" });
-            return;
-          }
-        }
-
-        let filteredSessions = teacherSessions;
-        if (classId && classId !== "all") {
-          filteredSessions = filteredSessions.filter(s => s.classId === classId);
-        }
-        if (subjectId && subjectId !== "all") {
-          filteredSessions = filteredSessions.filter(s => s.subjectId === subjectId);
-        }
-
-        where.timetableEntryId = { in: filteredSessions.map(s => s.id) };
-      } else {
-        // Admin can filter by class and/or subject
-        const sessionFilters: any = { status: "ACTIVE" };
-        if (classId && classId !== "all") {
-          sessionFilters.classId = classId;
-        }
-        if (subjectId && subjectId !== "all") {
-          sessionFilters.subjectId = subjectId;
-        }
-
-        if ((classId && classId !== "all") || (subjectId && subjectId !== "all")) {
-          const classOrSubjectSessions = await prisma.timetableEntry.findMany({
-            where: sessionFilters,
-            select: { id: true }
-          });
-          where.timetableEntryId = { in: classOrSubjectSessions.map(s => s.id) };
-        }
+      const { month, startDate, endDate } = req.query as Record<string, string | undefined>;
+      const date = reportDates(month, startDate, endDate);
+      if (!date) {
+        res.status(400).json({ error: "Select a valid month or date range" });
+        return;
       }
-
-      // Date range filtering
-      if (month) {
-        const range = monthRange(month);
-        if (range) where.date = { gte: range.start, lt: range.end };
-      } else if (startDate && endDate) {
-        where.date = { gte: new Date(startDate), lte: new Date(endDate) };
-      }
-
-      const records = await prisma.attendance.findMany({
-        where,
-        include: {
-          student: { include: { user: true, class: true } },
-          timetableEntry: {
-            select: {
-              subjectId: true,
-              subjectName: true,
-              subjectColor: true,
-              dayOfWeek: true,
-              startTime: true,
-              endTime: true
-            }
-          }
-        },
-      });
-
-      // Group by student and subject
-      const studentSubjectMap = new Map<string, Map<string, any>>();
-
-      for (const r of records) {
-        if (!r.timetableEntry) continue;
-
-        const studentKey = r.studentId;
-        const subjectKey = r.timetableEntry.subjectId || "UNKNOWN";
-
-        if (!studentSubjectMap.has(studentKey)) {
-          studentSubjectMap.set(studentKey, new Map());
-        }
-
-        const subjectMap = studentSubjectMap.get(studentKey)!;
-
-        if (!subjectMap.has(subjectKey)) {
-          subjectMap.set(subjectKey, {
-            studentId: r.studentId,
-            studentName: fullName(r.student.user),
-            studentCode: r.student.studentCode,
-            className: r.student.class?.name || "N/A",
-            subjectId: r.timetableEntry.subjectId,
-            subjectName: r.timetableEntry.subjectName || "Unknown",
-            subjectColor: r.timetableEntry.subjectColor || "bg-gray-500",
-            total: 0,
-            present: 0,
-            absent: 0,
-            late: 0,
-            excused: 0
-          });
-        }
-
-        const row = subjectMap.get(subjectKey)!;
-        row.total += 1;
-        if (r.status === "PRESENT") row.present += 1;
-        else if (r.status === "ABSENT") row.absent += 1;
-        else if (r.status === "LATE") row.late += 1;
-        else if (r.status === "EXCUSED") row.excused += 1;
-      }
-
-      // Flatten to array and calculate rates
-      const rows: any[] = [];
-      for (const [_, subjectMap] of studentSubjectMap) {
-        for (const [_, row] of subjectMap) {
-          rows.push({
-            ...row,
-            rate: row.total ? round1((row.present / row.total) * 100) : 0
-          });
-        }
-      }
-
-      rows.sort((a, b) => a.studentName.localeCompare(b.studentName));
-
-      // Calculate subject-level aggregates
-      const subjectStats = new Map<string, any>();
-      for (const row of rows) {
-        const key = row.subjectId || "UNKNOWN";
-        if (!subjectStats.has(key)) {
-          subjectStats.set(key, {
-            subjectId: row.subjectId,
-            subjectName: row.subjectName,
-            subjectColor: row.subjectColor,
-            totalStudents: 0,
-            avgRate: 0,
-            totalSessions: 0
-          });
-        }
-        const stat = subjectStats.get(key)!;
-        stat.totalStudents += 1;
-        stat.avgRate += row.rate;
-        stat.totalSessions += row.total;
-      }
-
-      const subjectStatsArray = Array.from(subjectStats.values()).map(s => ({
-        ...s,
-        avgRate: s.totalStudents ? round1(s.avgRate / s.totalStudents) : 0
-      }));
-
-      // Overall stats
-      const overallRate = rows.length ? round1(rows.reduce((a, r) => a + r.rate, 0) / rows.length) : 0;
-      const totalRecords = rows.reduce((a, r) => a + r.total, 0);
-
-      res.json({
-        rows,
-        subjectStats: subjectStatsArray,
-        overall: {
-          totalRecords,
-          overallRate,
-          studentSubjectPairs: rows.length,
-          perfectCount: rows.filter(r => r.rate === 100).length,
-          atRiskCount: rows.filter(r => r.rate < 80).length
-        }
-      });
+      const scope = await attendanceScope(req, res, "session");
+      if (!scope) return;
+      res.json(await attendanceReport({ ...scope, date }, await profileClasses(req)));
     } catch (err) {
       logger.error("Error building session attendance report:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
-  // Attendance analytics: overall statistics by subject/teacher
   app.get("/api/analytics/attendance", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { startDate, endDate, groupBy } = req.query as {
-      startDate?: string;
-      endDate?: string;
-      groupBy?: "subject" | "teacher" | "both";
-    };
-
     try {
-      // Default to current month if no dates provided
-      const defaultRange = monthRange(new Date().toISOString().slice(0, 7));
-      const start = startDate ? new Date(startDate) : defaultRange?.start || new Date();
-      const end = endDate ? new Date(endDate) : defaultRange?.end || new Date();
-
-      const where: any = {
-        date: { gte: start, lte: end }
-      };
-
-      // For teachers, scope to their data
-      let teacherId: string | null = null;
-      if (jwtUser.role === "TEACHER") {
-        const teacherRecord = await prisma.teacher.findUnique({
-          where: { userId: jwtUser.userId },
-          select: { id: true }
-        });
-
-        if (!teacherRecord) {
-          res.status(403).json({ error: "Forbidden: Teacher record not found" });
-          return;
-        }
-        teacherId = teacherRecord.id;
-
-        // Get teacher's sessions
-        const teacherSessions = await prisma.timetableEntry.findMany({
-          where: {
-            OR: [
-              { teacherId: teacherId },
-              { substituteTeacherId: teacherId }
-            ],
-            status: "ACTIVE"
-          },
-          select: { id: true, subjectId: true }
-        });
-
-        where.timetableEntryId = { in: teacherSessions.map(s => s.id) };
+      const user = (req as any).user as JwtPayload;
+      const { startDate, endDate, groupBy = "both", mode = req.query.groupBy ? "session" : "daily" } =
+        req.query as Record<string, string | undefined>;
+      if ((mode !== "daily" && mode !== "session") || !["subject", "teacher", "both"].includes(groupBy)) {
+        res.status(400).json({ error: "Select a valid attendance mode and grouping" });
+        return;
       }
-
+      if (mode === "session" && groupBy === "teacher" && user.role !== "ADMIN") {
+        res.status(403).json({ error: "Only administrators can compare teachers" });
+        return;
+      }
+      const month = startDate == null && endDate == null ? schoolDateKey().slice(0, 7) : undefined;
+      const date = reportDates(month, startDate, endDate);
+      if (!date?.gte || !date.lt) {
+        res.status(400).json({ error: "Select a valid date range" });
+        return;
+      }
+      const scope = await attendanceScope(req, res, mode);
+      if (!scope) return;
+      const subjects = mode === "session" && groupBy !== "teacher";
+      const teachers = mode === "session" && user.role === "ADMIN" && groupBy !== "subject";
       const records = await prisma.attendance.findMany({
-        where,
-        include: {
-          timetableEntry: {
+        where: { ...scope, date },
+        select: {
+          studentId: true, classId: true, date: true, status: true,
+          class: { select: { name: true } },
+          timetableEntry: mode === "session" && {
             select: {
-              subjectId: true,
-              subjectName: true,
-              subjectColor: true,
-              teacherId: true,
-              teacherName: true
-            }
-          }
-        }
-      });
-
-      // Build analytics
-      const bySubject = new Map<string, any>();
-      const byTeacher = new Map<string, any>();
-
-      for (const r of records) {
-        // Daily (class-based) attendance has no timetable entry — count it under
-        // a pseudo-subject so schools using daily attendance still see analytics.
-        const te = r.timetableEntry;
-
-        // By subject
-        const subjKey = te ? (te.subjectId || "UNKNOWN") : "DAILY";
-        if (!bySubject.has(subjKey)) {
-          bySubject.set(subjKey, {
-            subjectId: te?.subjectId ?? null,
-            subjectName: te ? (te.subjectName || "Unknown") : "Daily Attendance",
-            subjectColor: te ? (te.subjectColor || "bg-gray-500") : "bg-slate-500",
-            total: 0,
-            present: 0,
-            absent: 0,
-            late: 0,
-            excused: 0,
-            uniqueStudents: new Set()
-          });
-        }
-        const subj = bySubject.get(subjKey)!;
-        subj.total += 1;
-        subj.uniqueStudents.add(r.studentId);
-        if (r.status === "PRESENT") subj.present += 1;
-        else if (r.status === "ABSENT") subj.absent += 1;
-        else if (r.status === "LATE") subj.late += 1;
-        else if (r.status === "EXCUSED") subj.excused += 1;
-
-        // By teacher (if available and admin is viewing)
-        if (jwtUser.role === "ADMIN" && te?.teacherId) {
-          const teacherKey = te.teacherId;
-          if (!byTeacher.has(teacherKey)) {
-            byTeacher.set(teacherKey, {
-              teacherId: te.teacherId,
-              teacherName: te.teacherName || "Unknown",
-              total: 0,
-              present: 0,
-              absent: 0,
-              late: 0,
-              excused: 0
-            });
-          }
-          const teach = byTeacher.get(teacherKey)!;
-          teach.total += 1;
-          if (r.status === "PRESENT") teach.present += 1;
-          else if (r.status === "ABSENT") teach.absent += 1;
-          else if (r.status === "LATE") teach.late += 1;
-          else if (r.status === "EXCUSED") teach.excused += 1;
-        }
-      }
-
-      // Convert Sets to counts and calculate rates
-      const subjectStats = Array.from(bySubject.values()).map(s => ({
-        ...s,
-        uniqueStudents: s.uniqueStudents.size,
-        rate: s.total ? round1((s.present / s.total) * 100) : 0
-      }));
-
-      const teacherStats = Array.from(byTeacher.values()).map(t => ({
-        ...t,
-        rate: t.total ? round1((t.present / t.total) * 100) : 0
-      }));
-
-      // Overall stats
-      const totalRecords = records.length;
-      const overallPresent = records.filter(r => r.status === "PRESENT").length;
-      const overallAbsent = records.filter(r => r.status === "ABSENT").length;
-      const overallLate = records.filter(r => r.status === "LATE").length;
-      const overallExcused = records.filter(r => r.status === "EXCUSED").length;
-      const overallRate = totalRecords ? round1((overallPresent / totalRecords) * 100) : 0;
-
-      res.json({
-        period: { start, end },
-        overall: {
-          totalRecords,
-          present: overallPresent,
-          absent: overallAbsent,
-          late: overallLate,
-          excused: overallExcused,
-          rate: overallRate
+              subjectId: true, subjectName: true, subjectColor: true,
+              teacherId: true, teacherName: true, substituteTeacherId: true, substituteTeacherName: true,
+            },
+          },
         },
-        bySubject: jwtUser.role === "ADMIN" || groupBy === "subject" || groupBy === "both" ? subjectStats : undefined,
-        byTeacher: jwtUser.role === "ADMIN" && (groupBy === "teacher" || groupBy === "both") ? teacherStats : undefined
+      });
+      res.json({
+        mode,
+        period: { start: schoolDateKey(date.gte), end: schoolDateKey(new Date(date.lt.getTime() - 1)) },
+        ...attendanceAnalytics(records, { subjects, teachers }),
       });
     } catch (err) {
       logger.error("Error building attendance analytics:", err);
@@ -593,30 +421,36 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
         res.status(400).json({ error: "month must use YYYY-MM format" });
         return;
       }
-      const overview = await buildStudentFeeOverview(month ? { month } : {});
-      const profile = await prisma.schoolProfile.findFirst();
-
-      let rows = overview
+      if ((status != null && !["all", "PAID", "PARTIAL", "UNPAID"].includes(status))
+        || (classId != null && (typeof classId !== "string" || !classId.trim()))) {
+        res.status(400).json({ error: "Select a valid status and class" });
+        return;
+      }
+      const [overview, profile] = await Promise.all([
+        buildStudentFeeOverview(month ? { month } : {}),
+        prisma.schoolProfile.findFirst({ select: { currency: true } }),
+      ]);
+      const money = (amount: number) => Math.round(amount * 100) / 100;
+      const rows = overview
         .filter((r) => !classId || classId === "all" || r.student.classId === classId)
         .map((r) => ({
-          studentName: fullName(r.student.user),
+          studentId: r.student.id,
+          studentCode: r.student.studentCode,
+          studentName: studentName(r.student),
           className: r.student.class?.name || "Unassigned",
-          expected: r.expected,
-          paid: r.paid,
-          balance: r.balance,
-          status: r.status,
+          expected: money(r.expected),
+          paid: money(r.paid),
+          balance: money(r.balance),
+          status: r.expected > 0 && money(r.balance) === 0 ? "PAID" : r.status,
         }))
-        .sort((a, b) => a.studentName.localeCompare(b.studentName));
+        .filter(r => !status || status === "all" || r.status === status)
+        .sort((a, b) => a.studentName.localeCompare(b.studentName) || a.studentCode.localeCompare(b.studentCode));
 
-      if (status && status !== "all") rows = rows.filter((r) => r.status === status);
-
-      const totalExpected = rows.reduce((a, r) => a + r.expected, 0);
-      const totalCollected = rows.reduce((a, r) => a + r.paid, 0);
       res.json({
         rows,
-        totalExpected,
-        totalCollected,
-        outstanding: totalExpected - totalCollected,
+        totalExpected: money(rows.reduce((a, r) => a + r.expected, 0)),
+        totalCollected: money(rows.reduce((a, r) => a + r.paid, 0)),
+        outstanding: money(rows.reduce((a, r) => a + r.balance, 0)),
         currency: profile?.currency || "MYR",
       });
     } catch (err) {
@@ -625,159 +459,128 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
     }
   });
 
-  // Exam results: per-student subject averages for a class
+  const attemptFields = {
+    studentId: true, score: true, frozenContent: true,
+    state: true, isCompleted: true, gradingStatus: true, invalidatedAt: true,
+  } as const;
+  const scoredAttempts = { isCompleted: true, score: { not: null }, invalidatedAt: null };
+  const examFields = { totalMarks: true, subject: { select: { name: true } } } as const;
+  type Mark = { subject: string; percentage: number };
+
   app.get("/api/reports/exams", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { classId } = req.query as { classId?: string };
     try {
-      const where: any = {};
-
-      // For teachers, scope to their classes unless they're admins
-      if (jwtUser.role === "TEACHER") {
-        const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
-        if (classId && classId !== "all") {
-          // Verify teacher has access to requested class
-          if (!teacherClassIds.includes(classId)) {
-            res.status(403).json({ error: "Forbidden: Not your class" });
-            return;
-          }
-          where.classId = classId;
-        } else {
-          // Scope to all teacher's classes
-          where.classId = { in: teacherClassIds };
-        }
-      } else if (classId && classId !== "all") {
-        where.classId = classId;
-      }
+      const scope = await classScope(req, res);
+      if (!scope) return;
       const exams = await prisma.exam.findMany({
-        where,
-        include: { subject: true, attempts: { include: { student: { include: { user: true } } } } },
+        where: scope,
+        select: {
+          ...examFields, class: { select: { name: true } },
+          attempts: {
+            where: scoredAttempts,
+            select: { ...attemptFields, student: { select: studentFields } },
+          },
+        },
       });
-
-      const subjectSet = new Set<string>();
-      const students = new Map<string, { name: string; subj: Map<string, number[]> }>();
-      for (const e of exams) {
-        const subj = e.subject?.name || "General";
-        subjectSet.add(subj);
-        const tm = e.totalMarks || 100;
-        for (const at of e.attempts) {
-          if (at.score == null) continue;
-          if (!students.has(at.studentId)) students.set(at.studentId, { name: fullName(at.student.user), subj: new Map() });
-          const rec = students.get(at.studentId)!;
-          if (!rec.subj.has(subj)) rec.subj.set(subj, []);
-          rec.subj.get(subj)!.push((at.score / tm) * 100);
+      const subjects = new Set<string>();
+      const students = new Map<string, { studentName: string; studentCode: string; classes: Set<string>; marks: Mark[] }>();
+      for (const exam of exams) {
+        const subject = exam.subject?.name || "General";
+        for (const { attempt, percentage } of bestExamPercentages(exam.attempts, exam.totalMarks)) {
+          const row = students.get(attempt.studentId) ?? {
+            studentName: studentName(attempt.student),
+            studentCode: attempt.student.studentCode,
+            classes: new Set<string>(),
+            marks: [],
+          };
+          subjects.add(subject);
+          row.classes.add(exam.class.name);
+          row.marks.push({ subject, percentage });
+          students.set(attempt.studentId, row);
         }
       }
-
-      const rows = Array.from(students.values()).map((s) => {
-        const scores: Record<string, number> = {};
-        const all: number[] = [];
-        for (const [subj, arr] of s.subj) {
-          scores[subj] = round1(arr.reduce((a, b) => a + b, 0) / arr.length);
-          all.push(...arr);
-        }
-        const average = all.length ? round1(all.reduce((a, b) => a + b, 0) / all.length) : 0;
-        return { studentName: s.name, scores, average, grade: letterGrade(average) };
-      }).sort((a, b) => a.studentName.localeCompare(b.studentName));
-
-      res.json({ subjects: Array.from(subjectSet).sort(), rows });
+      const rows = Array.from(students, ([studentId, { studentName, studentCode, classes, marks }]) => {
+        const { scores, overall } = summarizeMarks(marks);
+        const className = Array.from(classes).sort().join(", ");
+        return { studentId, studentCode, studentName, className, scores, average: overall, grade: letterGrade(overall!) };
+      }).sort((a, b) => a.studentName.localeCompare(b.studentName) || a.studentCode.localeCompare(b.studentCode));
+      res.json({ subjects: Array.from(subjects).sort(), rows });
     } catch (err) {
       logger.error("Error building exam results report:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
-  // Class performance: subject averages per class + school averages
-  app.get("/api/reports/classes", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (_req, res) => {
+  app.get("/api/reports/classes", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
     try {
+      const scope = await classScope(req, res);
+      if (!scope) return;
       const classes = await prisma.class.findMany({
-        include: { students: true, exams: { include: { subject: true, attempts: true } } },
+        where: { id: scope.classId },
+        select: {
+          id: true, name: true, _count: { select: { students: true } },
+          exams: { select: { ...examFields, attempts: { where: scoredAttempts, select: attemptFields } } },
+        },
+        orderBy: [{ name: "asc" }, { id: "asc" }],
       });
 
-      const subjectSet = new Set<string>();
-      const rows = classes.map((c) => {
-        const subjMap = new Map<string, number[]>();
-        for (const e of c.exams) {
-          const subj = e.subject?.name || "General";
-          subjectSet.add(subj);
-          const tm = e.totalMarks || 100;
-          for (const at of e.attempts) {
-            if (at.score == null) continue;
-            if (!subjMap.has(subj)) subjMap.set(subj, []);
-            subjMap.get(subj)!.push((at.score / tm) * 100);
+      const classMarks: Mark[] = [];
+      const rows = classes.map(c => {
+        const marks: Mark[] = [];
+        for (const exam of c.exams) {
+          const subject = exam.subject?.name || "General";
+          for (const { percentage } of bestExamPercentages(exam.attempts, exam.totalMarks)) {
+            marks.push({ subject, percentage });
           }
         }
-        const subjectAverages: Record<string, number> = {};
-        const all: number[] = [];
-        for (const [subj, arr] of subjMap) {
-          subjectAverages[subj] = round1(arr.reduce((a, b) => a + b, 0) / arr.length);
-          all.push(...arr);
-        }
+        const { scores, overall } = summarizeMarks(marks);
+        for (const [subject, percentage] of Object.entries(scores)) classMarks.push({ subject, percentage });
         return {
-          className: c.name,
-          totalStudents: c.students.length,
-          subjectAverages,
-          overall: all.length ? round1(all.reduce((a, b) => a + b, 0) / all.length) : 0,
+          classId: c.id, className: c.name, totalStudents: c._count.students,
+          subjectAverages: scores, overall,
         };
-      }).sort((a, b) => a.className.localeCompare(b.className));
-
-      const subjects = Array.from(subjectSet).sort();
-      const schoolAverages: Record<string, number> = {};
-      for (const subj of subjects) {
-        const vals = rows.map((r) => r.subjectAverages[subj]).filter((v) => v != null) as number[];
-        schoolAverages[subj] = vals.length ? round1(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
-      }
-      const overalls = rows.map((r) => r.overall).filter((v) => v > 0);
-      const schoolOverall = overalls.length ? round1(overalls.reduce((a, b) => a + b, 0) / overalls.length) : 0;
-
-      res.json({ subjects, rows, schoolAverages, schoolOverall });
+      });
+      const schoolAverages = summarizeMarks(classMarks).scores;
+      const schoolOverall = reportAverage(rows.map(row => row.overall).filter(value => value != null));
+      res.json({ subjects: Object.keys(schoolAverages).sort(), rows, schoolAverages, schoolOverall });
     } catch (err) {
       logger.error("Error building class performance report:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
-  // Monthly summary: KPIs + case breakdown
   app.get("/api/reports/monthly-summary", authMiddleware, reportRole(["ADMIN"]), async (req, res) => {
-    const { month } = req.query as { month?: string };
     try {
-      const range = monthRange(month);
-      const [activeStudents, activeTeachers, openCases, profile, cases] = await Promise.all([
-        prisma.student.count({ where: { status: "ACTIVE" } }),
-        prisma.teacher.count(),
-        prisma.caseRecord.count({ where: { status: { in: ["OPEN", "IN_PROGRESS"] } } }),
-        prisma.schoolProfile.findFirst(),
-        prisma.caseRecord.findMany(),
-      ]);
-
-      const attWhere: any = {};
-      if (range) attWhere.date = { gte: range.start, lt: range.end };
-      const att = await prisma.attendance.findMany({ where: attWhere });
-      const avgAttendance = att.length ? round1((att.filter((a) => a.status === "PRESENT").length / att.length) * 100) : 0;
-
-      const feeWhere: any = { status: "PAID" };
-      if (range) feeWhere.paidDate = { gte: range.start, lt: range.end };
-      const paidFees = await prisma.feePayment.findMany({ where: feeWhere });
-      const feeCollection = paidFees.reduce((a, f) => a + f.amount, 0);
-
-      const catMap = new Map<string, any>();
-      for (const c of cases) {
-        const cat = c.category || "General";
-        if (!catMap.has(cat)) catMap.set(cat, { category: cat, newCases: 0, resolved: 0, open: 0 });
-        const row = catMap.get(cat);
-        if (!range || (c.createdAt >= range.start && c.createdAt < range.end)) row.newCases += 1;
-        if (c.status === "RESOLVED" || c.status === "CLOSED") row.resolved += 1;
-        if (c.status === "OPEN" || c.status === "IN_PROGRESS") row.open += 1;
+      const month = req.query.month ?? schoolDateKey().slice(0, 7);
+      const range = monthRange(month as string);
+      if (!range) {
+        res.status(400).json({ error: "month must use YYYY-MM format" });
+        return;
       }
-
+      const dates = { gte: range.start, lt: range.end };
+      const [activeStudents, activeTeachers, receipts, cases, attendance] = await Promise.all([
+        prisma.student.count({ where: { status: "ACTIVE" } }),
+        prisma.teacher.count({ where: { OR: [{ userId: null }, { user: { isActive: true } }] } }),
+        collectedFees(dates),
+        prisma.caseRecord.findMany({ where: { createdAt: dates }, select: { category: true, status: true } }),
+        dailyAttendanceSummary({ date: dates }),
+      ]);
+      const categories = new Map<string, { category: string; newCases: number; resolved: number; open: number }>();
+      for (const c of cases) {
+        const category = c.category || "General";
+        const row = categories.get(category) ?? { category, newCases: 0, resolved: 0, open: 0 };
+        row.newCases++;
+        if (c.status === "RESOLVED" || c.status === "CLOSED") row.resolved++;
+        else row.open++;
+        categories.set(category, row);
+      }
+      const casesByCategory = Array.from(categories.values()).sort((a, b) => a.category.localeCompare(b.category));
       res.json({
         activeStudents,
         activeTeachers,
-        avgAttendance,
-        openCases,
-        feeCollection,
-        currency: profile?.currency || "MYR",
-        casesByCategory: Array.from(catMap.values()),
+        avgAttendance: attendance.rate,
+        openCases: casesByCategory.reduce((sum, row) => sum + row.open, 0),
+        ...receipts,
+        casesByCategory,
       });
     } catch (err) {
       logger.error("Error building monthly summary report:", err);
@@ -787,42 +590,25 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
 
   // Student profile export for a class
   app.get("/api/reports/students", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { classId } = req.query as { classId?: string };
     try {
-      const where: any = {};
-
-      // For teachers, scope to their classes unless they're admins
-      if (jwtUser.role === "TEACHER") {
-        const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
-        if (classId && classId !== "all") {
-          // Verify teacher has access to requested class
-          if (!teacherClassIds.includes(classId)) {
-            res.status(403).json({ error: "Forbidden: Not your class" });
-            return;
-          }
-          where.classId = classId;
-        } else {
-          // Scope to all teacher's classes
-          where.classId = { in: teacherClassIds };
-        }
-      } else if (classId && classId !== "all") {
-        where.classId = classId;
-      }
-      const students = await prisma.student.findMany({ where, include: { user: true, class: true } });
+      const scope = await classScope(req, res);
+      if (!scope) return;
+      const students = await prisma.student.findMany({
+        where: scope,
+        select: {
+          ...studentFields, gender: true, dateOfBirth: true, guardianName: true,
+          guardianPhone: true, class: { select: { name: true } },
+        },
+      });
       const rows = students.map((s) => ({
         code: s.studentCode,
-        name: fullName(s.user),
+        name: studentName(s),
         gender: s.gender || "—",
-        country: s.country || "—",
-        identityType: s.identityType || "",
-        identityNumber: s.identityNumber || "",
-        contactNumber: s.contactNumber || "",
         dob: s.dateOfBirth ? s.dateOfBirth.toISOString().slice(0, 10) : "—",
         guardianName: s.guardianName || "—",
         guardianPhone: s.guardianPhone || "—",
         className: s.class?.name || "Unassigned",
-      })).sort((a, b) => a.name.localeCompare(b.name));
+      })).sort((a, b) => a.name.localeCompare(b.name) || a.code.localeCompare(b.code));
       res.json({ rows });
     } catch (err) {
       logger.error("Error building student profile report:", err);

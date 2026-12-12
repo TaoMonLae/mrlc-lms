@@ -1,0 +1,158 @@
+.report-print {
+  overflow-wrap: anywhere;
+}
+
+.report-header {
+  display: flex;
+  border-bottom: 2px solid var(--report-accent);
+}
+
+.report-signatures {
+  display: grid;
+}
+
+.report-print .print-content table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.report-print .print-content :is(th, td) {
+  border-width: 0 0 1px;
+  border-color: var(--border);
+  padding: 0.75rem 1rem;
+  vertical-align: top;
+}
+
+.report-print .print-content :is(thead, tfoot) :is(th, td) {
+  background: var(--muted);
+  font-weight: 600;
+}
+
+@media screen {
+  .report-preview {
+    overflow: clip;
+  }
+
+  .report-preview :is(.report-header, .report-signatures, .report-end) {
+    display: none;
+  }
+
+  .report-table th,
+  .report-table td {
+    white-space: nowrap;
+  }
+
+  .report-table :is(th, td):first-child {
+    position: sticky;
+    left: 0;
+    border-right-width: 1px;
+    min-width: 7.5rem;
+    max-width: min(15rem, 38vw);
+    white-space: normal;
+  }
+
+  .report-table tbody :is(th, td) {
+    background-color: var(--card);
+  }
+
+  .report-table tbody tr:hover :is(th, td) {
+    background-color: var(--muted);
+  }
+
+  .report-sheet .print-content {
+    overflow-x: auto;
+  }
+}
+
+@media print {
+  @page school-report {
+    size: A4;
+    margin: 14mm;
+  }
+  @page wide-school-report {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+
+  html:has(.report-print),
+  body:has(.report-print),
+  body *:has(.report-print) {
+    display: block !important;
+    position: static !important;
+    overflow: visible !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    width: auto !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    transform: none !important;
+    background: white !important;
+  }
+
+  body:has(.report-print) {
+    page: school-report;
+  }
+
+  body:has(.report-print thead th:nth-child(9)) {
+    page: wide-school-report;
+  }
+
+  :is(body, body *):has(.report-print) > :not(.report-print):not(:has(.report-print)) {
+    display: none !important;
+  }
+
+  .report-print {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0;
+    background: white;
+    color: black;
+    color-scheme: light;
+    print-color-adjust: exact;
+  }
+
+  .report-print :is(.text-foreground, .text-muted-foreground) {
+    color: inherit;
+  }
+
+  .report-print .report-params {
+    padding: 0 0 0.5rem;
+    background: transparent;
+  }
+
+  .report-print :is(.report-header, .report-signatures, .report-params, dl, tr) {
+    break-inside: avoid;
+  }
+
+  .report-print :is(h2, thead) {
+    break-after: avoid;
+  }
+
+  .report-print .print-content table {
+    font-size: 9pt;
+    line-height: 1.4;
+    white-space: normal;
+  }
+
+  .report-print .print-content :is(th, td) {
+    padding: 5pt 4pt;
+    border-color: silver;
+    color: black;
+    white-space: normal;
+  }
+
+  .report-print .print-content :is(thead, tfoot) :is(th, td) {
+    background: color-mix(in srgb, var(--report-accent) 10%, white);
+  }
+
+  .report-print thead {
+    display: table-header-group;
+  }
+  .report-print tfoot {
+    display: table-row-group;
+  }
+}

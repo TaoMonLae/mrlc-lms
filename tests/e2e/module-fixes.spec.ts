@@ -39,12 +39,12 @@ for (const path of ['/budgets/missing/edit', '/vendors/missing/edit', '/expenses
 });
 test('report labels describe the loaded data until new filters are applied', async ({ page }) => {
   await fixture(page); let failed = false;
-  await page.route('**/api/classes', route => route.fulfill({ json: [{ id: 'c1', name: 'Class One' }] }));
+  await page.route('**/api/reports/class-options', route => route.fulfill({ json: [{ id: 'c1', name: 'Class One' }] }));
   await page.route('**/api/reports/fees**', route => route.fulfill(failed ? { status: 503, json: { error: 'Unavailable' } } : { json: { currency: 'MYR', rows: [{ studentName: 'Ada', className: 'Class One', expected: 100, paid: 50, balance: 50, status: 'PARTIAL' }], totalExpected: 100, totalCollected: 50, outstanding: 50 } }));
   await page.goto('/reports/fees');
   const report = page.locator('.report-params');
   await expect(report).toContainText('All Classes');
-  await page.getByRole('combobox').nth(1).click();
+  await page.getByRole('combobox', { name: 'Class', exact: true }).click();
   await page.getByRole('option', { name: 'Class One', exact: true }).click();
   await expect(report).toContainText('All Classes');
   await expect(page.getByRole('status').filter({ hasText: 'Filters changed' })).toBeVisible();
@@ -57,7 +57,7 @@ test('a deep-linked attendance session waits for its roster and submits the righ
   const { writes } = await fixture(page);
   await page.route('**/api/teacher/classes', route => route.fulfill({ json: [{ id: 'other', name: 'Other class' }] }));
   await page.route('**/api/timetable?**', route => route.fulfill({ json: [{ id: 'session1', classId: 'class1', className: 'Class One', subjectId: 'subject1', subjectName: 'Science', status: 'ACTIVE', scheduleType: 'CLASS', startTime: '09:00', endTime: '10:00' }] }));
-  await page.route('**/api/teacher/roster?classId=class1', route => route.fulfill({ json: [{ id: 'student1', studentId: 'S001', name: 'Ada Learner' }] }));
+  await page.route('**/api/teacher/roster?classId=class1&timetableEntryId=session1&date=*', route => route.fulfill({ json: [{ id: 'student1', studentId: 'S001', name: 'Ada Learner' }] }));
   let saved: any;
   await page.route('**/api/attendance', async route => { saved = route.request().postDataJSON(); await route.fulfill({ json: { ok: true } }); });
   await page.goto('/teacher/attendance?sessionId=session1');

@@ -1,87 +1,119 @@
-import React, { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { FileBadge, ExternalLink, Eye, Download } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Download, ExternalLink, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { apiGet, downloadAuthenticatedFile } from '../../lib/api';
+import { useApiList } from '../../hooks/useApiList';
+import { downloadAuthenticatedFile } from '../../lib/api';
 import { officialDocumentLabel, officialDocumentViewPath } from '@/shared/officialDocuments';
-
-type Doc = {
-  id: string; documentNumber: string; verifyToken: string; type: string; status: string;
-  term: string | null; issueDate: string;
-};
-
-const statusStyle = (s: string) =>
-  s === 'ACTIVE' ? 'bg-emerald-100 text-emerald-700' : s === 'REISSUED' ? 'bg-muted text-muted-foreground' : 'bg-red-100 text-red-700';
+import { documentStatus, formatDocumentDate, type DocumentSummary } from '../documents/documentLabels';
+import { DocumentStatus } from '../documents/DocumentStatus';
 
 export default function StudentDocumentsPage() {
-  const [docs, setDocs] = useState<Doc[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  const downloadCardPdf = async (doc: Doc) => {
-    try {
-      await downloadAuthenticatedFile(`/api/documents/${doc.id}/student-card.pdf`, 'Student-Card.pdf');
-      toast.success('Student card PDF downloaded');
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to download student card PDF');
-    }
-  };
-
-  useEffect(() => {
-    apiGet<Doc[]>('/api/student/documents')
-      .then((d) => setDocs(Array.isArray(d) ? d : []))
-      .catch(() => toast.error('Failed to load your documents'))
-      .finally(() => setLoading(false));
-  }, []);
+  const { data, loading, error, reload } = useApiList<DocumentSummary>('/api/student/documents');
+  const current = data.filter((doc) => documentStatus(doc) === 'ACTIVE');
+  const previous = data.filter((doc) => ['EXPIRED', 'REISSUED'].includes(documentStatus(doc)));
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-          <FileBadge className="h-6 w-6 text-aubergine-600" /> My Documents
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1">Your official student card, report cards, transcripts and certificates.</p>
-      </div>
-
+    <div className="mx-auto max-w-4xl space-y-6 pb-12">
+      <header>
+        <h1 className="text-2xl font-bold">My Documents</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Open a document to print it or save a PDF. Use Verify to check its current status.
+        </p>
+      </header>
       {loading ? (
-        <div className="py-16 text-center text-muted-foreground">Loading…</div>
-      ) : docs.length === 0 ? (
-        <div className="bg-card border border-dashed border-border rounded-sm p-10 text-center text-muted-foreground">
-          No documents have been issued to you yet.
+        <p role="status" className="py-8 text-center text-muted-foreground">
+          Loading documents…
+        </p>
+      ) : error ? (
+        <div role="alert" className="space-y-3 rounded-md border border-border bg-card p-6 text-center">
+          <p>Could not load your documents.</p>
+          <Button variant="outline" onClick={reload}>
+            Retry
+          </Button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {docs.map((d) => (
-            <div key={d.id} className="bg-card border border-border rounded-sm shadow-sm p-5 flex flex-col">
-              <div className="flex items-start justify-between gap-3 mb-2">
-                <div>
-                  <h3 className="font-bold text-foreground">{officialDocumentLabel(d.type)}</h3>
-                  <p className="text-xs text-muted-foreground font-mono mt-0.5">{d.documentNumber}</p>
-                </div>
-                <Badge className={`${statusStyle(d.status)} border-0 shrink-0`}>{d.status}</Badge>
-              </div>
-              <div className="text-xs text-muted-foreground space-y-1 mb-4">
-                {d.term && <p>Term: <span className="font-medium text-foreground">{d.term}</span></p>}
-                <p>Issued: <span className="font-medium text-foreground">{new Date(d.issueDate).toLocaleDateString()}</span></p>
-              </div>
-              <div className="mt-auto flex gap-2">
-                <Button size="sm" className="bg-primary text-primary-foreground flex-1" render={<Link to={officialDocumentViewPath(d)} />} nativeButton={false}>
-                  <Eye className="h-4 w-4 mr-1" /> {d.type === 'STUDENT_ID_CARD' ? 'View / Print Card' : 'Open / Download'}
-                </Button>
-                {d.type === 'STUDENT_ID_CARD' && (
-                  <Button size="sm" variant="outline" onClick={() => downloadCardPdf(d)} aria-label="Download student card PDF">
-                    <Download className="h-4 w-4" />
-                  </Button>
-                )}
-                <Button size="sm" variant="outline" render={<a href={`/verify/${d.verifyToken}`} target="_blank" rel="noreferrer" />} nativeButton={false}>
-                  <ExternalLink className="h-4 w-4" />
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
+        <>
+          {current.length ? (
+            <DocumentList title="Current documents" docs={current} />
+          ) : (
+            <p className="rounded-md border border-border bg-card p-6 text-center text-sm text-muted-foreground">
+              {previous.length
+                ? 'You have no current documents. Contact the school office for a new copy.'
+                : 'No documents have been issued to you yet.'}
+            </p>
+          )}
+          {!!previous.length && <DocumentList title="Previous documents" docs={previous} />}
+        </>
       )}
     </div>
+  );
+}
+
+function DocumentList({ title, docs }: { title: string; docs: DocumentSummary[] }) {
+  return (
+    <section aria-label={title}>
+      <h2 className="mb-2 text-lg font-semibold">{title}</h2>
+      <ul className="divide-y divide-border rounded-md border border-border bg-card">
+        {docs.map((doc) => (
+          <li
+            key={doc.id}
+            className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5"
+          >
+            <div className="min-w-0 space-y-1 wrap-anywhere">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <h3 className="font-semibold">{officialDocumentLabel(doc.type)}</h3>
+                <DocumentStatus status={documentStatus(doc)} />
+              </div>
+              <p className="text-sm">
+                {doc.term && <>{doc.term} · </>}
+                <span className="font-mono text-xs">{doc.documentNumber}</span>
+              </p>
+              <p className="text-sm text-muted-foreground">
+                Issued {formatDocumentDate(doc.issueDate)}
+                {doc.expiryDate && <> · Valid through {formatDocumentDate(doc.expiryDate)}</>}
+              </p>
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                nativeButton={false}
+                render={<Link state={{ fromDocuments: true }} to={officialDocumentViewPath(doc)} />}
+              >
+                Open
+              </Button>
+              {doc.type === 'STUDENT_ID_CARD' && documentStatus(doc) === 'ACTIVE' && <CardDownload doc={doc} />}
+              <Button
+                variant="ghost"
+                nativeButton={false}
+                render={<a href={`/verify/${doc.verifyToken}`} target="_blank" rel="noreferrer" />}
+              >
+                Verify <ExternalLink />
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function CardDownload({ doc }: { doc: DocumentSummary }) {
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      await downloadAuthenticatedFile(`/api/documents/${doc.id}/student-card.pdf`, `${doc.documentNumber}.pdf`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Could not download your card.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button variant="outline" onClick={download} disabled={busy} aria-label="Download student card PDF">
+      {busy ? <Loader2 className="animate-spin" /> : <Download />} PDF
+    </Button>
   );
 }

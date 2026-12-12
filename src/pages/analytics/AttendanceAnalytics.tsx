@@ -1,365 +1,301 @@
-import { useEffect, useState } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { toast } from "sonner";
-import { apiGet } from "../../lib/api";
+import { useState, useRef } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router';
+import { ArrowRight, FileSpreadsheet, RotateCw, SlidersHorizontal } from 'lucide-react';
+import { toast } from 'sonner';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { isDateOnlyKey, schoolDateKey } from '@/shared/schoolTime';
+import { feeMonthLabel, feeMonthRange } from '@/shared/feePeriods';
+import type { AttendanceAnalyticsData } from '@/shared/schoolReports';
+import { qs } from '../../lib/api';
+import { usePermissions } from '../../lib/permissions';
 import {
-  Calendar,
-  TrendingUp,
-  TrendingDown,
-  Users,
-  BookOpen,
-  UserCheck,
-  UserX,
-  Clock,
-  CheckCircle2,
-  AlertCircle,
-  BarChart3
-} from "lucide-react";
-import { localToday } from '../../lib/dates';
+  classFilter,
+  FilterField,
+  useRequest,
+  type Filters,
+  sessionClassFilter,
+  subjectFilter,
+} from '../reports/ReportFilters';
+import { attendanceSections, AttendanceBreakdown, AttendanceTrend, formatPeriod } from './AttendanceBreakdown';
 
-interface SubjectStats {
-  subjectId: string;
-  subjectName: string;
-  subjectColor: string;
-  total: number;
-  present: number;
-  absent: number;
-  late: number;
-  excused: number;
-  uniqueStudents: number;
-  rate: number;
-}
-
-interface TeacherStats {
-  teacherId: string;
-  teacherName: string;
-  total: number;
-  present: number;
-  absent: number;
-  late: number;
-  excused: number;
-  rate: number;
-}
-
-interface AnalyticsData {
-  period: { start: string; end: string };
-  overall: {
-    totalRecords: number;
-    present: number;
-    absent: number;
-    late: number;
-    excused: number;
-    rate: number;
+function monthDates(month: string) {
+  const range = feeMonthRange(month)!;
+  return {
+    startDate: month + '-01',
+    endDate: new Date(range.endExclusive.getTime() - 1).toISOString().slice(0, 10),
   };
-  bySubject?: SubjectStats[];
-  byTeacher?: TeacherStats[];
+}
+
+function attendanceSummary({ overall }: AttendanceAnalyticsData) {
+  return [
+    { label: 'Attendance rate', value: overall.rate + '%' },
+    { label: 'Students', value: overall.uniqueStudents.toLocaleString() },
+    { label: 'Records', value: overall.totalRecords.toLocaleString() },
+    { label: 'Present', value: overall.present.toLocaleString() },
+    { label: 'Late', value: overall.late.toLocaleString() },
+    { label: 'Absent', value: overall.absent.toLocaleString() },
+    { label: 'Excused', value: overall.excused.toLocaleString() },
+  ];
 }
 
 export default function AttendanceAnalytics() {
-  const [data, setData] = useState<AnalyticsData | null>(null);
-  const [loading, setLoading] = useState(false);
-  // Default to the current month so the page isn't empty on first visit.
-  const [startDate, setStartDate] = useState(() => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
-  });
-  const [endDate, setEndDate] = useState(localToday());
-  const [groupBy, setGroupBy] = useState<"subject" | "teacher" | "both">("both");
-  const [userRole, setUserRole] = useState<"ADMIN" | "TEACHER">("TEACHER");
+  const [params, setParams] = useSearchParams();
+  const initial: Filters | undefined = useLocation().state?.attendanceFilters;
+  const mode = params.get('mode') === 'session' ? 'session' : 'daily';
+  const session = mode === 'session';
+  const { isAdmin, isTeacher } = usePermissions();
+  const today = schoolDateKey();
+  const thisMonth = { startDate: today.slice(0, 7) + '-01', endDate: today };
+  const lastMonth = monthDates(new Date(Date.parse(thisMonth.startDate) - 1).toISOString().slice(0, 7));
+  const allClasses = { value: 'all', label: isTeacher ? 'All my classes' : 'All Classes' };
+  const allSubjects = subjectFilter.options[0];
+  const [draft, setDraft] = useState(() => ({
+    ...(initial?.month && feeMonthRange(initial.month.value) ? monthDates(initial.month.value) : thisMonth),
+    classId: initial?.classId ?? allClasses,
+    subjectId: initial?.subjectId ?? allSubjects,
+  }));
+  const [active, setActive] = useState(draft);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filtersButton = useRef<HTMLButtonElement>(null);
+  const [downloading, setDownloading] = useState(false);
+  const changed =
+    draft.classId.value !== active.classId.value ||
+    draft.subjectId.value !== active.subjectId.value ||
+    draft.startDate !== active.startDate ||
+    draft.endDate !== active.endDate;
+  const invalid =
+    !isDateOnlyKey(draft.startDate) || !isDateOnlyKey(draft.endDate)
+      ? 'Choose a start and end date.'
+      : draft.startDate > draft.endDate
+        ? 'The end date must be on or after the start date.'
+        : null;
+  const { startDate, endDate, classId, subjectId } = active;
+  const path =
+    '/api/analytics/attendance' +
+    qs({ mode, startDate, endDate, classId: classId.value, subjectId: session ? subjectId.value : undefined });
+  const { data, error, retry } = useRequest<AttendanceAnalyticsData>(path);
+  const scope = [classId.label, session && subjectId.label, formatPeriod(startDate, endDate)]
+    .filter(Boolean)
+    .join(' · ');
+  const summary = data ? attendanceSummary(data) : [];
+  const sections = data ? attendanceSections(data, isAdmin) : [];
+  const month = endDate.slice(0, 7);
 
-  useEffect(() => {
-    // Get user role from session
-    const role = sessionStorage.getItem('user_role') as "ADMIN" | "TEACHER" | null;
-    if (role) setUserRole(role);
-  }, []);
-
-  useEffect(() => {
-    loadAnalytics();
-  }, [startDate, endDate, groupBy]);
-
-  const loadAnalytics = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      params.append("startDate", startDate);
-      params.append("endDate", endDate);
-      params.append("groupBy", groupBy);
-
-      const response = await apiGet<AnalyticsData>(`/api/analytics/attendance?${params}`);
-      setData(response);
-    } catch (err: any) {
-      toast.error(err.message || "Failed to load analytics");
-      setData(null);
-    } finally {
-      setLoading(false);
+  function apply(next: typeof draft) {
+    setDraft(next);
+    setActive(next);
+    if (filtersOpen) {
+      setFiltersOpen(false);
+      filtersButton.current?.focus();
     }
-  };
+  }
 
-  const getRateColor = (rate: number) => {
-    if (rate >= 90) return "text-emerald-600 dark:text-emerald-400";
-    if (rate >= 80) return "text-amber-600 dark:text-amber-400";
-    return "text-red-600 dark:text-red-400";
-  };
+  function changeMode(next: string) {
+    if (next === mode) return;
+    setParams({ mode: next }, { replace: true, state: null });
+    apply({ ...active, classId: allClasses, subjectId: allSubjects });
+  }
 
-  const getRateBgColor = (rate: number) => {
-    if (rate >= 90) return "bg-emerald-100 dark:bg-emerald-900/30";
-    if (rate >= 80) return "bg-amber-100 dark:bg-amber-900/30";
-    return "bg-red-100 dark:bg-red-900/30";
-  };
+  async function download() {
+    if (!data?.overall.totalRecords || downloading || changed) return;
+    setDownloading(true);
+    try {
+      const { exportReportToExcel } = await import('../../lib/exportReport');
+      await exportReportToExcel({
+        title: session ? 'Session attendance' : 'Daily attendance',
+        filename: ['attendance', mode, startDate, endDate].join('-'),
+        subtitle: scope,
+        summary,
+        sections,
+      });
+    } catch {
+      toast.error('Could not download attendance. Try again.');
+    } finally {
+      setDownloading(false);
+    }
+  }
 
-  const StatCard = ({ title, value, icon: Icon, color, subtitle }: {
-    title: string;
-    value: string | number;
-    icon: any;
-    color: string;
-    subtitle?: string;
-  }) => (
-    <Card className="border-border bg-card shadow-sm">
-      <CardContent className="p-4">
-        <div className="flex items-center gap-3">
-          <div className={`h-12 w-12 rounded-full ${color} flex items-center justify-center`}>
-            <Icon className="h-6 w-6" />
-          </div>
-          <div>
-            <p className="text-[11px] font-bold uppercase text-muted-foreground tracking-wider">{title}</p>
-            <p className="text-2xl font-bold text-foreground">{value}</p>
-            {subtitle && <p className="text-xs text-muted-foreground">{subtitle}</p>}
-          </div>
-        </div>
-      </CardContent>
-    </Card>
+  const presets = (
+    <div className="-mx-2 flex">
+      <Button
+        type="button"
+        variant="ghost"
+        className="px-2 max-sm:h-11"
+        onClick={() => apply({ ...draft, ...lastMonth })}
+      >
+        Last month
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        className="px-2 max-sm:h-11"
+        onClick={() => apply({ ...draft, ...thisMonth })}
+      >
+        This month
+      </Button>
+    </div>
   );
-
-  const ProgressBar = ({ value, total, color }: { value: number; total: number; color: string }) => {
-    const percentage = total > 0 ? (value / total) * 100 : 0;
-    return (
-      <div className="w-full bg-muted rounded-full h-2">
-        <div
-          className={`h-2 rounded-full ${color} transition-all`}
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
-    );
-  };
-
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-foreground tracking-tight uppercase">Attendance Analytics</h1>
-          <p className="text-sm text-muted-foreground mt-1 font-medium">Comprehensive attendance insights and statistics.</p>
+    <div className="mx-auto min-w-0 max-w-6xl space-y-5 pb-8">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight">Attendance analytics</h1>
+        <Button
+          variant="outline"
+          className="max-sm:h-11 max-sm:px-2.5"
+          aria-label={downloading ? 'Preparing Excel' : 'Download Excel'}
+          onClick={download}
+          disabled={changed || !data?.overall.totalRecords || downloading}
+        >
+          <FileSpreadsheet />
+          <span>
+            <span className="hidden sm:inline">{downloading ? 'Preparing ' : 'Download '}</span>Excel
+          </span>
+        </Button>
+      </header>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border">
+        <div role="group" aria-label="Attendance type" className="flex gap-2 sm:gap-5">
+          {['daily', 'session'].map((value) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={mode === value}
+              onClick={() => changeMode(value)}
+              className="min-h-11 border-b-2 border-transparent px-1 text-sm font-semibold text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring aria-pressed:border-primary aria-pressed:text-primary"
+            >
+              {value === 'daily' ? 'Daily roll call' : 'Class sessions'}
+            </button>
+          ))}
         </div>
+        <div className="hidden sm:block">{presets}</div>
+        <Button
+          ref={filtersButton}
+          className="h-11 px-2 sm:hidden"
+          variant="ghost"
+          aria-controls="attendance-filters"
+          aria-expanded={filtersOpen}
+          onClick={() => {
+            if (filtersOpen) setDraft(active);
+            setFiltersOpen(!filtersOpen);
+          }}
+        >
+          <SlidersHorizontal /> Filters
+        </Button>
       </div>
-
-      {/* Filters */}
-      <Card className="border-border bg-card shadow-sm">
-        <CardContent className="p-4">
-          <div className="flex flex-wrap gap-4">
-            <div className="flex flex-col gap-1.5 min-w-[140px]">
-              <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest">Start Date</span>
-              <Input
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                className="h-10"
-              />
-            </div>
-            <div className="flex flex-col gap-1.5 min-w-[140px]">
-              <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest">End Date</span>
-              <Input
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                className="h-10"
-              />
-            </div>
-            {userRole === "ADMIN" && (
-              <div className="flex flex-col gap-1.5 min-w-[140px]">
-                <span className="text-[11px] font-black uppercase text-muted-foreground tracking-widest">Group By</span>
-                <Select value={groupBy} onValueChange={(v) => setGroupBy(v as any)}>
-                  <SelectTrigger className="h-10">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="subject">Subject</SelectItem>
-                    <SelectItem value="teacher">Teacher</SelectItem>
-                    <SelectItem value="both">Both</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
-
-      {loading ? (
-        <Card className="border-border bg-card shadow-sm">
-          <CardContent className="p-8 text-center">
-            <p className="text-muted-foreground">Loading analytics...</p>
-          </CardContent>
-        </Card>
-      ) : data ? (
-        <>
-          {/* Overall Stats */}
-          <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
-            <StatCard
-              title="Total Records"
-              value={data.overall.totalRecords}
-              icon={BarChart3}
-              color="bg-blue-100 dark:bg-blue-900/30"
-            />
-            <StatCard
-              title="Present"
-              value={data.overall.present}
-              icon={UserCheck}
-              color="bg-emerald-100 dark:bg-emerald-900/30"
-              subtitle={`${data.overall.rate}% rate`}
-            />
-            <StatCard
-              title="Absent"
-              value={data.overall.absent}
-              icon={UserX}
-              color="bg-red-100 dark:bg-red-900/30"
-            />
-            <StatCard
-              title="Late"
-              value={data.overall.late}
-              icon={Clock}
-              color="bg-amber-100 dark:bg-amber-900/30"
-            />
-            <StatCard
-              title="Excused"
-              value={data.overall.excused}
-              icon={AlertCircle}
-              color="bg-blue-100 dark:bg-blue-900/30"
+      <form
+        id="attendance-filters"
+        className={filtersOpen ? 'space-y-3' : 'hidden space-y-3 sm:block'}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (invalid) return;
+          if (!changed) retry();
+          apply(draft);
+        }}
+      >
+        <div className="sm:hidden">{presets}</div>
+        <div className="grid grid-cols-2 items-end gap-3 sm:flex sm:flex-wrap">
+          <div className={session ? 'min-w-0' : 'col-span-full min-w-0'}>
+            <FilterField
+              filter={{ ...(session ? sessionClassFilter : classFilter), options: [allClasses] }}
+              selected={draft.classId}
+              onChange={(classId) => setDraft({ ...draft, classId })}
             />
           </div>
-
-          {/* Overall Rate Card */}
-          <Card className={`border-border ${getRateBgColor(data.overall.rate)} shadow-sm`}>
-            <CardContent className="p-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-[11px] font-bold uppercase text-muted-foreground tracking-wider">Overall Attendance Rate</p>
-                  <p className={`text-4xl font-bold ${getRateColor(data.overall.rate)} mt-1`}>
-                    {data.overall.rate}%
-                  </p>
-                </div>
-                <div className={`h-16 w-16 rounded-full ${getRateBgColor(data.overall.rate)} flex items-center justify-center`}>
-                  {data.overall.rate >= 80 ? (
-                    <TrendingUp className="h-8 w-8 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <TrendingDown className="h-8 w-8 text-red-600 dark:text-red-400" />
-                  )}
-                </div>
-              </div>
-              <div className="mt-4">
-                <ProgressBar value={data.overall.present} total={data.overall.totalRecords} color="bg-emerald-500" />
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* By Subject */}
-          {data.bySubject && data.bySubject.length > 0 && (
-            <Card className="border-border bg-card shadow-sm">
-              <CardHeader>
-                <CardTitle className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
-                  <BookOpen className="h-4 w-4" /> Attendance by Subject
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {data.bySubject.map(subject => (
-                    <div key={subject.subjectId} className="p-4 bg-muted/50 rounded-lg">
-                      <div className="flex items-center justify-between mb-3">
-                        <div className="flex items-center gap-3">
-                          <Badge className={`h-3 w-3 rounded-full p-0 ${subject.subjectColor.replace('bg-', 'bg-') || 'bg-blue-500'}`} />
-                          <div>
-                            <p className="font-bold text-sm text-foreground">{subject.subjectName}</p>
-                            <p className="text-xs text-muted-foreground">{subject.uniqueStudents} students · {subject.total} sessions</p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          <p className={`text-2xl font-bold ${getRateColor(subject.rate)}`}>{subject.rate}%</p>
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-4 gap-2 text-xs">
-                        <div className="text-center p-2 bg-emerald-100 dark:bg-emerald-900/30 rounded">
-                          <p className="font-bold text-emerald-700 dark:text-emerald-300">{subject.present}</p>
-                          <p className="text-emerald-600 dark:text-emerald-400">Present</p>
-                        </div>
-                        <div className="text-center p-2 bg-red-100 dark:bg-red-900/30 rounded">
-                          <p className="font-bold text-red-700 dark:text-red-300">{subject.absent}</p>
-                          <p className="text-red-600 dark:text-red-400">Absent</p>
-                        </div>
-                        <div className="text-center p-2 bg-amber-100 dark:bg-amber-900/30 rounded">
-                          <p className="font-bold text-amber-700 dark:text-amber-300">{subject.late}</p>
-                          <p className="text-amber-600 dark:text-amber-400">Late</p>
-                        </div>
-                        <div className="text-center p-2 bg-blue-100 dark:bg-blue-900/30 rounded">
-                          <p className="font-bold text-blue-700 dark:text-blue-300">{subject.excused}</p>
-                          <p className="text-blue-600 dark:text-blue-400">Excused</p>
-                        </div>
-                      </div>
-                      <div className="mt-3">
-                        <ProgressBar value={subject.present} total={subject.total} color="bg-emerald-500" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
+          {session && (
+            <FilterField
+              filter={subjectFilter}
+              selected={draft.subjectId}
+              onChange={(subjectId) => setDraft({ ...draft, subjectId })}
+            />
           )}
-
-          {/* By Teacher (Admin Only) */}
-          {data.byTeacher && data.byTeacher.length > 0 && (
-            <Card className="border-border bg-card shadow-sm">
-              <CardHeader>
-                <CardTitle className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
-                  <Users className="h-4 w-4" /> Attendance by Teacher
-                </CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  {data.byTeacher.map(teacher => (
-                    <div key={teacher.teacherId} className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-                      <div className="flex items-center gap-3">
-                        <div className="h-10 w-10 rounded-full bg-muted flex items-center justify-center">
-                          <Users className="h-5 w-5 text-muted-foreground" />
-                        </div>
-                        <div>
-                          <p className="font-bold text-sm text-foreground">{teacher.teacherName}</p>
-                          <p className="text-xs text-muted-foreground">{teacher.total} sessions recorded</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-4">
-                        <div className="flex gap-2 text-xs">
-                          <span className="px-2 py-1 bg-emerald-100 text-emerald-700 rounded font-bold">{teacher.present}P</span>
-                          <span className="px-2 py-1 bg-red-100 text-red-700 rounded font-bold">{teacher.absent}A</span>
-                          <span className="px-2 py-1 bg-amber-100 text-amber-700 rounded font-bold">{teacher.late}L</span>
-                        </div>
-                        <div className={`text-xl font-bold ${getRateColor(teacher.rate)} w-16 text-right`}>
-                          {teacher.rate}%
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          )}
-        </>
+          {(['startDate', 'endDate'] as const).map((key) => (
+            <label key={key} className="min-w-0 text-sm font-medium sm:w-40">
+              {key === 'startDate' ? 'Start date' : 'End date'}
+              <Input
+                type="date"
+                required
+                aria-invalid={!!invalid}
+                aria-describedby={invalid ? 'date-error' : undefined}
+                className="mt-1.5 h-11 w-full min-w-0 bg-card px-2 sm:h-10"
+                value={draft[key]}
+                onChange={(event) => setDraft({ ...draft, [key]: event.target.value })}
+              />
+            </label>
+          ))}
+          <Button
+            type="submit"
+            className="col-span-full h-11 sm:h-10"
+            disabled={!!invalid || (!changed && !data && !error)}
+          >
+            Apply
+          </Button>
+        </div>
+        {invalid ? (
+          <p id="date-error" role="alert" className="text-sm text-destructive">
+            {invalid}
+          </p>
+        ) : (
+          changed && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Apply the filters to update the results and download.
+            </p>
+          )
+        )}
+      </form>
+      {error ? (
+        <div role="alert" className="space-y-3 rounded-lg border border-border bg-card p-5">
+          <p className="font-semibold">Couldn’t load attendance</p>
+          <p className="text-sm text-muted-foreground">{error}</p>
+          <Button variant="outline" onClick={retry}>
+            <RotateCw /> Retry
+          </Button>
+        </div>
+      ) : !data ? (
+        <div role="status" className="space-y-4 rounded-lg border border-border bg-card p-5">
+          <span className="sr-only">Loading attendance…</span>
+          <Skeleton className="h-6 w-1/2 motion-reduce:animate-none" />
+          <Skeleton className="h-44 motion-reduce:animate-none" />
+        </div>
       ) : (
-        <Card className="border-border bg-card shadow-sm">
-          <CardContent className="p-8 text-center">
-            <p className="text-muted-foreground">Select a date range to view analytics.</p>
-          </CardContent>
-        </Card>
+        <>
+          <section aria-label="Attendance overview" className="min-w-0 rounded-lg border border-border bg-card">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-t-lg border-b border-border bg-muted/40 px-4 py-1 sm:px-5">
+              <p className="min-w-0 py-2 text-sm font-medium wrap-anywhere">{scope}</p>
+              <Link
+                className={buttonVariants({ variant: 'ghost', className: '-mx-2 px-2 text-primary max-sm:h-11' })}
+                to={session ? '/attendance/session-reports' : '/attendance/reports'}
+                state={{
+                  attendanceFilters: { month: { value: month, label: feeMonthLabel(month) }, classId, subjectId },
+                }}
+              >
+                {feeMonthLabel(month)} report <ArrowRight />
+              </Link>
+            </div>
+            {data.overall.totalRecords ? (
+              <>
+                <dl className="grid grid-cols-4 gap-x-2 gap-y-3 px-4 pt-4 tabular-nums sm:flex sm:flex-wrap sm:gap-x-8 sm:px-5">
+                  {summary.map((item) => (
+                    <div key={item.label} className="first:col-span-2">
+                      <dt className="text-sm text-muted-foreground">{item.label}</dt>
+                      <dd className="text-xl font-semibold">{item.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="px-4 pt-2 pb-4 text-sm text-muted-foreground sm:px-5">
+                  Present and late marks count toward the {session ? 'session' : 'daily'} attendance rate.
+                </p>
+                <AttendanceTrend days={data.trend} />
+              </>
+            ) : (
+              <p role="status" className="px-5 py-10 text-center text-sm text-muted-foreground">
+                No {session ? 'session' : 'daily'} attendance recorded for this selection. Try another class or
+                date range.
+              </p>
+            )}
+          </section>
+          <AttendanceBreakdown sections={sections} />
+        </>
       )}
     </div>
   );

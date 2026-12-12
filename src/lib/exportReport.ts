@@ -1,14 +1,5 @@
-// Shared Excel export helper for the financial report pages.
-//
-// Generated entirely client-side from the same data the page
-// is already rendering, so there's no server round-trip and no risk of the
-// export drifting from what's on screen.
-//
-// PDF export is handled separately via each report page's PrintLayout +
-// window.print(), for consistency with the rest of the app's report/PDF
-// output (branded header/logo, signature blocks, etc.) — see
-// src/components/reports/PrintLayout.tsx.
 import JSZip from 'jszip';
+import { SCHOOL_TIME_ZONE } from '../../shared/schoolTime';
 
 export interface ExportSection {
   /** Optional heading printed above this table (e.g. "Expenses by Category"). */
@@ -28,8 +19,12 @@ export interface ExportReportOptions {
   sections: ExportSection[];
 }
 
+function cleanText(value: string) {
+  return value.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, '');
+}
+
 function escapeXml(value: string) {
-  return value
+  return cleanText(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -64,23 +59,25 @@ function sheetXml(rows: (string | number)[][], columnCount: number) {
 }
 
 function uniqueSheetName(rawName: string, used: Set<string>) {
-  const base = rawName.replace(/[\\/?*[\]:]/g, '').slice(0, 31) || 'Sheet';
+  const name = cleanText(rawName).replace(/[\\/?*[\]:\t\n\r]/g, '').trim().replace(/^'+|'+$/g, '').trim();
+  const base = cleanText(name.slice(0, 31)).replace(/'+$/, '') || 'Sheet';
   let candidate = base;
   let suffix = 2;
-  while (used.has(candidate)) {
+  while (used.has(candidate.toLowerCase())) {
     const marker = ` ${suffix++}`;
     candidate = `${base.slice(0, 31 - marker.length)}${marker}`;
   }
-  used.add(candidate);
+  used.add(candidate.toLowerCase());
   return candidate;
 }
 
 /** Build a standards-compliant XLSX archive without the unmaintained SheetJS npm package. */
 export async function createReportWorkbook(opts: ExportReportOptions): Promise<Uint8Array> {
+  if (!opts.sections.length) throw new Error('A workbook needs at least one sheet.');
   const zip = new JSZip();
   const header: (string | number)[][] = [[opts.title]];
   if (opts.subtitle) header.push([opts.subtitle]);
-  header.push([`Generated ${new Date().toLocaleString()}`]);
+  header.push([`Generated ${new Date().toLocaleString('en-GB', { timeZone: SCHOOL_TIME_ZONE })} MYT`]);
   header.push([]);
   if (opts.summary && opts.summary.length) {
     opts.summary.forEach((s) => header.push([s.label, s.value]));
@@ -94,13 +91,13 @@ export async function createReportWorkbook(opts: ExportReportOptions): Promise<U
       sheetRows.push([section.heading]);
     }
     sheetRows.push(section.columns);
-    sheetRows.push(...section.rows);
+    for (const row of section.rows) sheetRows.push(row);
 
     const rawName = section.heading || `Sheet ${idx + 1}`;
     return {
       name: uniqueSheetName(rawName, usedNames),
       rows: sheetRows,
-      columnCount: Math.max(section.columns.length, ...sheetRows.map((row) => row.length)),
+      columnCount: sheetRows.reduce((count, row) => Math.max(count, row.length), 0),
     };
   });
 
@@ -126,15 +123,37 @@ export async function createReportWorkbook(opts: ExportReportOptions): Promise<U
   return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
 }
 
+function downloadReport(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.append(anchor);
+  try {
+    anchor.click();
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+export function createReportCsv({ columns, rows }: ExportSection) {
+  const cell = (value: string | number) => {
+    const text = String(value ?? '');
+    const guard = typeof value === 'string' && (/^\s*[=+@-]/.test(text) || /^[\t\r\n]/.test(text));
+    return '"' + (guard ? "'" : '') + text.replaceAll('"', '""') + '"';
+  };
+  return '\uFEFF' + [columns, ...rows].map(row => row.map(cell).join(',')).join('\r\n');
+}
+
+export function exportReportToCsv(filename: string, section: ExportSection) {
+  downloadReport(new Blob([createReportCsv(section)], { type: 'text/csv;charset=utf-8' }), filename + '.csv');
+}
+
 export async function exportReportToExcel(opts: ExportReportOptions) {
   const workbook = await createReportWorkbook(opts);
   const blob = new Blob([workbook as BlobPart], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = `${opts.filename}.xlsx`;
-  anchor.click();
-  URL.revokeObjectURL(url);
+  downloadReport(blob, opts.filename + '.xlsx');
 }

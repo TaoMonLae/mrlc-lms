@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
@@ -677,7 +678,7 @@ model Attendance {
 
   // Session-based attendance fields (optional, for session-based tracking)
   timetableEntryId String? // Links to TimetableEntry for session-based attendance
-  timetableEntry   TimetableEntry? @relation("SessionAttendance", fields: [timetableEntryId], references: [id])
+  timetableEntry   TimetableEntry? @relation("SessionAttendance", fields: [timetableEntryId], references: [id], onDelete: Restrict)
   subjectId        String? // Denormalized from timetableEntry for easier queries
 
   recordedById String
@@ -686,11 +687,8 @@ model Attendance {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  // Unique constraint: For class-based attendance (timetableEntryId is null),
-  // ensures one record per student per class per date.
-  // For session-based attendance (timetableEntryId is set),
-  // application-level validation ensures one record per student per session per date.
-  @@unique([studentId, classId, date])
+  @@unique([studentId, classId, date], map: "Attendance_daily_key", where: { timetableEntryId: null })
+  @@unique([studentId, classId, date, timetableEntryId], map: "Attendance_session_key", where: { timetableEntryId: { not: null } })
   @@index([studentId])
   @@index([classId])
   @@index([date])
@@ -2727,7 +2725,7 @@ model GeneratedDocument {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([studentId, type, term, status])
+  @@index([studentId, type, term, status])
   @@index([studentId])
   @@index([type])
   @@index([status])

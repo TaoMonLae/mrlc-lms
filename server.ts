@@ -47,7 +47,7 @@ import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, type Homework, type Prisma, type Role } from "@prisma/client";
+import { Prisma, PrismaClient, type Homework, type Role } from "@prisma/client";
 import dotenv from "dotenv";
 import { spawn } from "child_process";
 import { ZipArchive } from "archiver";
@@ -140,6 +140,7 @@ import { cleanEbookTitle, findDuplicateEbookSeriesVolume, findDuplicateEbookTitl
 import { resolveStoredUpload } from "./lib/storedUploads";
 import { AUDIT_EXPORT_LIMIT, parseAuditLogQuery } from "./lib/auditLogQuery";
 import { schoolDateKey } from "./shared/schoolTime";
+import { reportDates } from "./shared/schoolReports";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { buildMonthlyFinanceRows } from "./shared/monthlyFinance";
 import {
@@ -1115,6 +1116,15 @@ function lockdownBrowserPolicy(profile?: Record<string, any> | null) {
 // never collide in shape with an email address at the lookup layer).
 const username = z.string().trim().min(3, "must be at least 3 characters").regex(/^[a-zA-Z0-9._-]+$/, "can only contain letters, numbers, dots, underscores, and hyphens");
 
+const attendanceDate = reqStr.refine(isDateKey, "Use a real date in YYYY-MM-DD format")
+  .refine(date => date <= schoolDateKey(), "Cannot mark attendance for future dates");
+const attendanceRecords = z.array(z.object({
+  studentId: reqStr,
+  status: z.enum(["PRESENT", "ABSENT", "LATE", "EXCUSED"]),
+  remarks: nullableStr,
+})).min(1, "at least one record is required")
+  .refine(rows => new Set(rows.map(row => row.studentId)).size === rows.length, "Duplicate student in attendance list");
+
 export const schemas = {
   // "identifier" accepts either an email address or a username so a single
   // login field can look up either kind of account.
@@ -1182,14 +1192,15 @@ export const schemas = {
   }),
   attendance: z.object({
     classId: reqStr,
-    date: reqStr,
-    timetableEntryId: optStr.optional(),  // For session-based attendance
-    subjectId: optStr.optional(),         // Auto-populated from timetableEntry if provided
-    records: z.array(z.object({
-      studentId: reqStr,
-      status: z.enum(["PRESENT", "ABSENT", "LATE", "EXCUSED"]),
-      remarks: optStr.nullable(),
-    })).min(1, "at least one record is required"),
+    date: attendanceDate,
+    timetableEntryId: reqStr.optional(),
+    subjectId: nullableStr,
+    records: attendanceRecords,
+  }),
+  bulkAttendance: z.object({
+    date: attendanceDate,
+    sessionRecords: z.array(z.object({ timetableEntryId: reqStr, records: attendanceRecords })).min(1)
+      .refine(rows => new Set(rows.map(row => row.timetableEntryId)).size === rows.length, "Duplicate session in attendance list"),
   }),
   caseCreate: z.object({
     studentId: reqStr, title: reqStr, description: reqStr,
@@ -4642,571 +4653,247 @@ async function startServer() {
   });
 
   // ── Attendance API ──────────────────────────────────────────────────────────
+  class AttendanceError extends Error {
+    constructor(readonly status: number, message: string) {
+      super(message);
+    }
+  }
+
+  const attendanceFailure = (res: express.Response, err: unknown) => {
+    if (err instanceof AttendanceError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    logger.error("Attendance request failed:", err);
+    res.status(500).json({ error: "Internal Server Error" });
+  };
+
+  const attendanceSessions = async (db: Prisma.TransactionClient, userId: string, ids: string[], date?: string) => {
+    const teacher = await db.teacher.findUnique({ where: { userId }, select: { id: true } });
+    if (!teacher) throw new AttendanceError(403, "Teacher record not found");
+    if (date && db !== prisma) {
+      await db.$queryRaw`SELECT id FROM "TimetableEntry" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`;
+    }
+    const sessions = await db.timetableEntry.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true, teacherId: true, substituteTeacherId: true, classId: true, subjectId: true, subjectName: true,
+        status: true, scheduleType: true, recurrence: true, dayOfWeek: true,
+        effectiveFrom: true, effectiveUntil: true, eventDate: true,
+      },
+    });
+    if (sessions.length !== ids.length) throw new AttendanceError(404, "Session not found");
+    if (sessions.some(s => s.teacherId !== teacher.id && s.substituteTeacherId !== teacher.id)) {
+      throw new AttendanceError(403, "You can only access attendance for sessions you teach");
+    }
+    if (sessions.some(s => s.status === "CANCELLED" || !s.classId)) {
+      throw new AttendanceError(400, "Select an active session with a class");
+    }
+    if (date) {
+      const holidays = await db.timetableEntry.findMany({
+        where: { scheduleType: "HOLIDAY", status: { not: "CANCELLED" } },
+      });
+      if (sessions.some(s => s.scheduleType !== "CLASS" || !occursOnDateKey(s, date)
+        || (closesClass(s) && closureOn(holidays, date, s.classId)))) {
+        throw new AttendanceError(400, "Select a session scheduled on this date");
+      }
+    }
+    return new Map(sessions.map(session => [session.id, session]));
+  };
+
+  const requireAttendanceClass = async (db: Prisma.TransactionClient, userId: string, classId: string) => {
+    const [assignment] = await db.$queryRaw<{ classId: string }[]>`
+      SELECT c."classId" FROM "ClassTeacher" c JOIN "Teacher" t ON c."teacherId" = t.id
+      WHERE c."classId" = ${classId} AND t."userId" = ${userId} FOR SHARE
+    `;
+    if (!assignment) {
+      throw new AttendanceError(403, "You can only access attendance for your assigned classes");
+    }
+  };
+
+  const attendanceQuery = z.object({
+    classId: reqStr.optional(), timetableEntryId: reqStr.optional(), date: reqStr.refine(isDateKey),
+  }).refine(query => query.classId || query.timetableEntryId);
+
+  const attendanceDay = (date: string) => {
+    const bounds = reportDates(undefined, date, date);
+    if (!bounds) throw new AttendanceError(400, "Select a valid attendance date");
+    return bounds;
+  };
+
+  const markKey = (studentId: string, classId: string, timetableEntryId: string | null) =>
+    JSON.stringify([studentId, classId, timetableEntryId]);
+
+  const markDates = (marks: { studentId: string; classId: string; timetableEntryId: string | null; date: Date }[]) => {
+    const dates = new Map<string, Date>();
+    for (const mark of marks) {
+      const key = markKey(mark.studentId, mark.classId, mark.timetableEntryId);
+      if (dates.has(key)) throw new AttendanceError(409, "There are duplicate attendance records for this date. Ask an administrator to review them.");
+      dates.set(key, mark.date);
+    }
+    return dates;
+  };
+
   app.get("/api/attendance", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    // Only teachers can fetch attendance for recording
-    if (jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden: Only teachers can access attendance data" });
+    const user = (req as any).user as JwtPayload;
+    if (user.role !== "TEACHER") {
+      res.status(403).json({ error: "Only teachers can access attendance data" });
       return;
     }
-    const { classId, date, timetableEntryId } = req.query as { classId?: string; date?: string; timetableEntryId?: string };
-
-    // Support both class-based and session-based attendance
-    if ((!classId && !timetableEntryId) || !date) {
-      res.status(400).json({ error: "date and either classId or timetableEntryId are required" });
+    const parsed = attendanceQuery.safeParse(req.query);
+    if (!parsed.success) {
+      res.status(400).json({ error: "Select a class or session and a valid date in YYYY-MM-DD format" });
       return;
     }
-
     try {
-      const parsedDate = new Date(date);
-      const startOfDay = new Date(parsedDate.setUTCHours(0, 0, 0, 0));
-
-      // Session-based attendance
-      if (timetableEntryId) {
-        // Validate teacher is assigned to this session
-        const timetableEntry = await prisma.timetableEntry.findUnique({
-          where: { id: timetableEntryId },
-          select: { id: true, teacherId: true, substituteTeacherId: true, classId: true, subjectId: true, status: true }
-        });
-
-        if (!timetableEntry) {
-          res.status(404).json({ error: "Timetable entry not found" });
-          return;
-        }
-
-        // Check if session is cancelled
-        if (timetableEntry.status === "CANCELLED") {
-          res.status(400).json({ error: "Cannot record attendance for cancelled sessions" });
-          return;
-        }
-
-        // Validate teacher is assigned to this session (either as main teacher or substitute)
-        const teacherUserId = await prisma.teacher.findUnique({
-          where: { userId: jwtUser.userId },
-          select: { id: true }
-        });
-
-        if (!teacherUserId) {
-          res.status(403).json({ error: "Forbidden: Teacher record not found" });
-          return;
-        }
-
-        const isTeacherAssigned = timetableEntry.teacherId === teacherUserId.id ||
-                                   timetableEntry.substituteTeacherId === teacherUserId.id;
-
-        if (!isTeacherAssigned) {
-          res.status(403).json({ error: "Forbidden: You can only view attendance for sessions you teach" });
-          return;
-        }
-
-        const attendances = await prisma.attendance.findMany({
-          where: {
-            timetableEntryId,
-            date: startOfDay,
-          },
-          include: {
-            student: {
-              include: { user: true }
-            }
-          }
-        });
-        res.json({ type: "session", timetableEntry, attendances });
-        return;
-      }
-
-      // Class-based attendance (existing behavior)
-      if (classId) {
-        // Validate teacher is assigned to this class
-        const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
-        if (!teacherClassIds.includes(classId)) {
-          res.status(403).json({ error: "Forbidden: You can only view attendance for your assigned classes" });
-          return;
-        }
-
-        const attendances = await prisma.attendance.findMany({
-          where: {
-            classId,
-            date: startOfDay,
-            timetableEntryId: null,  // Only class-based records
-          },
-          include: {
-            student: {
-              include: { user: true }
-            }
-          }
-        });
-        res.json({ type: "class", attendances });
-      }
+      const { classId, date, timetableEntryId } = parsed.data;
+      const entry = timetableEntryId
+        ? (await attendanceSessions(prisma, user.userId, [timetableEntryId])).get(timetableEntryId)
+        : null;
+      if (entry && classId && entry.classId !== classId) throw new AttendanceError(400, "Class does not match the session");
+      if (!entry) await requireAttendanceClass(prisma, user.userId, classId!);
+      const attendances = await prisma.attendance.findMany({
+        where: { classId: entry?.classId ?? classId, timetableEntryId: timetableEntryId ?? null, date: attendanceDay(date) },
+        include: {
+          student: { select: {
+            id: true, studentCode: true, preferredName: true,
+            user: { select: { firstName: true, lastName: true } },
+          } },
+        },
+      });
+      markDates(attendances);
+      res.json(entry ? { type: "session", timetableEntry: entry, attendances } : { type: "class", attendances });
     } catch (err) {
-      logger.error("Error fetching attendance:", err);
-      res.status(500).json({ error: "Internal Server Error" });
+      attendanceFailure(res, err);
     }
   });
 
-  app.post("/api/attendance", authMiddleware, validate(schemas.attendance), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    // Only teachers can record attendance - admins should not take attendance
-    if (jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden: Only teachers can record attendance" });
-      return;
-    }
-    const { classId, date, records, timetableEntryId, subjectId } = req.body as {
-      classId: string;
-      date: string;
-      timetableEntryId?: string;
-      subjectId?: string;
-      records: Array<{ studentId: string; status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED"; remarks?: string }>;
-    };
+  type AttendanceBatch = {
+    classId: string;
+    timetableEntryId: string | null;
+    subjectId: string | null;
+    subjectName: string | null;
+    records: z.infer<typeof attendanceRecords>;
+  };
 
-    if (!classId || !date || !records || !Array.isArray(records)) {
-      res.status(400).json({ error: "classId, date, and records array are required" });
-      return;
-    }
+  const saveAttendanceBatch = (
+    tx: Prisma.TransactionClient, batch: AttendanceBatch, date: Date, userId: string, existing: Map<string, Date>,
+  ) => {
+    const { classId, subjectId, timetableEntryId, records } = batch;
+    const target = timetableEntryId
+      ? Prisma.sql`("studentId", "classId", "date", "timetableEntryId") WHERE "timetableEntryId" IS NOT NULL`
+      : Prisma.sql`("studentId", "classId", "date") WHERE "timetableEntryId" IS NULL`;
+    const values = [...records].sort((a, b) => a.studentId.localeCompare(b.studentId)).map(record => Prisma.sql`(
+      ${crypto.randomUUID()}, ${record.studentId}, ${classId},
+      ${existing.get(markKey(record.studentId, classId, timetableEntryId)) ?? date}, ${timetableEntryId}, ${subjectId},
+      ${record.status}::"AttendanceStatus", ${record.remarks?.slice(0, 500) || null}, ${userId}, CURRENT_TIMESTAMP
+    )`);
+    return tx.$executeRaw`
+      INSERT INTO "Attendance" (
+        "id", "studentId", "classId", "date", "timetableEntryId", "subjectId",
+        "status", "remarks", "recordedById", "updatedAt"
+      )
+      VALUES ${Prisma.join(values)}
+      ON CONFLICT ${target} DO UPDATE SET
+        "status" = EXCLUDED."status", "remarks" = EXCLUDED."remarks",
+        "recordedById" = EXCLUDED."recordedById", "updatedAt" = CURRENT_TIMESTAMP
+      WHERE "Attendance"."timetableEntryId" IS NOT DISTINCT FROM EXCLUDED."timetableEntryId"
+    `;
+  };
 
-    // Validate date is not in the future
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const parsedDate = new Date(date);
-    const attendanceDate = new Date(parsedDate);
-    attendanceDate.setHours(0, 0, 0, 0);
+  type AttendanceInput = z.infer<typeof schemas.attendance> | z.infer<typeof schemas.bulkAttendance>;
 
-    if (attendanceDate > today) {
-      res.status(400).json({ error: "Cannot mark attendance for future dates" });
-      return;
-    }
-
-    // Normalize to UTC midnight of the submitted calendar date (must match the
-    // GET /api/attendance query key; mutating the locally-truncated date here
-    // shifted records to the previous UTC day for timezones east of UTC).
-    const startOfDay = new Date(new Date(date).setUTCHours(0, 0, 0, 0));
-
-    // ── Session-based attendance ───────────────────────────────────────────────
-    if (timetableEntryId) {
-      // Validate teacher is assigned to this session
-      const timetableEntry = await prisma.timetableEntry.findUnique({
-        where: { id: timetableEntryId },
-        select: {
-          id: true,
-          teacherId: true,
-          substituteTeacherId: true,
-          classId: true,
-          subjectId: true,
-          status: true,
-          dayOfWeek: true,
-          startTime: true,
-          endTime: true
+  const persistAttendance = (userId: string, input: AttendanceInput) =>
+    prisma.$transaction(async tx => {
+      const { date } = input;
+      const batches: AttendanceBatch[] = [];
+      if ("sessionRecords" in input || input.timetableEntryId) {
+        const requests = "sessionRecords" in input ? input.sessionRecords : [input];
+        const sessions = await attendanceSessions(tx, userId, requests.map(item => item.timetableEntryId!), date);
+        for (const item of requests) {
+          const session = sessions.get(item.timetableEntryId!)!;
+          if ("classId" in input && session.classId !== input.classId) {
+            throw new AttendanceError(400, "Class does not match the session");
+          }
+          batches.push({
+            classId: session.classId!, timetableEntryId: session.id, subjectId: session.subjectId,
+            subjectName: session.subjectName, records: item.records,
+          });
         }
-      });
-
-      if (!timetableEntry) {
-        res.status(404).json({ error: "Timetable entry not found" });
-        return;
-      }
-
-      // Check if session is cancelled
-      if (timetableEntry.status === "CANCELLED") {
-        res.status(400).json({ error: "Cannot record attendance for cancelled sessions" });
-        return;
-      }
-
-      // Verify classId matches
-      if (timetableEntry.classId !== classId) {
-        res.status(400).json({ error: "classId does not match the timetable entry" });
-        return;
-      }
-
-      // Validate teacher is assigned to this session
-      const teacherRecord = await prisma.teacher.findUnique({
-        where: { userId: jwtUser.userId },
-        select: { id: true }
-      });
-
-      if (!teacherRecord) {
-        res.status(403).json({ error: "Forbidden: Teacher record not found" });
-        return;
-      }
-
-      const isTeacherAssigned = timetableEntry.teacherId === teacherRecord.id ||
-                                 timetableEntry.substituteTeacherId === teacherRecord.id;
-
-      if (!isTeacherAssigned) {
-        res.status(403).json({ error: "Forbidden: You can only record attendance for sessions you teach" });
-        return;
-      }
-
-      // Validate all students are enrolled in this class
-      const classStudents = await prisma.student.findMany({
-        where: { classId },
-        select: { id: true }
-      });
-      const classStudentIds = new Set(classStudents.map((s) => s.id));
-      const invalidStudents = records.filter((rec) => !classStudentIds.has(rec.studentId));
-      if (invalidStudents.length > 0) {
-        res.status(400).json({
-          error: "Invalid students",
-          details: `${invalidStudents.map((r) => r.studentId).join(", ")} are not enrolled in this class`
+      } else {
+        await requireAttendanceClass(tx, userId, input.classId);
+        batches.push({
+          classId: input.classId, timetableEntryId: null, subjectId: null, subjectName: null, records: input.records,
         });
-        return;
       }
+      const records = batches.flatMap(batch => batch.records);
+      const studentIds = [...new Set(records.map(record => record.studentId))];
+      const roster = await tx.$queryRaw<{ id: string; classId: string | null }[]>`
+        SELECT id, "classId" FROM "Student"
+        WHERE id IN (${Prisma.join(studentIds)}) AND status IS DISTINCT FROM 'DROPPED'
+        ORDER BY id FOR SHARE
+      `;
+      const studentClasses = new Map(roster.map(student => [student.id, student.classId]));
+      if (batches.some(batch => batch.records.some(record => studentClasses.get(record.studentId) !== batch.classId))) {
+        throw new AttendanceError(400, "Every student must be enrolled in the selected class");
+      }
+      const existing = markDates(await tx.attendance.findMany({
+        where: {
+          date: attendanceDay(date),
+          OR: batches.map(batch => ({
+            classId: batch.classId, timetableEntryId: batch.timetableEntryId, studentId: { in: batch.records.map(record => record.studentId) },
+          })),
+        },
+        select: { date: true, studentId: true, classId: true, timetableEntryId: true },
+      }));
+      const ordered = [...batches].sort((a, b) => (a.timetableEntryId ?? "").localeCompare(b.timetableEntryId ?? ""));
+      for (const batch of ordered) {
+        const saved = await saveAttendanceBatch(tx, batch, new Date(date), userId, existing);
+        if (saved !== batch.records.length) throw new AttendanceError(409, "Attendance conflict. No records were saved.");
+      }
+      return { batches, records, studentIds };
+    });
 
-      try {
-        // For session-based attendance, we need to handle upsert differently
-        // since we can't use the class-based unique constraint
-        // Use Promise.all since operations are independent
-        const results = await Promise.all(
-          records.map(async (rec) => {
-            // First, try to find existing attendance for this student+session+date
-            const existing = await prisma.attendance.findFirst({
-              where: {
-                studentId: rec.studentId,
-                timetableEntryId,
-                date: startOfDay
-              }
-            });
-
-            if (existing) {
-              // Update existing
-              return await prisma.attendance.update({
-                where: { id: existing.id },
-                data: {
-                  status: rec.status,
-                  remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-                  recordedById: jwtUser.userId,
-                }
-              });
-            } else {
-              // Create new
-              return await prisma.attendance.create({
-                data: {
-                  studentId: rec.studentId,
-                  classId,
-                  date: startOfDay,
-                  status: rec.status,
-                  remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-                  recordedById: jwtUser.userId,
-                  timetableEntryId,
-                  subjectId: timetableEntry.subjectId, // Use subjectId from timetable entry
-                }
-              });
-            }
-          })
-        );
-
+  const recordAttendance = async (req: express.Request, res: express.Response) => {
+    const user = (req as any).user as JwtPayload;
+    if (user.role !== "TEACHER") {
+      res.status(403).json({ error: "Only teachers can record attendance" });
+      return;
+    }
+    const input = req.body as AttendanceInput;
+    const { date } = input;
+    try {
+      const { batches, records, studentIds } = await persistAttendance(user.userId, input);
+      for (const { timetableEntryId, classId } of batches) {
+        const target = timetableEntryId ? "session " + timetableEntryId : "class " + classId;
         await createAuditLog(
-          jwtUser.userId,
-          jwtUser.email,
-          "STATUS_CHANGE",
-          "SESSION_ATTENDANCE",
-          timetableEntryId,
-          `Session attendance recorded for timetable entry ${timetableEntryId} on ${date}.`,
-          req.ip,
-          req.headers["user-agent"] || null,
-          "SUCCESS"
-        );
-
-        // Check badges for all students with recorded attendance
-        for (const rec of records) {
-          checkAndAwardBadges(rec.studentId, 'ATTENDANCE').catch(err =>
-            logger.error(`Error checking badges for student ${rec.studentId}:`, err)
-          );
-        }
-
-        notifyFamiliesOfAbsences(prisma, records, String(date).slice(0, 10)).catch((err) => logger.error("Family absence alerts failed:", err));
-        res.json({ success: true, count: results.length, type: "session", timetableEntryId });
-        return;
-      } catch (err) {
-        logger.error("Error saving session attendance:", err);
-        res.status(500).json({ error: "Internal Server Error" });
-        return;
-      }
-    }
-
-    // ── Class-based attendance (existing behavior) ───────────────────────────────
-    // Validate teacher is assigned to this class
-    const teacherClassIds = await getTeacherClassIds(jwtUser.userId);
-    if (!teacherClassIds.includes(classId)) {
-      res.status(403).json({ error: "Forbidden: You can only record attendance for your assigned classes" });
-      return;
-    }
-
-    // Validate all students are enrolled in this class
-    const classStudents = await prisma.student.findMany({
-      where: { classId },
-      select: { id: true }
-    });
-    const classStudentIds = new Set(classStudents.map((s) => s.id));
-    const invalidStudents = records.filter((rec) => !classStudentIds.has(rec.studentId));
-    if (invalidStudents.length > 0) {
-      res.status(400).json({
-        error: "Invalid students",
-        details: `${invalidStudents.map((r) => r.studentId).join(", ")} are not enrolled in this class`
-      });
-      return;
-    }
-
-    try {
-      const results = await prisma.$transaction(
-        records.map((rec) =>
-          prisma.attendance.upsert({
-            where: {
-              studentId_classId_date: {
-                studentId: rec.studentId,
-                classId,
-                date: startOfDay,
-              }
-            },
-            update: {
-              status: rec.status,
-              remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-              recordedById: jwtUser.userId,
-            },
-            create: {
-              studentId: rec.studentId,
-              classId,
-              date: startOfDay,
-              status: rec.status,
-              remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-              recordedById: jwtUser.userId,
-            }
-          })
-        )
-      );
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "STATUS_CHANGE",
-        "ATTENDANCE",
-        classId,
-        `Attendance recorded for class ${classId} on ${date}.`,
-        req.ip,
-        req.headers["user-agent"] || null,
-        "SUCCESS"
-      );
-
-      // Check badges for all students with recorded attendance
-      for (const rec of records) {
-        checkAndAwardBadges(rec.studentId, 'ATTENDANCE').catch(err =>
-          logger.error(`Error checking badges for student ${rec.studentId}:`, err)
+          user.userId, user.email, "sessionRecords" in input ? "BULK_ATTENDANCE" : "STATUS_CHANGE",
+          timetableEntryId ? "SESSION_ATTENDANCE" : "ATTENDANCE", timetableEntryId ?? classId,
+          `Attendance recorded for ${target} on ${date}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS",
         );
       }
-
-      notifyFamiliesOfAbsences(prisma, records, String(date).slice(0, 10)).catch((err) => logger.error("Family absence alerts failed:", err));
-      res.json({ success: true, count: results.length, type: "class" });
+      for (const studentId of studentIds) {
+        checkAndAwardBadges(studentId, "ATTENDANCE").catch(err =>
+          logger.error(`Error checking badges for student ${studentId}:`, err)
+        );
+      }
+      notifyFamiliesOfAbsences(prisma, records, date).catch(err => logger.error("Family absence alerts failed:", err));
+      if ("sessionRecords" in input) {
+        const results = batches.map(batch => ({
+          sessionId: batch.timetableEntryId, subjectName: batch.subjectName || "Unknown", count: batch.records.length, success: true,
+        }));
+        res.json({ success: true, sessionsProcessed: results.length, sessionsSuccessful: results.length, totalRecords: records.length, results });
+      } else {
+        const { timetableEntryId } = input;
+        res.json({ success: true, count: records.length, type: timetableEntryId ? "session" : "class", timetableEntryId });
+      }
     } catch (err) {
-      logger.error("Error saving attendance:", err);
-      res.status(500).json({ error: "Internal Server Error" });
+      attendanceFailure(res, err);
     }
-  });
+  };
 
-  // Bulk session attendance: Mark attendance for multiple sessions at once
-  app.post("/api/attendance/bulk", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden: Only teachers can record attendance" });
-      return;
-    }
-
-    const { date, sessionRecords } = req.body as {
-      date: string;
-      sessionRecords: Array<{
-        timetableEntryId: string;
-        records: Array<{ studentId: string; status: "PRESENT" | "ABSENT" | "LATE" | "EXCUSED"; remarks?: string }>;
-      }>;
-    };
-
-    if (!date || !sessionRecords || !Array.isArray(sessionRecords)) {
-      res.status(400).json({ error: "date and sessionRecords array are required" });
-      return;
-    }
-
-    if (sessionRecords.length === 0) {
-      res.status(400).json({ error: "At least one session record is required" });
-      return;
-    }
-
-    // Validate date is not in the future
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    const attendanceDate = new Date(date);
-    attendanceDate.setHours(0, 0, 0, 0);
-
-    if (attendanceDate > today) {
-      res.status(400).json({ error: "Cannot mark attendance for future dates" });
-      return;
-    }
-
-    // Normalize to UTC midnight of the submitted calendar date (see note in
-    // POST /api/attendance — keeps the storage key consistent with reads).
-    const startOfDay = new Date(new Date(date).setUTCHours(0, 0, 0, 0));
-
-    // Get teacher record
-    const teacherRecord = await prisma.teacher.findUnique({
-      where: { userId: jwtUser.userId },
-      select: { id: true }
-    });
-
-    if (!teacherRecord) {
-      res.status(403).json({ error: "Forbidden: Teacher record not found" });
-      return;
-    }
-
-    try {
-      // Validate all sessions and get their details
-      const sessionIds = sessionRecords.map(s => s.timetableEntryId);
-      const timetableEntries = await prisma.timetableEntry.findMany({
-        where: { id: { in: sessionIds } },
-        select: {
-          id: true,
-          teacherId: true,
-          substituteTeacherId: true,
-          classId: true,
-          subjectId: true,
-          subjectName: true,
-          status: true
-        }
-      });
-
-      // Check for missing or cancelled sessions
-      const missingIds = sessionIds.filter(id => !timetableEntries.find(e => e.id === id));
-      if (missingIds.length > 0) {
-        res.status(404).json({ error: "Sessions not found", details: missingIds });
-        return;
-      }
-
-      const cancelledSessions = timetableEntries.filter(e => e.status === "CANCELLED");
-      if (cancelledSessions.length > 0) {
-        res.status(400).json({ error: "Cannot record attendance for cancelled sessions", details: cancelledSessions.map(e => e.id) });
-        return;
-      }
-
-      // Validate teacher is assigned to all sessions
-      const unauthorizedSessions = timetableEntries.filter(e =>
-        e.teacherId !== teacherRecord.id && e.substituteTeacherId !== teacherRecord.id
-      );
-
-      if (unauthorizedSessions.length > 0) {
-        res.status(403).json({
-          error: "Forbidden: You can only record attendance for sessions you teach",
-          details: unauthorizedSessions.map(e => e.id)
-        });
-        return;
-      }
-
-      // Process each session
-      const results: Array<{ sessionId: string; subjectName: string; count: number; success: boolean; error?: string }> = [];
-
-      for (const sessionRecord of sessionRecords) {
-        const session = timetableEntries.find(e => e.id === sessionRecord.timetableEntryId);
-        if (!session) {
-          results.push({ sessionId: sessionRecord.timetableEntryId, subjectName: "Unknown", count: 0, success: false, error: "Session not found" });
-          continue;
-        }
-
-        try {
-          // Validate all students are enrolled in this class
-          const classStudents = await prisma.student.findMany({
-            where: { classId: session.classId },
-            select: { id: true }
-          });
-          const classStudentIds = new Set(classStudents.map((s) => s.id));
-          const invalidStudents = sessionRecord.records.filter((rec) => !classStudentIds.has(rec.studentId));
-
-          if (invalidStudents.length > 0) {
-            results.push({
-              sessionId: session.id,
-              subjectName: session.subjectName || "Unknown",
-              count: 0,
-              success: false,
-              error: `Invalid students: ${invalidStudents.map(r => r.studentId).join(", ")}`
-            });
-            continue;
-          }
-
-          // Create/update attendance records
-          const sessionResults = await Promise.all(
-            sessionRecord.records.map(async (rec) => {
-              const existing = await prisma.attendance.findFirst({
-                where: {
-                  studentId: rec.studentId,
-                  timetableEntryId: session.id,
-                  date: startOfDay
-                }
-              });
-
-              if (existing) {
-                return await prisma.attendance.update({
-                  where: { id: existing.id },
-                  data: {
-                    status: rec.status,
-                    remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-                    recordedById: jwtUser.userId,
-                  }
-                });
-              } else {
-                return await prisma.attendance.create({
-                  data: {
-                    studentId: rec.studentId,
-                    classId: session.classId,
-                    date: startOfDay,
-                    status: rec.status,
-                    remarks: rec.remarks ? rec.remarks.substring(0, 500) : null,
-                    recordedById: jwtUser.userId,
-                    timetableEntryId: session.id,
-                    subjectId: session.subjectId,
-                  }
-                });
-              }
-            })
-          );
-
-          results.push({
-            sessionId: session.id,
-            subjectName: session.subjectName || "Unknown",
-            count: sessionResults.length,
-            success: true
-          });
-
-          await createAuditLog(
-            jwtUser.userId,
-            jwtUser.email,
-            "BULK_ATTENDANCE",
-            "SESSION_ATTENDANCE",
-            session.id,
-            `Bulk attendance recorded for session ${session.id} (${session.subjectName}) on ${date}.`,
-            req.ip,
-            req.headers["user-agent"] || null,
-            "SUCCESS"
-          );
-
-        } catch (err: any) {
-          results.push({
-            sessionId: session.id,
-            subjectName: session.subjectName || "Unknown",
-            count: 0,
-            success: false,
-            error: err.message || "Unknown error"
-          });
-        }
-      }
-
-      const successCount = results.filter(r => r.success).length;
-      const totalCount = results.reduce((sum, r) => sum + r.count, 0);
-      notifyFamiliesOfAbsences(prisma, sessionRecords.flatMap((entry) => entry.records), String(date).slice(0, 10)).catch((err) => logger.error("Family absence alerts failed:", err));
-
-      res.json({
-        success: true,
-        sessionsProcessed: results.length,
-        sessionsSuccessful: successCount,
-        totalRecords: totalCount,
-        results
-      });
-
-    } catch (err: any) {
-      logger.error("Error saving bulk attendance:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
+  app.post("/api/attendance", authMiddleware, validate(schemas.attendance), recordAttendance);
+  app.post("/api/attendance/bulk", authMiddleware, validate(schemas.bulkAttendance), recordAttendance);
 
   // ── Student Success, interventions, and notifications ─────────────────────
   const ensureNotification = (input: NotificationInput) => prisma.$transaction(
@@ -7643,6 +7330,12 @@ async function startServer() {
       ? null
       : "Teachers can only change class, exam and meeting items that they teach. Ask an administrator to change school-wide dates or another teacher's schedule.";
   };
+  const canScheduleClass = async (
+    user: JwtPayload, next: { scheduleType: string; classId?: string | null },
+    previous?: { scheduleType: string; classId: string | null },
+  ) => user.role === "ADMIN" || next.scheduleType !== "CLASS"
+    || (previous?.scheduleType === "CLASS" && next.classId === previous.classId)
+    || (!!next.classId && (await getTeacherClassIds(user.userId)).includes(next.classId));
   const prepareScheduleDates = (candidate: any) => {
     const issue = checkScheduleDates(candidate);
     if (issue) return { error: `${issue.field}: ${issue.message}` };
@@ -7832,6 +7525,10 @@ async function startServer() {
         res.status(403).json({ error: denied });
         return;
       }
+      if (!await canScheduleClass(jwtUser, candidate)) {
+        res.status(403).json({ error: "Only an administrator can schedule a class outside your assignments." });
+        return;
+      }
       const activeTeacherNames = await loadActiveTimetableTeacherNames([
         candidate.teacherId,
         candidate.substituteTeacherId,
@@ -7918,6 +7615,10 @@ async function startServer() {
         res.status(403).json({ error: denied });
         return;
       }
+      if (!await canScheduleClass(jwtUser, candidate, current)) {
+        res.status(403).json({ error: "Only an administrator can schedule a class outside your assignments." });
+        return;
+      }
       if (["CLASS", "EXAM"].includes(candidate.scheduleType) && (!candidate.classId || !candidate.subjectId)) {
         res.status(400).json({ error: "classId and subjectId are required for class and exam schedules" });
         return;
@@ -7952,6 +7653,18 @@ async function startServer() {
         return;
       }
       const entry = await prisma.$transaction(async (tx) => {
+        if (req.body.classId !== undefined || req.body.subjectId !== undefined) {
+          const [stored] = await tx.$queryRaw<{ classId: string | null; subjectId: string | null }[]>`
+            SELECT "classId", "subjectId" FROM "TimetableEntry" WHERE id = ${id} FOR UPDATE
+          `;
+          const changed = stored && (
+            (req.body.classId !== undefined && req.body.classId !== stored.classId) ||
+            (req.body.subjectId !== undefined && req.body.subjectId !== stored.subjectId)
+          );
+          if (changed && await tx.attendance.findFirst({ where: { timetableEntryId: id }, select: { id: true } })) {
+            throw new AttendanceError(409, "This session has attendance records. Create a new session to change the class or subject.");
+          }
+        }
         const entry = await tx.timetableEntry.update({
           where: { id },
           data: {
@@ -7989,6 +7702,7 @@ async function startServer() {
       );
       res.json(entry);
     } catch (err: any) {
+      if (err instanceof AttendanceError) return attendanceFailure(res, err);
       logger.error("Error updating timetable entry:", err);
       if (err.code === "P2025") {
         res.status(404).json({ error: "Timetable entry not found" });
@@ -8114,6 +7828,10 @@ async function startServer() {
       res.json({ message: "Timetable entry deleted successfully" });
     } catch (err: any) {
       logger.error("Error deleting timetable entry:", err);
+      if (err.code === "P2003") {
+        res.status(409).json({ error: "This session has attendance records. Set an end date to stop future sessions and keep its history." });
+        return;
+      }
       if (err.code === "P2025") {
         res.status(404).json({ error: "Timetable entry not found" });
         return;
@@ -11223,25 +10941,38 @@ async function startServer() {
   });
 
   app.get("/api/teacher/roster", authMiddleware, teacherOnly, async (req, res) => {
-    const { classId } = req.query as { classId?: string };
-    if (!classId) { res.status(400).json({ error: "classId is required" }); return; }
+    const { classId, timetableEntryId, date } = req.query;
+    if (typeof classId !== "string" || !classId.trim()) { res.status(400).json({ error: "classId is required" }); return; }
     try {
-      if (!(await canAccessTeacherClass(req, classId))) {
+      const user = (req as any).user as JwtPayload;
+      if (timetableEntryId !== undefined && user.role === "TEACHER") {
+        if (typeof timetableEntryId !== "string" || !timetableEntryId.trim() || !isDateKey(date)) {
+          throw new AttendanceError(400, "Select a session and a valid date in YYYY-MM-DD format");
+        }
+        const sessions = await attendanceSessions(prisma, user.userId, [timetableEntryId], date);
+        if (sessions.get(timetableEntryId)?.classId !== classId) throw new AttendanceError(400, "Class does not match the session");
+      } else if (!(await canAccessTeacherClass(req, classId))) {
         res.status(403).json({ error: "Forbidden" });
         return;
       }
       // Exclude students who've left the school so they don't show up for
       // attendance marking; ON_LEAVE/GRADUATED/unset still count as roster.
       const students = await prisma.student.findMany({
-        where: { classId, status: { not: "DROPPED" } }, include: { user: true }, orderBy: { studentCode: "asc" },
+        where: { classId, OR: [{ status: null }, { status: { not: "DROPPED" } }] },
+        select: {
+          id: true, studentCode: true, preferredName: true, profilePhotoUrl: true,
+          user: { select: { firstName: true, lastName: true, profilePhotoUrl: true } },
+        },
+        orderBy: { studentCode: "asc" },
       });
       res.json(students.map((s) => ({
         id: s.id,
-        name: fullName(s.user),
+        name: s.user ? fullName(s.user) : s.preferredName?.trim() || s.studentCode,
         studentId: s.studentCode,
         photo: s.profilePhotoUrl || s.user?.profilePhotoUrl || null,
       })));
     } catch (err) {
+      if (err instanceof AttendanceError) return attendanceFailure(res, err);
       logger.error("Error building roster:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
