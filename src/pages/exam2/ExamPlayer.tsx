@@ -95,9 +95,14 @@ const CHIP_COLORS = [
 // Written-answer types always render a free-text box (never multiple choice),
 // even if stray options exist on the record.
 const TEXT_ANSWER_TYPES = ['SHORT_ANSWER', 'ESSAY', 'WRITTEN', 'EXTENDED'];
+const SUBMITTED_STATES = ['SUBMITTED', 'AUTO_SUBMITTED', 'PENDING_GRADING', 'FINALIZED', 'RELEASED'];
 
 export default function ExamPlayer() {
   const { attemptId } = useParams();
+  return <AttemptPlayer key={attemptId} attemptId={attemptId} />;
+}
+
+function AttemptPlayer({ attemptId }: { attemptId: string }) {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [questions, setQuestions] = useState<Q[]>([]);
@@ -109,7 +114,10 @@ export default function ExamPlayer() {
   const [savedAt, setSavedAt] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [submissionFailed, setSubmissionFailed] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const loadRequest = useRef<AbortController | null>(null);
   const saveInFlight = useRef<Promise<boolean> | null>(null);
   const submitPending = useRef(false);
   const attemptFinished = useRef(false);
@@ -174,6 +182,7 @@ export default function ExamPlayer() {
   };
 
   const openResult = useCallback(() => {
+    if (attemptFinished.current) return;
     attemptFinished.current = true;
     dirty.current.clear();
     sessionStorage.removeItem(`exam_attempt_session_${attemptId}`);
@@ -181,31 +190,46 @@ export default function ExamPlayer() {
   }, [attemptId, navigate]);
 
   const post = useCallback(async (path: string, body?: any) => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 20000);
     try {
-    const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: body ? JSON.stringify(body) : undefined });
-    const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
-    } catch { return { ok: false, status: 0, data: { error: 'Connection lost. Your answers remain on this page. Retry when connected.' } }; }
+      const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: body ? JSON.stringify(body) : undefined, signal: controller.signal });
+      const data = await res.json();
+      if (!data || typeof data !== 'object') throw new Error();
+      return { ok: res.ok, status: res.status, data };
+    } catch {
+      return { ok: false, status: 0, data: { error: 'Connection lost. Your answers remain on this page. Retry when connected.' } };
+    } finally {
+      clearTimeout(timeout);
+    }
   }, []);
 
   // ── load / recover state ───────────────────────────────────────────────────
   const loadState = useCallback(async () => {
+    loadRequest.current?.abort();
+    const controller = new AbortController();
+    loadRequest.current = controller;
+    const timeout = setTimeout(() => controller.abort(), 20000);
     setLoadError(''); setLoading(true);
     try {
     const storedToken = attemptId ? sessionStorage.getItem(`exam_attempt_session_${attemptId}`) || '' : '';
     if (!storedToken) { setBlocked('This exam session has expired. Resume the attempt from My Exams.'); setLoading(false); return; }
     const requestStarted = performance.now();
-    const res = await fetch(`/api/attempts/${attemptId}/state`, { headers: { ...authHeaders(), 'X-Exam-Session': storedToken } });
-    const data = await res.json().catch(() => ({}));
+    const res = await fetch(`/api/attempts/${attemptId}/state`, { headers: { ...authHeaders(), 'X-Exam-Session': storedToken }, signal: controller.signal });
+    const data = await res.json();
+    if (controller !== loadRequest.current) return;
     if (!res.ok) {
       if (res.status >= 500) setLoadError(data.message || data.error || 'Could not load your exam. Please retry.');
       else setBlocked(data.message || data.error || 'Could not load attempt');
       setLoading(false); return;
     }
     if (data.autoSubmitted) { toast.info('Time expired — your attempt was submitted.'); openResult(); return; }
-    if (data.attempt?.state !== 'IN_PROGRESS') {
+    if (SUBMITTED_STATES.includes(data.attempt?.state) || data.attempt?.state === 'INVALIDATED') {
       openResult();
       return;
+    }
+    if (data.attempt?.state !== 'IN_PROGRESS' || !data.attempt.sessionToken || !Array.isArray(data.questions)) {
+      throw new Error('Incomplete exam state');
     }
     setQuestions(data.questions || []);
     setExamTitle(data.exam?.title || 'Exam');
@@ -225,10 +249,25 @@ export default function ExamPlayer() {
     essayLockAnnounced.current = false;
     setEssayStartError('');
     setLoading(false);
-    } catch { setLoadError('Could not load your exam. Check your connection and retry.'); setLoading(false); }
+    } catch {
+      if (controller === loadRequest.current) {
+        setLoadError('Could not load your exam. Check your connection and retry.');
+        setLoading(false);
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
   }, [attemptId, openResult, syncEssayTimer]);
 
-  useEffect(() => { loadState(); }, [loadState]);
+  useEffect(() => {
+    attemptFinished.current = false;
+    void loadState();
+    return () => {
+      loadRequest.current?.abort();
+      loadRequest.current = null;
+      attemptFinished.current = true;
+    };
+  }, [loadState]);
 
   // ── display countdown (re-synced by server on each save) ────────────────────
   useEffect(() => {
@@ -262,7 +301,7 @@ export default function ExamPlayer() {
       const requestStarted = performance.now();
       const { ok, status, data } = await post(`/api/attempts/${attemptId}/save`, { sessionToken, reason, answers: payload });
       setSaving(false);
-      if (ok) {
+      if (ok && data.ok === true) {
         if (data.essayTimer) syncEssayTimer(data.essayTimer, performance.now() - requestStarted);
         setSaveError('');
         for (const questionId of toSave) {
@@ -278,7 +317,7 @@ export default function ExamPlayer() {
       }
       if (status === 409 && data.error === 'SESSION_CONFLICT') { setBlocked('This attempt was opened in another window or device. This session is now read-only.'); return false; }
       if (status === 409 && data.error === 'ATTEMPT_PAUSED') { setBlocked('This attempt has been paused. Return to My Exams; an invigilator may need to resume it.'); return false; }
-      if (status === 409 && (data.error === 'TIME_EXPIRED' || data.autoSubmitted || ['SUBMITTED', 'AUTO_SUBMITTED', 'PENDING_GRADING', 'FINALIZED', 'RELEASED'].includes(data.state))) { toast.info('Your attempt has been submitted.'); openResult(); return false; }
+      if (status === 409 && (data.autoSubmitted || SUBMITTED_STATES.includes(data.state))) { toast.info('Your attempt has been submitted.'); openResult(); return false; }
       if (status === 409 && data.state === 'INVALIDATED') { setBlocked('This attempt has been voided by your teacher.'); return false; }
       setSaveError(data.error || 'Your answers could not be saved. Please retry.');
       if (reason !== 'AUTOSAVE') toast.error(data.error || 'Your answers could not be saved. Check your connection and try again.');
@@ -291,7 +330,7 @@ export default function ExamPlayer() {
 
   // autosave loop (every 8s)
   useEffect(() => {
-    if (loading || blocked || loadError) return;
+    if (loading || blocked || loadError || pausing) return;
     // Empty saves are lightweight check-ins: an idle reader stays connected,
     // receives time extensions, and notices a teacher pause or submission.
     const t = setInterval(() => {
@@ -300,7 +339,7 @@ export default function ExamPlayer() {
       void save('AUTOSAVE');
     }, 8000);
     return () => clearInterval(t);
-  }, [loading, blocked, loadError, save]);
+  }, [loading, blocked, loadError, save, pausing]);
 
   // save on unload
   useEffect(() => {
@@ -312,7 +351,7 @@ export default function ExamPlayer() {
       void fetch(`/api/attempts/${attemptId}/save`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ sessionToken, reason: 'AUTOSAVE', answers: Object.keys(answersRef.current).map((qid) => answerPayload(qid)) }),
+        body: JSON.stringify({ sessionToken, reason: 'AUTOSAVE', answers: Array.from(dirty.current, answerPayload) }),
         keepalive: true,
       }).catch(() => { /* The page may already be closing. */ });
     };
@@ -322,7 +361,13 @@ export default function ExamPlayer() {
 
   useEffect(() => { setSelectedDragItem(null); }, [idx]);
 
-  const setAnswer = (qid: string, patch: Answer) => { setAnswers((p) => ({ ...p, [qid]: { ...p[qid], ...patch } })); answerVersions.current[qid] = (answerVersions.current[qid] || 0) + 1; dirty.current.add(qid); };
+  const setAnswer = (qid: string, patch: Answer) => {
+    if (pausing || submitPending.current || attemptFinished.current) return;
+    setSubmissionFailed(false);
+    setAnswers((p) => ({ ...p, [qid]: { ...p[qid], ...patch } }));
+    answerVersions.current[qid] = (answerVersions.current[qid] || 0) + 1;
+    dirty.current.add(qid);
+  };
 
   // Move straight away and save in the background. A failed save keeps the
   // answers marked unsaved, shows the retry notice and is retried by autosave,
@@ -389,39 +434,49 @@ export default function ExamPlayer() {
   };
 
   const handlePause = async () => {
-    if (!canPause) return;
-    if (!(await save('PAUSE'))) return;
-    const { ok, data } = await post(`/api/attempts/${attemptId}/pause`, { sessionToken });
-    if (!ok) { toast.error(data.error || 'Could not pause attempt'); return; }
-    toast.success('Attempt paused. You can resume later.');
-    navigate('/exam2/resume');
+    if (!canPause || pausing || submitPending.current) return;
+    setPausing(true);
+    try {
+      if (!(await save('PAUSE'))) return;
+      const { ok, data } = await post(`/api/attempts/${attemptId}/pause`, { sessionToken });
+      if (attemptFinished.current) return;
+      if (data.autoSubmitted || SUBMITTED_STATES.includes(data.state)) { openResult(); return; }
+      if (!ok || data.state !== 'PAUSED') { toast.error(data.error || 'Could not pause attempt'); return; }
+      attemptFinished.current = true;
+      toast.success('Attempt paused. You can resume later.');
+      navigate('/exam2/resume');
+    } finally {
+      setPausing(false);
+    }
   };
 
   const handleSubmit = async (auto = false) => {
-    if (submitPending.current || attemptFinished.current) return;
+    if (pausing || submitPending.current || attemptFinished.current) return;
     submitPending.current = true;
     setSubmitting(true);
     try {
       // Submit carries the final answer snapshot atomically. A preceding save or
       // state GET can finalize an expired attempt before these answers arrive.
       if (saveInFlight.current) await saveInFlight.current;
+      if (attemptFinished.current) return;
       const finalAnswers = Object.keys(answersRef.current).map((questionId) => answerPayload(questionId));
       const { ok, data } = await post(`/api/attempts/${attemptId}/submit`, { sessionToken, answers: finalAnswers, autoSubmit: auto });
-      if (ok && data.ok === false && typeof data.remainingSeconds === 'number') {
-        setSaveError('');
+      if (auto && ok && data.ok === false && typeof data.remainingSeconds === 'number') {
+        setSubmissionFailed(false);
         timerArmed.current = data.timed !== false;
         const reconciled = timerArmed.current ? Math.max(1, data.remainingSeconds) : 0;
         countdownDeadline.current = timerArmed.current ? Date.now() + reconciled * 1000 : null;
         setRemaining(reconciled);
-      } else if (ok || ['SUBMITTED', 'AUTO_SUBMITTED', 'PENDING_GRADING', 'FINALIZED', 'RELEASED'].includes(data.state)) {
+      } else if ((ok && data.ok === true) || SUBMITTED_STATES.includes(data.state)) {
         // The final snapshot is now persisted. Result-route recovery can reload
         // the page; its unload handler must not try to save a completed exam.
         toast.success(data.autoSubmitted ? 'Time expired — your exam was submitted.' : 'Exam submitted.');
         openResult();
       } else {
-        if (data.error === 'SESSION_CONFLICT' || data.error === 'ATTEMPT_PAUSED') setBlocked(data.message || data.error);
-        setSaveError(data.error || 'Could not submit. Please retry.');
-        if (!auto) toast.error(data.error || 'Could not submit');
+        if (data.error === 'SESSION_CONFLICT' || data.state === 'PAUSED' || data.error === 'ATTEMPT_PAUSED') setBlocked(data.message || 'Resume the attempt from My Exams.');
+        if (data.state === 'INVALIDATED') setBlocked('This attempt has been voided by your teacher.');
+        setSubmissionFailed(true);
+        if (!auto) toast.error('Submission could not be confirmed. Keep the exam open and retry.');
       }
     } finally {
       submitPending.current = false;
@@ -442,12 +497,14 @@ export default function ExamPlayer() {
       } else if (data.error === 'SESSION_CONFLICT' || data.error === 'ATTEMPT_PAUSED' || data.error === 'ATTEMPT_CHANGED') {
         setBlocked(data.message || 'This attempt changed. Resume it from My Exams.');
       } else if (data.error === 'TIME_EXPIRED') {
-        void loadState();
+        timerArmed.current = true;
+        countdownDeadline.current = Date.now();
+        setRemaining(0);
       } else {
         setEssayStartError('Could not start the Extended Response clock. Check your connection and retry.');
       }
     } finally { essayStartInFlight.current = false; }
-  }, [attemptId, sessionToken, post, syncEssayTimer, loadState]);
+  }, [attemptId, sessionToken, post, syncEssayTimer]);
 
   useEffect(() => {
     if (loading || blocked || loadError || onBreak || essayIndex < 0 || idx !== essayIndex || essayStarted || essayStartError) return;
@@ -485,12 +542,12 @@ export default function ExamPlayer() {
   }, [remaining, loading]);
 
   useEffect(() => {
-    if (loading || loadError || blocked || submitting || remaining !== 0 || !timerArmed.current) return;
+    if (loading || loadError || blocked || submitting || pausing || remaining !== 0 || !timerArmed.current) return;
     // Retry a failed expiry submission without a tight request loop.
     if (Date.now() - lastAutoSubmit.current < 8000) return;
     lastAutoSubmit.current = Date.now();
     void handleSubmit(true);
-  }, [remaining, loading, loadError, blocked, submitting, timerTick]);
+  }, [remaining, loading, loadError, blocked, submitting, pausing, timerTick]);
 
   if (loading) return <div className="flex items-center justify-center py-32 text-muted-foreground"><Loader2 className="h-6 w-6 animate-spin mr-2" /> Loading exam…</div>;
   if (loadError) return <div role="alert" className="max-w-xl mx-auto space-y-4 border border-border bg-card p-6"><p>{loadError}</p><Button onClick={() => void loadState()}>Retry</Button></div>;
@@ -504,6 +561,20 @@ export default function ExamPlayer() {
   );
   if (!questions.length) return <div className="mx-auto mt-20 max-w-xl rounded-sm border border-amber-200 bg-amber-50 p-8 text-center text-amber-900 dark:bg-amber-900/10 dark:text-amber-100"><AlertTriangle className="mx-auto mb-3 h-9 w-9" /><h2 className="font-bold">No questions are available</h2><p className="mt-1 text-sm">Ask your teacher to review this exam before you continue.</p></div>;
 
+  const expired = timerArmed.current && remaining === 0;
+  const busy = submitting || pausing;
+  const answerDisabled = busy || expired;
+  const retrySubmission = submissionFailed || expired;
+  const retryNotice = (submissionFailed || saveError) && (
+    <div role="alert" className="mb-4 rounded-lg border border-destructive/40 bg-card p-4 text-sm">
+      <p>{submissionFailed ? 'Submission could not be confirmed.' : onBreak ? 'Changes could not be saved.' : saveError}</p>
+      <p className="mt-1 text-muted-foreground">Keep this page open so you can retry without losing your answers.</p>
+      <Button variant="outline" className="mt-3" disabled={saving || busy} onClick={() => retrySubmission ? void handleSubmit(expired) : void save('AUTOSAVE')}>
+        {retrySubmission ? 'Retry submission' : onBreak ? 'Retry save' : 'Retry'}
+      </Button>
+    </div>
+  );
+
   if (onBreak && breakState) {
     const breakLeft = Math.max(0, Math.ceil((breakState.endsAt - Date.now()) / 1000));
     return <section className="exam-paper ep-break" data-no-i18n>
@@ -513,7 +584,7 @@ export default function ExamPlayer() {
         <h1 id="ep-break-title">Take a short break</h1>
         <p className="ep-break-clock" aria-live="off">{clock(breakLeft)}</p>
         <p>Your questions are hidden during the break.</p>
-        {saveError && <div role="alert"><p>Changes could not be saved. Keep the exam open.</p><Button variant="outline" disabled={saving || submitting} onClick={() => void save('AUTOSAVE')}>Retry save</Button></div>}
+        {retryNotice}
         {timerArmed.current && <p className="ep-break-note">The exam clock keeps running during the break: <strong>{clock(remaining)}</strong> left for the rest of the exam.</p>}
         <Button className="mt-2" onClick={() => { const ended: BreakState = { ...breakState, endsAt: Date.now() - 1 }; setBreakState(ended); try { localStorage.setItem(breakKey, JSON.stringify(ended)); } catch { /* ignore */ } }}>Return to the exam</Button>
       </div>
@@ -710,16 +781,16 @@ export default function ExamPlayer() {
 
   return <ExamPaper
     title={examTitle} theme={examSettings.questionTheme}
-    status={saveError ? 'Changes not saved' : saving ? 'Saving…' : dirty.current.size ? 'Changes pending · saves automatically' : savedAt ? `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · saves automatically` : 'Your answers save automatically'}
+    status={submissionFailed ? 'Submission not confirmed' : saveError ? 'Changes not saved' : saving ? 'Saving…' : dirty.current.size ? 'Changes pending · saves automatically' : savedAt ? `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · saves automatically` : 'Your answers save automatically'}
     remaining={timerArmed.current ? remaining : null}
     questions={questions.map(question => ({ id: question.id, points: question.points, answered: answerIsComplete(question, answers[question.id]), partial: partialLabel(question, answers[question.id]), flagged: !!answers[question.id]?.flaggedForReview }))}
-    writtenResponse={LONG_ANSWER_TYPES.includes(q.type)} index={idx} prompt={<MathText>{q.type === 'DRAG_DROP' ? dragDisplay(q).prompt : q.text}</MathText>} passage={q.passageText ? <PassageView text={q.passageText} slots={passageSlots} disabled={submitting || (timerArmed.current && remaining === 0)} storageKey={`mrlc:exam-hl:${attemptId}:${passageHash(q.passageText)}`}
+    writtenResponse={LONG_ANSWER_TYPES.includes(q.type)} index={idx} prompt={<MathText>{q.type === 'DRAG_DROP' ? dragDisplay(q).prompt : q.text}</MathText>} passage={q.passageText ? <PassageView text={q.passageText} slots={passageSlots} disabled={answerDisabled} storageKey={`mrlc:exam-hl:${attemptId}:${passageHash(q.passageText)}`}
       onSlotChange={(questionIndex, value) => { const target = questions[questionIndex]; if (target) setAnswer(target.id, { answerText: value }); }} /> : undefined} passageKey={q.passageText || undefined} imageUrl={q.imageUrl}
     onNavigate={goTo} onFlag={() => setAnswer(q.id, { flaggedForReview: !answers[q.id]?.flaggedForReview })}
-    onSubmit={() => void handleSubmit(false)} busy={submitting} answerDisabled={submitting || (timerArmed.current && remaining === 0)}
-    tools={<>{essayStarted && !essayLocked && idx !== essayIndex && <span className="ep-essay-chip" title="Extended Response time left"><PenLine size={13} aria-hidden="true" /> Essay {clock(essayRemaining)}</span>}<Button variant="outline" size="sm" disabled={saving || submitting} onClick={() => save('AUTOSAVE')} aria-label="Save answers"><Save className="h-4 w-4 mr-1" />Save</Button>{canPause && <Button variant="outline" size="sm" disabled={saving || submitting} onClick={handlePause} aria-label="Pause exam"><Pause className="h-4 w-4 mr-1" />Pause</Button>}</>}
+    onSubmit={() => void handleSubmit(false)} busy={busy} answerDisabled={answerDisabled}
+    tools={<>{essayStarted && !essayLocked && idx !== essayIndex && <span className="ep-essay-chip" title="Extended Response time left"><PenLine size={13} aria-hidden="true" /> Essay {clock(essayRemaining)}</span>}<Button variant="outline" size="sm" disabled={saving || answerDisabled} onClick={() => save('AUTOSAVE')} aria-label="Save answers"><Save className="h-4 w-4 mr-1" />Save</Button>{canPause && <Button variant="outline" size="sm" disabled={saving || answerDisabled} onClick={handlePause} aria-label="Pause exam"><Pause className="h-4 w-4 mr-1" />Pause</Button>}</>}
     notices={<>
-      {saveError && <div role="alert" className="mb-4 rounded-lg border border-destructive/40 bg-card p-4 text-sm"><p>{saveError}</p><p className="mt-1 text-muted-foreground">Keep this page open so you can retry without losing your answers.</p><Button variant="outline" className="mt-3" disabled={saving || submitting} onClick={() => timerArmed.current && remaining === 0 ? void handleSubmit(true) : void save('AUTOSAVE')}>Retry</Button></div>}
+      {retryNotice}
       {examSettings.lockdownBrowser && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-sm border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-100">
           <div><span className="font-bold">Integrity monitoring active.</span> Focus, fullscreen, clipboard, print, and restricted shortcut events may be recorded. {securityWarnings > 0 && <span className="ml-1 font-bold">Warnings: {securityWarnings}</span>}</div>

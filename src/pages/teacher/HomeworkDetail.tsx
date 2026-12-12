@@ -1,9 +1,15 @@
-import { useEffect, useState } from "react";
-import { authHeaders } from "../../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { HomeworkFileLink } from "../../components/homework/HomeworkFileLink";
-import { Link, useNavigate, useParams } from "react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router";
 import {
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
@@ -18,12 +24,12 @@ import {
   Paperclip,
   Pencil,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -34,8 +40,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { apiGet, apiSend } from "../../lib/api";
-import { formatDateOnly, toLocalDateString } from "../../lib/dates";
+import { ApiError, apiGet, apiSend, authHeaders } from "../../lib/api";
+import { displayDeadline } from "../../lib/workDeadlines";
+import { SCHOOL_TIME_ZONE, schoolDateKey } from "../../../shared/schoolTime";
 import {
   formatHomeworkFileSize,
   isHomeworkImage,
@@ -44,9 +51,12 @@ import {
 import { homeworkCsv, homeworkReviewDraft } from "../../lib/homeworkWorkspace";
 import {
   HOMEWORK_MAX_MARKS,
+  homeworkMarksConflict,
   parseHomeworkMaxMarks,
+  parseHomeworkScore,
 } from "../../../shared/homework";
 import { HomeworkMasthead } from "../../components/homework/HomeworkWorkspace";
+import "./homeworkDetail.css";
 
 interface Submission {
   id: string;
@@ -54,10 +64,52 @@ interface Submission {
   text?: string | null;
   attachmentUrl?: string | null;
   submittedAt: string;
+  updatedAt?: string;
   status: "SUBMITTED" | "MARKED" | "REDO";
   score?: number | null;
   feedback?: string | null;
   attachments?: HomeworkUploadedFile[];
+}
+
+const rosterLabels = {
+  SUBMITTED: "Needs review",
+  REDO: "Changes requested",
+  MISSING: "Missing",
+  MARKED: "Marked",
+};
+
+type RosterStatus = keyof typeof rosterLabels;
+type Student = Detail["class"]["students"][number];
+type RosterState = {
+  classId?: string;
+  studentQuery?: string;
+  studentFilter?: RosterStatus | "all";
+};
+
+function studentName(student: Student) {
+  return (
+    `${student.user?.firstName ?? ""} ${student.user?.lastName ?? ""}`.trim() ||
+    student.studentCode
+  );
+}
+
+function assignmentRoster(data: Detail | null) {
+  const submissions = new Map(data?.submissions.map((s) => [s.studentId, s]));
+  const groups: Record<RosterStatus, Student[]> = {
+    SUBMITTED: [],
+    REDO: [],
+    MISSING: [],
+    MARKED: [],
+  };
+  for (const student of data?.class.students ?? []) {
+    groups[submissions.get(student.id)?.status ?? "MISSING"].push(student);
+  }
+  groups.SUBMITTED.sort((a, b) =>
+    submissions
+      .get(a.id)!
+      .submittedAt.localeCompare(submissions.get(b.id)!.submittedAt),
+  );
+  return { submissions, groups };
 }
 
 interface Detail {
@@ -106,28 +158,44 @@ export default function HomeworkDetail() {
   const { id, studentId: routeStudentId } = useParams();
   const reviewing = Boolean(routeStudentId);
   const navigate = useNavigate();
+  const location = useLocation();
+  const context = location.state as RosterState | null;
+  const request = useRef<AbortController | null>(null);
+  const marking = useRef(false);
   const [data, setData] = useState<Detail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [drafts, setDrafts] = useState<
-    Record<string, { score: string; feedback: string }>
-  >({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ReturnType<
+    typeof homeworkReviewDraft
+  > | null>(null);
+  const scoreField = useRef<HTMLInputElement>(null);
+  const marksField = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState<"mark" | "advance" | "redo" | null>(null);
+  const [conflict, setConflict] = useState("");
   const [subjects, setSubjects] = useState<{ id: string; name: string }[]>([]);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState<
     "status" | "sync" | "delete" | null
   >(null);
-  const [studentQuery, setStudentQuery] = useState("");
-  const [studentFilter, setStudentFilter] = useState<
-    "all" | "submitted" | "marked" | "redo" | "missing"
-  >("all");
+  const [studentQuery, setStudentQuery] = useState(context?.studentQuery ?? "");
+  const [studentFilter, setStudentFilter] = useState<RosterStatus | "all">(
+    context?.studentFilter ?? "all",
+  );
+  const rosterState = {
+    classId: context?.classId,
+    studentQuery,
+    studentFilter,
+  };
+  const { submissions, groups } = useMemo(() => assignmentRoster(data), [data]);
   const reviewStudentId = routeStudentId ?? null;
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewBlob, setPreviewBlob] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState("");
-  useEffect(() => { setPreviewUrl(null); document.getElementById('main-content')?.scrollTo(0, 0); }, [routeStudentId]);
+  useEffect(() => {
+    setPreviewUrl(null);
+    document.getElementById("main-content")?.scrollTo(0, 0);
+  }, [routeStudentId]);
   const [editForm, setEditForm] = useState({
     title: "",
     subjectId: "",
@@ -137,28 +205,44 @@ export default function HomeworkDetail() {
   });
 
   const load = () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     setLoadError("");
-    apiGet<Detail>(`/api/homework/${id}`)
-      .then(setData)
+    apiGet<Detail>(`/api/homework/${id}`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setData(result);
+      })
       .catch((e: any) => {
+        if (controller.signal.aborted) return;
         const message = e?.message || "Failed to load homework";
         setLoadError(message);
         setData(null);
         toast.error(message);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
   };
   useEffect(() => {
-    load(); /* eslint-disable-next-line */
+    load();
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
   }, [id]);
   useEffect(() => {
-    apiGet<any[]>("/api/subjects")
-      .then((d) =>
-        setSubjects((d || []).map((s: any) => ({ id: s.id, name: s.name }))),
-      )
-      .catch((e: any) => toast.error(e?.message || "Failed to load subjects"));
-  }, []);
+    if (!editing) return;
+    const controller = new AbortController();
+    apiGet<typeof subjects>("/api/subjects", { signal: controller.signal })
+      .then(setSubjects)
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          toast.error(error.message || "Failed to load subjects");
+      });
+    return () => controller.abort();
+  }, [editing]);
 
   const startEdit = () => {
     if (!data) return;
@@ -172,19 +256,40 @@ export default function HomeworkDetail() {
     setEditing(true);
   };
 
+  const highestScore =
+    data?.submissions.reduce<number | null>(
+      (highest, sub) =>
+        sub.status === "MARKED" && sub.score != null
+          ? Math.max(highest ?? 0, sub.score)
+          : highest,
+      null,
+    ) ?? null;
+  const marksRequired = Boolean(data?.gradeItemId) || highestScore !== null;
+
   const saveEdit = async () => {
+    if (saving) return;
+    if (marksField.current?.validity.badInput) {
+      marksField.current.reportValidity();
+      return;
+    }
     if (!editForm.title.trim() || !editForm.dueDate) {
       toast.error("Title and due date are required");
       return;
     }
-    if (parseHomeworkMaxMarks(editForm.maxMarks) === undefined) {
+    const maxMarks = parseHomeworkMaxMarks(editForm.maxMarks);
+    if (maxMarks === undefined) {
       toast.error(
         `Max marks must be greater than 0 and no more than ${HOMEWORK_MAX_MARKS.toLocaleString()}`,
       );
       return;
     }
-    if (data?.gradeItemId && editForm.maxMarks === "") {
-      toast.error("Max marks cannot be removed after syncing to the gradebook");
+    const error = homeworkMarksConflict(
+      maxMarks,
+      highestScore,
+      Boolean(data?.gradeItemId),
+    );
+    if (error) {
+      toast.error(error);
       return;
     }
     setSaving(true);
@@ -193,77 +298,111 @@ export default function HomeworkDetail() {
         title: editForm.title,
         subjectId: editForm.subjectId || null,
         dueDate: editForm.dueDate,
-        maxMarks: editForm.maxMarks === "" ? null : editForm.maxMarks,
+        maxMarks,
         instructions: editForm.instructions || null,
       });
+      if (!request.current) return;
       toast.success("Homework updated");
       setEditing(false);
       load();
     } catch (e: any) {
-      toast.error(e.message || "Failed to update homework");
+      if (request.current)
+        toast.error(e.message || "Failed to update homework");
     } finally {
       setSaving(false);
     }
   };
 
-  const subFor = (studentId: string) =>
-    data?.submissions.find((s) => s.studentId === studentId) ?? null;
+  const subFor = (studentId: string) => submissions.get(studentId) ?? null;
+  const reviewStudents = data?.class.students ?? [];
+  const reviewIndex = reviewStudents.findIndex(
+    (student) => student.id === reviewStudentId,
+  );
+  const reviewStudent = reviewStudents[reviewIndex];
+  const reviewSubmission = reviewStudent ? subFor(reviewStudent.id) : null;
+  const reviewFiles = filesForSubmission(reviewSubmission);
+  const reviewFile =
+    reviewFiles.find((file) => file.url === previewUrl) ?? reviewFiles[0];
+  const savedDraft = homeworkReviewDraft(reviewSubmission);
+  const reviewDraft = draft ?? savedDraft;
+  const nextStudent = groups.SUBMITTED.find(
+    (student) => student.id !== reviewStudentId,
+  );
+
+  const hasChanges = Boolean(
+    draft &&
+    (draft.feedback !== savedDraft.feedback ||
+      draft.score !== savedDraft.score),
+  );
+  const canLeave = () =>
+    !marking.current &&
+    !saving &&
+    !actionBusy &&
+    (!hasChanges || confirm("Leave without saving your feedback changes?")) &&
+    (!editing || confirm("Discard your assignment edits?"));
 
   const openReview = (studentId: string) => {
-    if (reviewStudentId && drafts[reviewStudentId] && !confirm("Leave without saving your feedback changes?")) return;
-    navigate(`/teacher/homework/${id}/review/${studentId}`);
+    if (canLeave())
+      navigate(`/teacher/homework/${id}/review/${studentId}`, {
+        state: rosterState,
+      });
   };
 
-  const mark = async (
-    studentId: string,
-    status: "MARKED" | "REDO",
-    advance = false,
-  ) => {
-    const d = drafts[studentId] ?? homeworkReviewDraft(subFor(studentId));
-    const nextStudent = data?.class.students.find(
-      (student) =>
-        student.id !== studentId && subFor(student.id)?.status === "SUBMITTED",
-    );
-    if (status === "REDO" && !d.feedback.trim()) {
+  const mark = async (status: "MARKED" | "REDO", advance = false) => {
+    if (!data || !reviewStudent || marking.current || conflict) return;
+    if (status === "REDO" && (data.status !== "OPEN" || !reviewSubmission))
+      return;
+    if (status === "MARKED" && scoreField.current?.validity.badInput) {
+      scoreField.current.reportValidity();
+      return;
+    }
+    if (status === "REDO" && !reviewDraft.feedback.trim()) {
       toast.error("Add feedback explaining what the student should change");
       return;
     }
-    if (status === "MARKED" && d.score !== "") {
-      const score = Number(d.score);
-      if (!Number.isFinite(score) || score < 0) {
-        toast.error("Enter a valid score of 0 or more");
-        return;
-      }
-      if (data?.maxMarks != null && score > data.maxMarks) {
-        toast.error(`Score cannot exceed ${data.maxMarks}`);
-        return;
-      }
+    const score =
+      status === "MARKED" ? parseHomeworkScore(reviewDraft.score) : null;
+    if (score === undefined) {
+      toast.error("Enter a valid score of 0 or more");
+      return;
     }
-    setBusy(studentId);
+    if (score != null && data.maxMarks != null && score > data.maxMarks) {
+      toast.error(`Score cannot exceed ${data.maxMarks}`);
+      return;
+    }
+    marking.current = true;
+    setBusy(advance ? "advance" : status === "REDO" ? "redo" : "mark");
     try {
       await apiSend(`/api/homework/${id}/mark`, "POST", {
-        studentId,
+        studentId: reviewStudent.id,
         status,
-        score: status === "MARKED" && d.score !== "" ? Number(d.score) : null,
-        feedback: d.feedback || null,
+        score,
+        feedback: reviewDraft.feedback || null,
+        expectedSubmissionUpdatedAt: reviewSubmission?.updatedAt ?? null,
       });
-      toast.success(status === "MARKED" ? "Marked" : "Sent back for redo");
-      setDrafts((current) => {
-        const next = { ...current };
-        delete next[studentId];
-        return next;
-      });
+      if (!request.current) return;
+      toast.success(
+        advance && !nextStudent
+          ? "Review queue complete"
+          : status === "MARKED"
+            ? "Marked"
+            : "Changes requested",
+      );
+      setDraft(null);
       if (advance) {
-        if (nextStudent) navigate(`/teacher/homework/${id}/review/${nextStudent.id}`);
-        else {
-          navigate(`/teacher/homework/${id}`);
-          toast.success("Review queue complete");
-        }
-      }
-      load();
+        navigate(
+          nextStudent
+            ? `/teacher/homework/${id}/review/${nextStudent.id}`
+            : `/teacher/homework/${id}`,
+          { state: rosterState },
+        );
+      } else load();
     } catch (e: any) {
-      toast.error(e.message || "Failed to mark");
+      if (!request.current) return;
+      if (e instanceof ApiError && e.status === 409) setConflict(e.message);
+      else toast.error(e.message || "Failed to mark");
     } finally {
+      marking.current = false;
       setBusy(null);
     }
   };
@@ -275,6 +414,7 @@ export default function HomeworkDetail() {
       await apiSend(`/api/homework/${id}`, "PUT", {
         status: data.status === "CLOSED" ? "OPEN" : "CLOSED",
       });
+      if (!request.current) return;
       toast.success(
         data.status === "CLOSED"
           ? "Reopened for submissions"
@@ -295,7 +435,10 @@ export default function HomeworkDetail() {
         `/api/homework/${id}/sync-gradebook`,
         "POST",
       );
-      toast.success(`${r.count} score(s) synced to the gradebook`);
+      if (!request.current) return;
+      toast.success(
+        `${r.count} ${r.count === 1 ? "score" : "scores"} synced to the gradebook`,
+      );
       load();
     } catch (e: any) {
       toast.error(e.message || "Failed to sync");
@@ -309,45 +452,76 @@ export default function HomeworkDetail() {
     setActionBusy("delete");
     try {
       await apiSend(`/api/homework/${id}`, "DELETE");
+      if (!request.current) return;
       toast.success("Homework deleted");
-      navigate("/teacher/homework");
+      navigate("/teacher/homework", {
+        state: { classId: context?.classId },
+        replace: true,
+      });
     } catch (e: any) {
       toast.error(e.message || "Failed to delete");
       setActionBusy(null);
     }
   };
 
-  const selectedSubmission = data?.submissions.find(sub => sub.studentId === routeStudentId) ?? null;
-  const selectedFiles = filesForSubmission(selectedSubmission);
-  const selectedFile = selectedFiles.find(file => file.url === previewUrl) ?? selectedFiles[0];
   useEffect(() => {
     const controller = new AbortController();
     let objectUrl: string | null = null;
-    setPreviewBlob(null); setPreviewError("");
-    if (selectedFile) {
-      fetch(selectedFile.url, { headers: authHeaders(), signal: controller.signal }).then(async response => {
-        if (!response.ok) throw new Error('Could not load this document. Try downloading it instead.');
-        return response.blob();
-      }).then(blob => {
-        if (controller.signal.aborted) return;
-        objectUrl = URL.createObjectURL(blob); setPreviewBlob(objectUrl);
-      }).catch(error => { if (!controller.signal.aborted) setPreviewError(error.message); });
+    setPreviewBlob(null);
+    setPreviewError("");
+    if (reviewFile) {
+      fetch(reviewFile.url, {
+        headers: authHeaders(),
+        signal: controller.signal,
+        mode: "same-origin",
+      })
+        .then(async (response) => {
+          if (!response.ok)
+            throw new Error(
+              "Could not load this document. Try downloading it instead.",
+            );
+          return response.blob();
+        })
+        .then((blob) => {
+          if (controller.signal.aborted) return;
+          objectUrl = URL.createObjectURL(blob);
+          setPreviewBlob(objectUrl);
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted) setPreviewError(error.message);
+        });
     }
-    return () => { controller.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [selectedFile?.url]);
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [reviewFile?.url]);
   useEffect(() => {
-    const guard = (event: BeforeUnloadEvent) => { if (reviewStudentId && drafts[reviewStudentId]) { event.preventDefault(); event.returnValue = ''; } };
-    window.addEventListener('beforeunload', guard);
-    return () => window.removeEventListener('beforeunload', guard);
-  }, [drafts, reviewStudentId]);
+    if (!hasChanges && !editing && !busy && !saving) return;
+    const guard = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [hasChanges, editing, busy, saving]);
 
   if (loading)
-    return <p role="status" className="py-14 text-center text-sm text-muted-foreground">Loading homework…</p>;
+    return (
+      <p
+        role="status"
+        className="py-14 text-center text-sm text-muted-foreground"
+      >
+        Loading homework…
+      </p>
+    );
   if (!data)
     return (
       <div className="py-14 text-center text-sm text-muted-foreground">
         <p role="alert">{loadError || "Homework not found."}</p>
-        <Link to="/teacher/homework" className="mt-3 inline-block underline">Back to Homework</Link>
+        <Link to="/teacher/homework" className="mt-3 inline-block underline">
+          Back to Homework
+        </Link>
         {loadError && (
           <Button variant="outline" size="sm" className="mt-3" onClick={load}>
             Try again
@@ -356,51 +530,57 @@ export default function HomeworkDetail() {
       </div>
     );
 
-  const scoredCount = data.submissions.filter(
-    (s) => s.status === "MARKED" && s.score != null,
+  const firstPending = groups.SUBMITTED[0];
+  if (
+    !reviewing &&
+    new URLSearchParams(location.search).get("review") === "pending"
+  ) {
+    return (
+      <Navigate
+        to={
+          firstPending
+            ? `/teacher/homework/${id}/review/${firstPending.id}`
+            : `/teacher/homework/${id}`
+        }
+        state={rosterState}
+        replace
+      />
+    );
+  }
+
+  const scoredCount = groups.MARKED.filter(
+    (student) => subFor(student.id)?.score != null,
   ).length;
-  const submittedCount = data.submissions.filter(
-    (s) => s.status === "SUBMITTED",
-  ).length;
-  const markedCount = data.submissions.filter(
-    (s) => s.status === "MARKED",
-  ).length;
-  const redoCount = data.submissions.filter((s) => s.status === "REDO").length;
-  const filteredStudents = data.class.students.filter((student) => {
-    const submission = subFor(student.id);
-    const name =
-      `${student.user?.firstName ?? ""} ${student.user?.lastName ?? ""} ${student.studentCode}`.toLowerCase();
-    if (
-      studentQuery.trim() &&
-      !name.includes(studentQuery.trim().toLowerCase())
-    )
-      return false;
-    if (studentFilter === "missing") return !submission;
-    if (studentFilter !== "all")
-      return submission?.status.toLowerCase() === studentFilter;
-    return true;
-  });
-  const reviewStudents = data.class.students;
-  const reviewIndex = reviewStudents.findIndex(
-    (student) => student.id === reviewStudentId,
+  const statuses = Object.keys(rosterLabels) as RosterStatus[];
+  const query = studentQuery.trim().toLowerCase();
+  const visibleGroups = statuses
+    .filter((status) => studentFilter === "all" || status === studentFilter)
+    .map((status) => ({
+      status,
+      students: query
+        ? groups[status].filter((student) =>
+            `${studentName(student)} ${student.studentCode}`
+              .toLowerCase()
+              .includes(query),
+          )
+        : groups[status],
+    }))
+    .filter(({ students }) => students.length > 0);
+  const visibleCount = visibleGroups.reduce(
+    (sum, group) => sum + group.students.length,
+    0,
   );
-  const reviewStudent = reviewIndex >= 0 ? reviewStudents[reviewIndex] : null;
-  const reviewSubmission = reviewStudent ? subFor(reviewStudent.id) : null;
-  const reviewFiles = filesForSubmission(reviewSubmission);
-  const reviewFile =
-    reviewFiles.find((file) => file.url === previewUrl) ??
-    reviewFiles[0] ??
-    null;
-  const reviewDraft = reviewStudent
-    ? (drafts[reviewStudent.id] ?? {
-        score:
-          reviewSubmission?.score != null ? String(reviewSubmission.score) : "",
-        feedback: reviewSubmission?.feedback ?? "",
-      })
-    : { score: "", feedback: "" };
+  const pendingCount = groups.SUBMITTED.length;
+  const queueAction =
+    Boolean(nextStudent) || reviewSubmission?.status === "SUBMITTED";
+  const readOnly = busy !== null || Boolean(conflict);
+  const closed = data.status !== "OPEN";
+  const backState = reviewing ? rosterState : { classId: context?.classId };
+  const assignmentPath = `/teacher/homework/${id}`;
+  const editLocked = saving || actionBusy !== null;
 
   const moveReview = (direction: -1 | 1) => {
-    if (!reviewStudents.length) return;
+    if (busy || !reviewStudents.length) return;
     const nextIndex =
       reviewIndex < 0
         ? 0
@@ -417,13 +597,27 @@ export default function HomeworkDetail() {
           size="sm"
           className="-ml-3 mb-2 text-muted-foreground"
           role="link"
-          render={<Link to={reviewing ? `/teacher/homework/${id}` : "/teacher/homework"} onClick={event => { if (reviewStudentId && drafts[reviewStudentId] && !confirm('Leave without saving feedback changes?')) event.preventDefault(); }} />}
+          disabled={editLocked || busy !== null}
+          render={
+            <Link
+              to={reviewing ? assignmentPath : "/teacher/homework"}
+              state={backState}
+              onClick={(event) => {
+                if (!canLeave()) event.preventDefault();
+              }}
+            />
+          }
           nativeButton={false}
         >
-          <ArrowLeft className="mr-2 h-4 w-4" /> {reviewing ? "Back to assignment" : "All Homework"}
+          <ArrowLeft className="mr-2 h-4 w-4" />{" "}
+          {reviewing ? "Back to assignment" : "All Homework"}
         </Button>
         {editing ? (
-          <div className="space-y-4 rounded-sm border border-border bg-card p-5 shadow-sm">
+          <fieldset
+            disabled={saving}
+            className="min-w-0 space-y-4 rounded-lg border border-border bg-card p-5"
+          >
+            <h1 className="text-lg font-semibold">Edit assignment</h1>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div className="space-y-2 md:col-span-2">
                 <Label htmlFor="edit-homework-title">Title *</Label>
@@ -439,6 +633,7 @@ export default function HomeworkDetail() {
               <div className="space-y-2">
                 <Label htmlFor="edit-homework-subject">Subject</Label>
                 <Select
+                  disabled={saving}
                   value={editForm.subjectId || "none"}
                   onValueChange={(v) =>
                     setEditForm({
@@ -475,13 +670,17 @@ export default function HomeworkDetail() {
                 <Label htmlFor="edit-homework-marks">
                   Max marks{" "}
                   <span className="text-xs text-muted-foreground">
-                    (leave blank for check-off only)
+                    {marksRequired
+                      ? "(required)"
+                      : "(leave blank for check-off only)"}
                   </span>
                 </Label>
                 <Input
+                  ref={marksField}
                   id="edit-homework-marks"
                   type="number"
-                  min="1"
+                  required={marksRequired}
+                  min={highestScore ?? 0}
                   max={HOMEWORK_MAX_MARKS}
                   step="any"
                   value={editForm.maxMarks}
@@ -490,9 +689,11 @@ export default function HomeworkDetail() {
                   }
                   placeholder="e.g. 20"
                 />
-                {data.gradeItemId && (
+                {marksRequired && (
                   <p className="text-xs text-muted-foreground">
-                    Required because this homework is linked to the gradebook.
+                    {highestScore !== null
+                      ? `Keep the maximum at or above the highest recorded score (${highestScore}).`
+                      : "This assignment is linked to the gradebook."}
                   </p>
                 )}
               </div>
@@ -522,36 +723,44 @@ export default function HomeworkDetail() {
                 {saving ? "Saving…" : "Save changes"}
               </Button>
             </div>
-          </div>
+          </fieldset>
         ) : (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 flex-auto">
               <HomeworkMasthead
-                audience={reviewing ? "Submission review" : "Assignment overview"}
                 title={data.title}
-                description={
-                  data.status === "CLOSED"
-                    ? "Closed to new submissions. You can still review and return feedback."
-                    : "Review submitted work and return private feedback to your students."
-                }
+                description={[
+                  data.class.name,
+                  data.subject?.name,
+                  `Due ${displayDeadline(data.dueDate)}`,
+                  data.maxMarks != null
+                    ? `${data.maxMarks} marks`
+                    : "Check-off only",
+                  closed ? "Closed to submissions" : "Open",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               />
-              <p className="mt-1 text-sm text-muted-foreground">
-                {data.class.name}
-                {data.subject ? ` · ${data.subject.name}` : ""} · due{" "}
-                {formatDateOnly(data.dueDate)}
-                {data.maxMarks != null
-                  ? ` · out of ${data.maxMarks}`
-                  : " · check-off (no marks)"}
-              </p>
-              {!reviewing && data.instructions && (
-                <details className="hw-brief"><summary>Assignment instructions</summary><p>{data.instructions}</p></details>
+              {data.instructions && (
+                <details className="hw-brief">
+                  <summary>Assignment instructions</summary>
+                  <p>{data.instructions}</p>
+                </details>
               )}
               {data.attachmentUrl && (
                 <HomeworkFileLink
                   href={data.attachmentUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 text-sm text-aubergine-600 underline"
+                  className="mt-2 inline-flex items-center gap-1 text-sm text-primary underline"
+                  onClick={(event) => {
+                    if (
+                      (data.attachmentUrl?.startsWith("/news/") ||
+                        data.attachmentUrl?.startsWith("/elibrary/")) &&
+                      !canLeave()
+                    )
+                      event.preventDefault();
+                  }}
                 >
                   {data.attachmentUrl.startsWith("/news/") ? (
                     <>
@@ -569,175 +778,311 @@ export default function HomeworkDetail() {
                 </HomeworkFileLink>
               )}
             </div>
-            {!reviewing && <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={startEdit}
-                disabled={actionBusy !== null}
-              >
-                <Pencil className="mr-2 h-4 w-4" /> Edit
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={toggleClosed}
-                disabled={actionBusy !== null}
-              >
-                {data.status === "CLOSED" ? (
-                  <>
-                    <LockOpen className="mr-2 h-4 w-4" /> Reopen
-                  </>
-                ) : (
-                  <>
-                    <Lock className="mr-2 h-4 w-4" /> Close
-                  </>
-                )}
-              </Button>
-              {data.maxMarks != null && (
+            {!reviewing && (
+              <div className="flex flex-wrap gap-2">
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={syncGradebook}
-                  disabled={
-                    (scoredCount === 0 && !data.gradeItemId) ||
-                    actionBusy !== null
-                  }
-                  title={
-                    scoredCount === 0 && !data.gradeItemId
-                      ? "Mark some submissions with scores first"
-                      : undefined
-                  }
+                  onClick={startEdit}
+                  disabled={actionBusy !== null}
                 >
-                  <ClipboardList className="mr-2 h-4 w-4" />{" "}
-                  {actionBusy === "sync"
-                    ? "Syncing…"
-                    : `Sync to Gradebook${data.gradeItemId ? " ✓" : ""}`}
+                  <Pencil className="mr-2 h-4 w-4" /> Edit
                 </Button>
-              )}
-              <Button
-                variant="outline"
-                size="sm"
-                className="text-rose-600"
-                onClick={remove}
-                disabled={actionBusy !== null}
-              >
-                <Trash2 className="mr-2 h-4 w-4" /> Delete
-              </Button>
-            </div>}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={toggleClosed}
+                  disabled={actionBusy !== null}
+                >
+                  {data.status === "CLOSED" ? (
+                    <>
+                      <LockOpen className="mr-2 h-4 w-4" /> Reopen
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="mr-2 h-4 w-4" /> Close
+                    </>
+                  )}
+                </Button>
+                {data.maxMarks != null && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={syncGradebook}
+                    disabled={
+                      (scoredCount === 0 && !data.gradeItemId) ||
+                      actionBusy !== null
+                    }
+                    title={
+                      scoredCount === 0 && !data.gradeItemId
+                        ? "Mark some submissions with scores first"
+                        : undefined
+                    }
+                  >
+                    <ClipboardList className="mr-2 h-4 w-4" />{" "}
+                    {actionBusy === "sync"
+                      ? "Syncing…"
+                      : data.gradeItemId
+                        ? "Resync gradebook"
+                        : "Sync to gradebook"}
+                  </Button>
+                )}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-destructive"
+                  onClick={remove}
+                  disabled={actionBusy !== null}
+                >
+                  <Trash2 className="mr-2 h-4 w-4" /> Delete
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </div>
 
-      {!reviewing && <>
-      <nav className="hw-status-strip" aria-label="Filter submissions">
-        {([
-          ["all", "All students", data.class.students.length],
-          ["submitted", "Needs review", submittedCount],
-          ["marked", "Marked", markedCount],
-          ["redo", "Changes requested", redoCount],
-          ["missing", "Missing", data.class.students.filter(student => !subFor(student.id)).length],
-        ] as const).map(([key, label, count]) => (
-          <button key={key} type="button" aria-pressed={studentFilter === key} onClick={() => setStudentFilter(key)}>
-            <span>{label}</span><strong>{count}</strong>
-          </button>
-        ))}
-      </nav>
-      <div className="hw-toolbar">
-        <Button
-          className="hw-primary"
-          disabled={busy !== null || !submittedCount}
-          onClick={() => {
-            const next = data.class.students.find(
-              (student) => subFor(student.id)?.status === "SUBMITTED",
-            );
-            if (next) openReview(next.id);
-          }}
-        >
-          Start review queue →
-        </Button>
-        <Button
-          variant="outline"
-          onClick={() => {
-            const csv = homeworkCsv([
-              [
-                "Student code",
-                "Student",
-                "Status",
-                "Score",
-                "Max marks",
-                "Feedback",
-                "Submitted at",
-              ],
-              ...data.class.students.map((student) => {
-                const sub = subFor(student.id);
-                return [
-                  student.studentCode,
-                  `${student.user?.firstName ?? ""} ${student.user?.lastName ?? ""}`.trim(),
-                  sub?.status ?? "MISSING",
-                  sub?.score,
-                  data.maxMarks,
-                  sub?.feedback,
-                  sub?.submittedAt,
-                ];
-              }),
-            ]);
-            const url = URL.createObjectURL(
-              new Blob([csv], { type: "text/csv;charset=utf-8" }),
-            );
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = `homework-${data.id}-marking.csv`;
-            a.click();
-            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-          }}
-        >
-          <Download className="mr-2 h-4 w-4" /> Export marking sheet
-        </Button>
-        <span className="text-xs text-muted-foreground">
-          Exports saved grades for the full class.
-        </span>
-      </div>
-
-      <div className="flex flex-col gap-3 sm:flex-row">
-        <Input
-          aria-label="Search students"
-          className="flex-1"
-          value={studentQuery}
-          onChange={(e) => setStudentQuery(e.target.value)}
-          placeholder="Search student name or code"
-        />
-        <p className="hw-roster-count" role="status">{filteredStudents.length} of {data.class.students.length} students</p>
-      </div>
-
-      </>}
-      {reviewing && !reviewStudent && <section className="hw-review p-8"><h2>Student not found</h2><p className="hw-description">This student is not in the assignment roster.</p><Link to={`/teacher/homework/${id}`}>Back to assignment</Link></section>}
+      {!reviewing && !editing && (
+        <section className="hw-roster-section" aria-label="Student submissions">
+          <div className="hw-queue-actions">
+            <div>
+              <h2 className="text-lg font-semibold">Review queue</h2>
+              <p className="text-sm text-muted-foreground">
+                {pendingCount > 0
+                  ? `${pendingCount} ${pendingCount === 1 ? "submission" : "submissions"} waiting · Oldest first`
+                  : "No submissions waiting for review."}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                title="Export saved grades for the full class"
+                onClick={() => {
+                  const csv = homeworkCsv([
+                    [
+                      "Student code",
+                      "Student",
+                      "Status",
+                      "Score",
+                      "Max marks",
+                      "Feedback",
+                      "Submitted at",
+                    ],
+                    ...data.class.students.map((student) => {
+                      const sub = subFor(student.id);
+                      return [
+                        student.studentCode,
+                        `${student.user?.firstName ?? ""} ${student.user?.lastName ?? ""}`.trim(),
+                        sub?.status ?? "MISSING",
+                        sub?.score,
+                        data.maxMarks,
+                        sub?.feedback,
+                        sub?.submittedAt,
+                      ];
+                    }),
+                  ]);
+                  const url = URL.createObjectURL(
+                    new Blob([csv], { type: "text/csv;charset=utf-8" }),
+                  );
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `homework-${data.id}-marking.csv`;
+                  a.click();
+                  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }}
+              >
+                <Download /> Export marking sheet
+              </Button>
+              {firstPending && (
+                <Button
+                  className="hw-primary"
+                  disabled={editLocked}
+                  onClick={() => openReview(firstPending.id)}
+                >
+                  Start review queue <ArrowRight />
+                </Button>
+              )}
+            </div>
+          </div>
+          <div className="hw-roster-filters">
+            <nav className="hw-status-strip" aria-label="Filter submissions">
+              {(["all", ...statuses] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={studentFilter === key}
+                  onClick={() => setStudentFilter(key)}
+                >
+                  <span>
+                    {key === "all" ? "All students" : rosterLabels[key]}
+                  </span>
+                  <strong>
+                    {key === "all"
+                      ? data.class.students.length
+                      : groups[key].length}
+                  </strong>
+                </button>
+              ))}
+            </nav>
+            <div className="relative">
+              <Search
+                aria-hidden="true"
+                className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                aria-label="Search students"
+                className="pl-9"
+                type="search"
+                value={studentQuery}
+                onChange={(e) => setStudentQuery(e.target.value)}
+                placeholder="Search by name or code"
+              />
+            </div>
+          </div>
+          <p className="sr-only" role="status">
+            {visibleCount} of {data.class.students.length} students
+          </p>
+          <div className="hw-roster">
+            {visibleGroups.map(({ status, students }) => (
+              <section key={status} aria-label={rosterLabels[status]}>
+                <div className="hw-roster-heading">
+                  <h3>
+                    {rosterLabels[status]} ({students.length})
+                  </h3>
+                  <span>Submission</span>
+                  <span>Score</span>
+                  <span>Review</span>
+                </div>
+                {students.map((student) => {
+                  const sub = subFor(student.id);
+                  const files = filesForSubmission(sub);
+                  const day = sub
+                    ? schoolDateKey(new Date(sub.submittedAt))
+                    : null;
+                  const late = day && day > data.dueDate.slice(0, 10);
+                  const attachments = files.length
+                    ? `${files.length} attachment${files.length === 1 ? "" : "s"}`
+                    : "";
+                  return (
+                    <article className="hw-roster-row" key={student.id}>
+                      <div>
+                        <h4>{studentName(student)}</h4>
+                        <small>{student.studentCode}</small>
+                      </div>
+                      <div>
+                        <p className="hw-submission-excerpt">
+                          {sub?.text ||
+                            attachments ||
+                            (sub
+                              ? "Handed in on paper"
+                              : "No online submission")}
+                        </p>
+                        {day && (
+                          <small>
+                            {displayDeadline(day)}
+                            {files.length > 0 &&
+                              sub?.text &&
+                              ` · ${attachments}`}
+                            {late && (sub?.text || files.length > 0) && (
+                              <span className="text-warning"> · Late</span>
+                            )}
+                          </small>
+                        )}
+                      </div>
+                      <div className="hw-roster-score">
+                        {sub?.score != null ? (
+                          <>
+                            <strong>{sub.score}</strong> /{" "}
+                            {data.maxMarks ?? "—"}
+                          </>
+                        ) : data.maxMarks == null ? (
+                          "Check-off"
+                        ) : (
+                          "Not scored"
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="hw-roster-action"
+                        disabled={editLocked}
+                        render={
+                          <Link
+                            to={`${assignmentPath}/review/${student.id}`}
+                            state={rosterState}
+                          />
+                        }
+                        role="link"
+                        nativeButton={false}
+                      >
+                        {sub ? (
+                          <>
+                            <Eye /> Review
+                          </>
+                        ) : (
+                          <>
+                            <Pencil /> Record paper work
+                          </>
+                        )}
+                      </Button>
+                    </article>
+                  );
+                })}
+              </section>
+            ))}
+            {!visibleCount && (
+              <div className="p-8 text-center text-sm text-muted-foreground">
+                <p>
+                  {data.class.students.length
+                    ? "No students match these filters."
+                    : "No students in this class."}
+                </p>
+                {data.class.students.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setStudentQuery("");
+                      setStudentFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+      {reviewing && !reviewStudent && (
+        <section className="hw-review p-8">
+          <h2>Student not found</h2>
+          <p className="hw-description">
+            This student is not in the assignment roster.
+          </p>
+        </section>
+      )}
       {reviewing && reviewStudent && (
         <section className="hw-review">
-          <div className="flex flex-col gap-3 border-b border-border bg-muted/50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="hw-review-header">
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-foreground">
-                  Review:{" "}
-                  {`${reviewStudent.user?.firstName ?? ""} ${reviewStudent.user?.lastName ?? ""}`.trim() ||
-                    reviewStudent.studentCode}
+              <div className="flex flex-wrap items-center gap-3">
+                <h2 className="text-lg font-semibold text-foreground">
+                  Review: {studentName(reviewStudent)}
                 </h2>
-                {reviewSubmission?.status === "SUBMITTED" && (
-                  <Badge variant="secondary">Needs review</Badge>
-                )}
-                {reviewSubmission?.status === "MARKED" && (
-                  <Badge className="bg-emerald-500 text-white">Marked</Badge>
-                )}
-                {reviewSubmission?.status === "REDO" && (
-                  <Badge className="bg-amber-500 text-white">
-                    Changes requested
-                  </Badge>
+                {reviewSubmission && (
+                  <span
+                    className={`text-sm font-semibold ${reviewSubmission.status === "MARKED" ? "text-success" : reviewSubmission.status === "REDO" ? "text-warning" : "text-primary"}`}
+                  >
+                    {rosterLabels[reviewSubmission.status]}
+                  </span>
                 )}
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {reviewStudent.studentCode} · {reviewSubmission ? `Submitted ${new Date(reviewSubmission.submittedAt).toLocaleString()}` : "No online submission · record paper work here"} ·{" "}
-                {reviewFiles.length}{" "}
-                {reviewFiles.length === 1 ? "document" : "documents"}
+                {reviewStudent.studentCode} ·{" "}
+                {reviewSubmission
+                  ? `${reviewSubmission.text || reviewFiles.length ? "Submitted" : "Recorded"} ${new Date(reviewSubmission.submittedAt).toLocaleString(undefined, { timeZone: SCHOOL_TIME_ZONE, dateStyle: "medium", timeStyle: "short" })} (MYT)`
+                  : "No online submission"}{" "}
+                · {pendingCount} pending
               </p>
             </div>
             <div className="flex items-center gap-1">
@@ -746,7 +1091,7 @@ export default function HomeworkDetail() {
                 size="sm"
                 className="h-8 w-8 p-0"
                 onClick={() => moveReview(-1)}
-                disabled={reviewStudents.length < 2}
+                disabled={busy !== null || reviewStudents.length < 2}
                 aria-label="Previous submission"
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -759,7 +1104,7 @@ export default function HomeworkDetail() {
                 size="sm"
                 className="h-8 w-8 p-0"
                 onClick={() => moveReview(1)}
-                disabled={reviewStudents.length < 2}
+                disabled={busy !== null || reviewStudents.length < 2}
                 aria-label="Next submission"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -768,8 +1113,10 @@ export default function HomeworkDetail() {
                 variant="ghost"
                 size="sm"
                 className="ml-2 h-8 w-8 p-0"
+                disabled={busy !== null}
                 onClick={() => {
-                  if (!drafts[reviewStudent.id] || confirm('Leave without saving feedback changes?')) navigate(`/teacher/homework/${id}`);
+                  if (canLeave())
+                    navigate(assignmentPath, { state: rosterState });
                 }}
                 aria-label="Close review"
               >
@@ -779,13 +1126,22 @@ export default function HomeworkDetail() {
           </div>
 
           <div className="hw-review-layout">
-            <div className="space-y-4 p-5 lg:border-r lg:border-border">
+            <div className="space-y-5">
               {reviewSubmission?.text && (
                 <div>
-                  <p className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    Student answer
-                  </p>
-                  <p className="whitespace-pre-wrap break-words rounded-lg bg-muted/50 p-3 text-sm text-foreground">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold">Student answer</h3>
+                    <button
+                      type="button"
+                      className="text-sm text-primary underline underline-offset-4"
+                      onClick={() =>
+                        document.getElementById("review-feedback")?.focus()
+                      }
+                    >
+                      Go to feedback
+                    </button>
+                  </div>
+                  <p className="max-w-[72ch] whitespace-pre-wrap text-sm leading-relaxed text-foreground">
                     {reviewSubmission?.text}
                   </p>
                 </div>
@@ -793,39 +1149,40 @@ export default function HomeworkDetail() {
 
               {reviewFiles.length > 0 ? (
                 <div className="space-y-3">
-                  <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    Submitted documents
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {reviewFiles.map((file) => (
-                      <button
-                        key={file.url}
-                        type="button"
-                        onClick={() => setPreviewUrl(file.url)}
-                        className={`flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                          reviewFile?.url === file.url
-                            ? "border-aubergine-500 bg-aubergine-50 text-aubergine-800 dark:bg-aubergine-950/30 dark:text-aubergine-200"
-                            : "border-border text-muted-foreground hover:bg-muted/50"
-                        }`}
-                      >
-                        <FileText className="h-4 w-4 shrink-0" />
-                        <span className="min-w-0">
-                          <span className="block max-w-52 truncate font-medium">
-                            {file.originalName}
-                          </span>
-                          {file.size > 0 && (
-                            <span className="text-[11px] opacity-70">
-                              {formatHomeworkFileSize(file.size)}
+                  <h3 className="font-semibold">Submitted documents</h3>
+                  {reviewFiles.length > 1 && (
+                    <div className="flex flex-wrap gap-2">
+                      {reviewFiles.map((file) => (
+                        <button
+                          key={file.url}
+                          type="button"
+                          aria-pressed={reviewFile?.url === file.url}
+                          onClick={() => setPreviewUrl(file.url)}
+                          className={`flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                            reviewFile?.url === file.url
+                              ? "border-primary bg-accent text-primary"
+                              : "border-border text-muted-foreground hover:bg-muted/50"
+                          }`}
+                        >
+                          <FileText className="h-4 w-4 shrink-0" />
+                          <span className="min-w-0">
+                            <span className="block max-w-52 truncate font-medium">
+                              {file.originalName}
                             </span>
-                          )}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
+                            {file.size > 0 && (
+                              <span className="text-xs">
+                                {formatHomeworkFileSize(file.size)}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {reviewFile && (
                     <div className="overflow-hidden rounded-sm border border-border bg-muted">
-                      <div className="flex items-center justify-between gap-3 border-b border-border bg-card px-3 py-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
                         <p className="min-w-0 truncate text-xs font-medium text-foreground">
                           {reviewFile.originalName}
                         </p>
@@ -834,6 +1191,7 @@ export default function HomeworkDetail() {
                             variant="ghost"
                             size="sm"
                             className="h-8"
+                            disabled={!previewBlob}
                             render={
                               <a
                                 href={previewBlob || undefined}
@@ -861,7 +1219,18 @@ export default function HomeworkDetail() {
                           </Button>
                         </div>
                       </div>
-                      {previewError ? <p role="alert" className="p-6 text-sm text-rose-600">{previewError}</p> : !previewBlob ? <p role="status" className="p-6 text-sm">Loading document…</p> : isHomeworkImage(reviewFile) ? (
+                      {previewError ? (
+                        <p
+                          role="alert"
+                          className="p-6 text-sm text-destructive"
+                        >
+                          {previewError}
+                        </p>
+                      ) : !previewBlob ? (
+                        <p role="status" className="p-6 text-sm">
+                          Loading document…
+                        </p>
+                      ) : isHomeworkImage(reviewFile) ? (
                         <div className="flex min-h-64 items-center justify-center p-3">
                           <img
                             src={previewBlob}
@@ -877,32 +1246,37 @@ export default function HomeworkDetail() {
                           className="h-[520px] w-full bg-white"
                         />
                       ) : (
-                        <div className="flex min-h-56 flex-col items-center justify-center gap-3 p-6 text-center">
-                          <FileText className="h-12 w-12 text-muted-foreground" />
-                          <p className="max-w-sm text-sm text-muted-foreground">
-                            This document opens in its compatible viewer. Use
-                            Open to inspect it or Download to save a copy.
-                          </p>
-                        </div>
+                        <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+                          <FileText className="size-4 shrink-0" />
+                          Open or download this file to read it.
+                        </p>
                       )}
                     </div>
                   )}
                 </div>
               ) : !reviewSubmission?.text ? (
                 <p className="rounded-lg border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                  {reviewSubmission ? "This submission was recorded as handed in on paper." : "No online submission yet. If this student handed in work on paper, enter a score or feedback and mark it reviewed."}
+                  {reviewSubmission
+                    ? "This submission was recorded as handed in on paper."
+                    : "No online submission yet. If this student handed in work on paper, enter a score or feedback and mark it reviewed."}
                 </p>
               ) : null}
             </div>
 
-            <div className="hw-feedback-panel space-y-4 p-5">
+            <div className="hw-feedback-panel space-y-4">
               <div>
-                <h3 className="font-bold text-foreground">
+                <h3 className="font-semibold text-foreground">
                   Teacher feedback
                 </h3>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Give clear next steps. Feedback is required when requesting
-                  changes.
+                <p
+                  className="mt-1 text-sm text-muted-foreground"
+                  id="review-guidance"
+                >
+                  {closed
+                    ? "Reopen the assignment before requesting changes."
+                    : !reviewSubmission
+                      ? "You can request changes once the student has submitted work."
+                      : "Include feedback when requesting changes."}
                 </p>
               </div>
               {data.maxMarks != null && (
@@ -911,8 +1285,10 @@ export default function HomeworkDetail() {
                     Score out of {data.maxMarks}
                   </Label>
                   <Input
+                    ref={scoreField}
                     id="review-score"
                     disabled={busy !== null}
+                    readOnly={Boolean(conflict)}
                     type="number"
                     min="0"
                     max={data.maxMarks}
@@ -920,127 +1296,121 @@ export default function HomeworkDetail() {
                     value={reviewDraft.score}
                     placeholder="Optional"
                     onChange={(e) =>
-                      setDrafts((current) => ({
-                        ...current,
-                        [reviewStudent.id]: {
-                          ...reviewDraft,
-                          score: e.target.value,
-                        },
-                      }))
+                      setDraft({ ...reviewDraft, score: e.target.value })
                     }
                   />
                 </div>
               )}
               <div className="space-y-2">
                 <Label htmlFor="review-feedback">Feedback</Label>
-                <div
-                  className="flex flex-wrap gap-2"
-                  aria-label="Feedback starters"
-                >
-                  {[
-                    "Clear explanation.",
-                    "Please show your working.",
-                    "Support your answer with an example.",
-                  ].map((snippet) => (
-                    <button
-                      key={snippet}
-                      className="rounded-full border border-input px-3 py-1.5 text-left text-xs"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        setDrafts((current) => ({
-                          ...current,
-                          [reviewStudent.id]: {
-                            ...reviewDraft,
-                            feedback: [reviewDraft.feedback, snippet]
-                              .filter(Boolean)
-                              .join("\n")
-                              .slice(0, 5000),
-                          },
-                        }))
-                      }
-                    >
-                      {snippet}
-                    </button>
-                  ))}
-                </div>
                 <Textarea
                   id="review-feedback"
                   disabled={busy !== null}
-                  rows={8}
+                  readOnly={Boolean(conflict)}
+                  rows={5}
                   maxLength={5000}
                   value={reviewDraft.feedback}
                   placeholder="What was done well? What should the student improve?"
                   onChange={(e) =>
-                    setDrafts((current) => ({
-                      ...current,
-                      [reviewStudent.id]: {
-                        ...reviewDraft,
-                        feedback: e.target.value,
-                      },
-                    }))
+                    setDraft({ ...reviewDraft, feedback: e.target.value })
                   }
                 />
-                <p className="text-right text-[11px] text-muted-foreground">
-                  {reviewDraft.feedback.length}/5000
-                </p>
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span aria-live="polite">
+                    {hasChanges ? "Unsaved changes" : ""}
+                  </span>
+                  <span>{reviewDraft.feedback.length}/5000</span>
+                </div>
+                <details>
+                  <summary className="mb-2 w-fit cursor-pointer text-sm text-primary">
+                    Feedback starters
+                  </summary>
+                  <div
+                    className="flex flex-wrap gap-2"
+                    aria-label="Feedback starters"
+                  >
+                    {[
+                      "Clear explanation.",
+                      "Please show your working.",
+                      "Support your answer with an example.",
+                    ].map((snippet) => (
+                      <button
+                        key={snippet}
+                        className="rounded-sm border border-input px-2 py-1.5 text-left text-xs hover:bg-accent disabled:opacity-50"
+                        disabled={
+                          readOnly ||
+                          reviewDraft.feedback.length + snippet.length + 1 >
+                            5000
+                        }
+                        onClick={() =>
+                          setDraft({
+                            ...reviewDraft,
+                            feedback: [reviewDraft.feedback, snippet]
+                              .filter(Boolean)
+                              .join("\n"),
+                          })
+                        }
+                      >
+                        {snippet}
+                      </button>
+                    ))}
+                  </div>
+                </details>
               </div>
+              {conflict && (
+                <div role="alert" className="space-y-2 text-sm">
+                  <p>{conflict}</p>
+                  <p>Copy any feedback you want to keep before reloading.</p>
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      if (!canLeave()) return;
+                      setDraft(null);
+                      setConflict("");
+                      load();
+                    }}
+                  >
+                    Reload submission
+                  </Button>
+                </div>
+              )}
               <div className="grid gap-2">
+                {queueAction && (
+                  <Button
+                    className="hw-primary"
+                    onClick={() => mark("MARKED", true)}
+                    disabled={readOnly}
+                  >
+                    {busy === "advance"
+                      ? "Saving…"
+                      : nextStudent
+                        ? "Mark & next pending"
+                        : "Mark & finish"}
+                    {nextStudent ? <ChevronRight /> : <CheckCircle2 />}
+                  </Button>
+                )}
                 <Button
-                  className="hw-primary"
-                  onClick={() => mark(reviewStudent.id, "MARKED", true)}
-                  disabled={busy !== null}
+                  variant={queueAction ? "outline" : "default"}
+                  onClick={() => mark("MARKED")}
+                  disabled={readOnly}
                 >
-                  Mark &amp; next pending{" "}
-                  <ChevronRight className="ml-2 h-4 w-4" />
+                  <CheckCircle2 />
+                  {busy === "mark" ? "Saving…" : "Mark reviewed"}
                 </Button>
                 <Button
                   variant="outline"
-                  onClick={() => mark(reviewStudent.id, "MARKED")}
-                  disabled={busy !== null}
+                  aria-describedby="review-guidance"
+                  onClick={() => mark("REDO")}
+                  disabled={readOnly || closed || !reviewSubmission}
                 >
-                  <CheckCircle2 className="mr-2 h-4 w-4" />{" "}
-                  {busy === reviewStudent.id ? "Saving…" : "Mark reviewed"}
-                </Button>
-                <Button
-                  variant="outline"
-                  className="text-amber-700 dark:text-amber-300"
-                  onClick={() => mark(reviewStudent.id, "REDO")}
-                  disabled={busy !== null || !reviewSubmission}
-                >
-                  <RotateCcw className="mr-2 h-4 w-4" /> Request changes
+                  <RotateCcw />{" "}
+                  {busy === "redo" ? "Sending…" : "Request changes"}
                 </Button>
               </div>
             </div>
           </div>
         </section>
       )}
-
-      {!reviewing && <section className="hw-roster" aria-label="Student submissions">
-        <div className="hw-roster-heading" aria-hidden="true"><span>Student</span><span>Submission</span><span>Score</span><span>Review</span></div>
-        {filteredStudents.map(st => {
-          const sub = subFor(st.id);
-          const files = filesForSubmission(sub);
-          const name = `${st.user?.firstName ?? ""} ${st.user?.lastName ?? ""}`.trim() || st.studentCode;
-          const late = sub && toLocalDateString(new Date(sub.submittedAt)) > data.dueDate.slice(0, 10);
-          const status = sub?.status ?? "MISSING";
-          return <article className="hw-roster-row" key={st.id}>
-            <div className="hw-roster-identity">
-              <span className="hw-initials" aria-hidden="true">{name.split(/\s+/).map(part => part[0]).slice(0, 2).join('')}</span>
-              <div><h2>{name}</h2><span className="hw-student-code">{st.studentCode}</span></div>
-            </div>
-            <div className="hw-roster-submission">
-              <span className="hw-status" data-status={status}>{status === "SUBMITTED" ? "Needs review" : status === "MARKED" ? "Marked" : status === "REDO" ? "Changes requested" : "Missing"}{late && status === "SUBMITTED" ? " · late" : ""}</span>
-              <p className="hw-submission-excerpt">{sub?.text || (files.length ? `${files.length} attached document${files.length === 1 ? '' : 's'}` : sub ? "Handed in on paper" : "No online submission")}</p>
-              {sub && <small>{formatDateOnly(sub.submittedAt)}{files.length > 0 && sub.text ? ` · ${files.length} attachment${files.length === 1 ? '' : 's'}` : ''}</small>}
-            </div>
-            <div className="hw-roster-score"><span className="hw-mobile-label">Score </span>{sub?.score != null ? <><strong>{sub.score}</strong><span> / {data.maxMarks ?? '—'}</span></> : <span>{data.maxMarks == null ? 'Check-off' : 'Not scored'}</span>}</div>
-            <Button size="sm" variant="outline" className="hw-roster-action" render={<Link to={`/teacher/homework/${id}/review/${st.id}`} />} role="link" nativeButton={false}>
-              {sub ? <><Eye className="mr-1 h-3.5 w-3.5" /> Review</> : <><Pencil className="mr-1 h-3.5 w-3.5" /> Record paper work</>}
-            </Button>
-          </article>;
-        })}
-        {!filteredStudents.length && <div className="hw-roster-empty"><p>{data.class.students.length ? "No students match these filters." : "No students in this class."}</p>{data.class.students.length > 0 && <Button variant="ghost" onClick={() => { setStudentQuery(''); setStudentFilter('all'); }}>Clear filters</Button>}</div>}
-      </section>}
     </div>
   );
 }

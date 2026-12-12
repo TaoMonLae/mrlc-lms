@@ -14,6 +14,7 @@ import {
 import { NewsImage, newsDate } from "./NewsPresentation";
 import "./news.css";
 import DOMPurify from "dompurify";
+import { dictionaryWordLanguage } from "@/src/lib/dictionaryLanguage";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -67,12 +68,11 @@ const MON_LANG_LABEL: Record<string, string> = {
   mya: "Myanmar",
   tha: "Thai",
 };
-const MYANMAR_SCRIPT_RE = /[က-႟]/;
 
 function selectedLookupWord(selected: string): string | null {
   const text = selected.trim();
   if (!text) return null;
-  if (MYANMAR_SCRIPT_RE.test(text)) return text.slice(0, 60);
+  if (dictionaryWordLanguage(text) === 'mnw') return text.slice(0, 60);
   return text.match(/[A-Za-z][A-Za-z'-]*/)?.[0] || null;
 }
 
@@ -129,7 +129,7 @@ function NewsDefinitionDialog({
       <DialogContent className="max-w-md max-h-[80vh] overflow-y-auto custom-scrollbar">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <BookA className="h-4 w-4 text-accent-purple" /> {word}
+            <BookA className="h-4 w-4 text-accent-purple" /> <span lang={dictionaryWordLanguage(word)}>{word}</span>
             {result?.entries.length ? (
               <Button
                 variant="ghost"
@@ -159,6 +159,7 @@ function NewsDefinitionDialog({
                 </p>
                 {result.translations.map((item, index) => (
                   <p
+                    lang="my"
                     key={index}
                     className="text-sm text-slate-700 dark:text-slate-200"
                   >
@@ -174,7 +175,7 @@ function NewsDefinitionDialog({
                 </p>
                 {result.monMatches.slice(0, 3).map((match, index) => (
                   <div key={index} className="mb-2 last:mb-0">
-                    <p className="text-sm font-medium text-slate-900 dark:text-white">
+                    <p lang="mnw" className="text-sm font-medium text-slate-900 dark:text-white">
                       {match.word}
                     </p>
                     {match.definitions
@@ -188,7 +189,7 @@ function NewsDefinitionDialog({
                             {MON_LANG_LABEL[definition.lang] || definition.lang}
                             :{" "}
                           </span>
-                          {definition.definition}
+                          <span lang={definition.lang === 'mya' ? 'my' : undefined}>{definition.definition}</span>
                         </p>
                       ))}
                   </div>

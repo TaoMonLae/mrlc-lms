@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { BookA, Search, Loader2, Shuffle, X, Volume2, ArrowLeft } from 'lucide-react';
+import { dictionaryWordLanguage } from '@/src/lib/dictionaryLanguage';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -48,7 +49,6 @@ interface LookupResult {
 }
 
 const MON_LANG_LABEL: Record<string, string> = { eng: 'English', mya: 'Myanmar', tha: 'Thai' };
-const MYANMAR_SCRIPT_RE = /[က-႟]/;
 const HAN_SCRIPT_RE = /\p{Script=Han}/u;
 
 const RECENTS_KEY = 'dictionary_recent_searches';
@@ -187,7 +187,7 @@ export default function Dictionary() {
     return (
       <div className="space-y-6">
         <div className="flex items-center gap-2">
-          <h2 className="text-2xl font-semibold text-foreground">{data.word}</h2>
+          <h2 lang={dictionaryWordLanguage(data.word)} className="text-2xl font-semibold text-foreground">{data.word}</h2>
           {data.entries.length > 0 && (
             <Button aria-label="Pronounce" variant="ghost" size="icon" className="h-7 w-7" title="Pronounce" onClick={() => speak(data.word)}>
               <Volume2 className="h-4 w-4" />
@@ -196,12 +196,12 @@ export default function Dictionary() {
         </div>
         {data.translations.length > 0 && (
           <div className="space-y-2 rounded-lg bg-accent-purple/5 border border-accent-purple/10 p-3">
-            <p className="text-xs font-semibold uppercase tracking-widest text-accent-purple">Myanmar Translation (မြန်မာဘာသာပြန်)</p>
+            <p className="text-xs font-semibold uppercase tracking-widest text-accent-purple">Myanmar Translation (<span lang="my">မြန်မာဘာသာပြန်</span>)</p>
             <ul className="space-y-1.5">
               {data.translations.map((t, i) => (
                 <li key={i} className="text-sm text-foreground flex items-baseline gap-2">
                   {t.pos && <span className="text-[11px] font-medium text-muted-foreground shrink-0">{t.pos}</span>}
-                  <span>{t.definition}</span>
+                  <span lang="my">{t.definition}</span>
                 </li>
               ))}
             </ul>
@@ -209,12 +209,12 @@ export default function Dictionary() {
         )}
         {data.monMatches.length > 0 && (
           <div className="space-y-3 rounded-lg bg-amber-500/5 border border-amber-500/10 p-3">
-            <p className="text-xs font-semibold uppercase tracking-widest text-amber-600 dark:text-amber-400">Mon Dictionary (ဘာသာမန်)</p>
+            <p className="text-xs font-semibold uppercase tracking-widest text-amber-600 dark:text-amber-400">Mon Dictionary (<span lang="mnw">ဘာသာမန်</span>)</p>
             <div className="space-y-4">
               {data.monMatches.map((m, i) => (
                 <div key={i} className={i > 0 ? 'pt-3 border-t border-amber-500/10' : ''}>
                   <div className="flex items-baseline gap-2">
-                    <span className="text-base font-semibold text-foreground">{m.word}</span>
+                    <span lang="mnw" className="text-base font-semibold text-foreground">{m.word}</span>
                     {m.ipa && <span className="text-xs text-muted-foreground">/{m.ipa}/</span>}
                     {m.thaiGloss && <span className="text-xs text-muted-foreground">· {m.thaiGloss}</span>}
                   </div>
@@ -222,7 +222,7 @@ export default function Dictionary() {
                     {m.definitions.map((d, j) => (
                       <li key={j} className="text-sm text-foreground flex items-baseline gap-2">
                         <span className="text-[11px] font-medium text-muted-foreground shrink-0 w-14">{MON_LANG_LABEL[d.lang] || d.lang}</span>
-                        <span>
+                        <span lang={d.lang === 'mya' ? 'my' : undefined}>
                           {d.definition}
                           {d.example && (
                             <details className="mt-1 text-xs text-muted-foreground">
@@ -329,6 +329,7 @@ export default function Dictionary() {
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <Input
+            lang={dictionaryWordLanguage(query)}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Type an English word, or paste a Mon or Chinese word…"
@@ -349,6 +350,7 @@ export default function Dictionary() {
           {recents.map((w) => (
             <button
               key={w}
+              lang={dictionaryWordLanguage(w)}
               type="button"
               onClick={() => lookup(w)}
               className="text-xs px-2 py-1 rounded-full border border-border bg-card text-muted-foreground hover:border-primary/50 transition-colors"
@@ -371,7 +373,7 @@ export default function Dictionary() {
           <div className="text-center py-10">
             <p className="text-sm font-medium text-foreground">{error}</p>
             <p className="text-xs text-muted-foreground mt-1">
-              {MYANMAR_SCRIPT_RE.test(lookupWord)
+              {dictionaryWordLanguage(lookupWord) === 'mnw'
                 ? 'Check the spelling of the Mon word, or try a shorter part of it.'
                 : HAN_SCRIPT_RE.test(lookupWord)
                   ? 'Check the characters, or try a shorter part of the word.'

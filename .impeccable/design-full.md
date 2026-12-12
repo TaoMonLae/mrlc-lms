@@ -71,6 +71,9 @@ typography:
   myanmar-body:
     fontFamily: "Padauk, Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN, system-ui, sans-serif"
     lineHeight: 1.9
+  mon-body:
+    fontFamily: "Khit Haungg Mon, IBM Plex Sans Variable, Padauk, Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN, system-ui, sans-serif"
+    lineHeight: 1.9
 rounded:
   sm: "0.3rem"
   md: "0.4rem"
@@ -197,8 +200,9 @@ A cool, low-chroma slate palette with one decisive action blue; school brand col
 ## Typography
 
 **Body Font:** IBM Plex Sans Variable (with Geist Variable, then system-ui)
-**Burmese and Mon:** Padauk (with Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN)
-**Myanmar display (News headlines only):** Khit Haungg
+**Mon** uses Khit Haungg Mon (fixed Z20) for Myanmar script and IBM Plex Sans Variable for Latin text.
+**Burmese** uses Padauk (with Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN)
+**News headlines** retain the original Khit Haungg display face.
 
 **Character:** A single, sturdy humanist sans for every role, set compact for scanning. Stylistic alternates (`cv02`, `cv03`, `cv04`, `cv11`) and tabular numerals are on for the whole body, so columns of marks, fees and dates align.
 
@@ -211,7 +215,7 @@ A cool, low-chroma slate palette with one decisive action blue; school brand col
 - **Badge** (600, 11px, uppercase, 0.07em tracking): status chips only.
 
 ### Named Rules
-**The Script Room Rule.** When the interface language is Burmese (`my`) or Mon (`mnw`), body text switches to Padauk at a 1.9 line height and headings to 1.6, with normal letter-spacing. Never apply tight Latin leading to Myanmar script; stacked vowels and medials must not clip.
+**The Script Room Rule.** Use the fixed Z20 Khit Haungg font for Mon (`mnw`) and Padauk for Burmese (`my`). Set line height to 1.9 for body text and 1.6 for headings, with normal letter spacing. Leave room for stacked vowels and medials.
 
 ## Layout
 

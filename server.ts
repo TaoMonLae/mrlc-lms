@@ -15,6 +15,7 @@ import { saveStudioQuestions } from "./shared/examStudioPersistence";
 import { correctionData, scoreWithCorrectedKey } from "./shared/examAnswerKey";
 import { buildExamReviewQuestions } from "./shared/examReview";
 import { examAvailability, teacherExamStatus } from "./shared/examAvailability";
+import { bestExamMarks, examAttemptTotal, isExamScoreVisible, isResultReleased, isVoidedExamAttempt, teacherExamPercentage } from "./shared/examResults";
 import { collectSchoolFee, syncDonationCampaign, financeTransaction, reviewExpense, recordExpensePayment } from './lib/financeOperations';
 import { FinanceControlError, validateMoney } from './shared/financeControls';
 import {
@@ -46,7 +47,7 @@ import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient, type Prisma, type Role } from "@prisma/client";
+import { PrismaClient, type Homework, type Prisma, type Role } from "@prisma/client";
 import dotenv from "dotenv";
 import { spawn } from "child_process";
 import { ZipArchive } from "archiver";
@@ -150,16 +151,27 @@ import {
 } from "./shared/financialReports";
 import { inferStudentCardExpiry, personnelCardStatus } from "./shared/studentCardValidity";
 import {
+  GED_SUBJECTS,
   GRADE_CATEGORIES,
+  computeOverall,
+  gedExamStats,
   isGradeCategory,
   normalizeGradeItemTitle,
   parseCategoryWeight,
   parseGradeItemDate,
   parseGradeItemMaxMarks,
+  planGradeChanges,
 } from "./shared/gradebook";
 import {
   HOMEWORK_MAX_MARKS,
+  homeworkDueDay,
+  homeworkMarksConflict,
+  homeworkOnTime,
+  homeworkReviewConflict,
+  homeworkSubmissionMatches,
   parseHomeworkMaxMarks,
+  parseHomeworkScore,
+  studentHomeworkHref,
 } from "./shared/homework";
 import { homeworkTeacherScope, ownsHomework } from "./shared/homeworkAccess";
 import {
@@ -3554,7 +3566,7 @@ async function startServer() {
       const currency = profile?.currency || "MYR";
       const [attempts, fees, classExams] = await Promise.all([
         prisma.examAttempt.findMany({
-          where: { studentId: id, isCompleted: true },
+          where: { studentId: id, isCompleted: true, invalidatedAt: null, state: { not: "INVALIDATED" } },
           include: { exam: { include: { subject: true } } },
           orderBy: { completedAt: "desc" },
         }),
@@ -3585,26 +3597,26 @@ async function startServer() {
           : Promise.resolve([]),
       ]);
 
-      const examResults = attempts
-        .filter((attempt) => attempt.score != null)
-        .map((attempt) => {
-          const total = attempt.exam.totalMarks || 100;
-          const percentage = round1(((attempt.score || 0) / total) * 100);
-          return {
-            id: attempt.id,
-            examId: attempt.examId,
-            title: attempt.exam.title,
-            subject: attempt.exam.subject?.name || "General",
-            score: attempt.score,
-            total,
-            percentage,
-            grade: letterGrade(percentage),
-            date: (attempt.completedAt || attempt.createdAt).toISOString().slice(0, 10),
-          };
-        });
+      const examResults = attempts.flatMap((attempt) => {
+        const percent = teacherExamPercentage(attempt, attempt.exam.totalMarks);
+        if (percent == null) return [];
+        const total = examAttemptTotal(attempt, attempt.exam.totalMarks);
+        const percentage = round1(percent);
+        return [{
+          id: attempt.id,
+          examId: attempt.examId,
+          title: attempt.exam.title,
+          subject: attempt.exam.subject?.name || "General",
+          score: attempt.score,
+          total,
+          percentage,
+          grade: letterGrade(percentage),
+          date: (attempt.completedAt || attempt.createdAt).toISOString().slice(0, 10),
+        }];
+      });
 
       const availableExams = classExams
-        .filter((exam) => !exam.attempts.some((attempt) => attempt.isCompleted))
+        .filter((exam) => !exam.attempts.some((attempt) => attempt.isCompleted && !isVoidedExamAttempt(attempt)))
         .map((exam) => ({
           id: exam.id,
           title: exam.title,
@@ -5209,19 +5221,21 @@ async function startServer() {
     });
     const now = new Date();
     if (preference.homeworkReminders && student.classId) {
-      const deadline = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+      const today = homeworkDueDay(now);
+      const deadline = new Date(today.getTime() + 48 * 60 * 60 * 1000);
       const due = await prisma.homework.findMany({
         where: {
-          classId: student.classId, status: "OPEN", dueDate: { gte: now, lte: deadline },
+          classId: student.classId, status: "OPEN", dueDate: { gte: today, lte: deadline },
           submissions: { none: { studentId: student.id } },
         },
         include: { subject: { select: { name: true } } },
+        orderBy: { dueDate: "asc" },
         take: 20,
       });
       await Promise.all(due.map((homework) => ensureNotification({
         userId, type: "HOMEWORK_DUE", title: "Homework due soon",
-        message: `${homework.title}${homework.subject?.name ? ` · ${homework.subject.name}` : ""} is due ${homework.dueDate.toLocaleDateString()}.`,
-        href: "/student/homework", sourceId: `homework-due:${homework.id}`,
+        message: `${homework.title}${homework.subject?.name ? ` · ${homework.subject.name}` : ""} is due ${homework.dueDate.toLocaleDateString("en-GB", { timeZone: "UTC" })}.`,
+        href: studentHomeworkHref(homework.id), sourceId: `homework-due:${homework.id}`,
       })));
     }
     if (preference.resultNotifications || preference.homeworkReminders) {
@@ -5242,7 +5256,7 @@ async function startServer() {
           message: submission.status === "REDO"
             ? `${submission.homework.title} was returned with feedback. Please update and resubmit it.`
             : `${submission.homework.title} has been marked${submission.score == null ? "." : `: ${submission.score} points.`}`,
-          href: "/student/homework", sourceId: `homework-result:${submission.id}:${submission.updatedAt.getTime()}`,
+          href: studentHomeworkHref(submission.homeworkId), sourceId: `homework-result:${submission.id}:${submission.updatedAt.getTime()}`,
         })),
         ...attempts.map((attempt) => ensureNotification({
           userId, type: "EXAM_RESULT", title: "Exam result released",
@@ -5308,7 +5322,7 @@ async function startServer() {
       });
       const eligibleClassIds = [...new Set(students.map((student) => student.classId).filter(Boolean))] as string[];
       const homeworks = eligibleClassIds.length ? await prisma.homework.findMany({
-        where: { classId: { in: eligibleClassIds }, dueDate: { gte: since, lt: new Date() } },
+        where: { classId: { in: eligibleClassIds }, dueDate: { gte: since, lt: homeworkDueDay() } },
         select: { id: true, classId: true },
       }) : [];
       const result = students.map((student) => {
@@ -9166,7 +9180,7 @@ async function startServer() {
         try { data = correctionData(question, parsed.data); }
         catch (error: any) { throw Object.assign(error, { http: 400 }); }
         const attempts = await tx.examAttempt.findMany({
-          where: { examId: exam.id, isCompleted: true, invalidatedAt: null },
+          where: { examId: exam.id, isCompleted: true, invalidatedAt: null, state: { not: "INVALIDATED" } },
           include: { answers: true },
         });
         if (question.type === "DRAG_DROP" && attempts.some(attempt => {
@@ -9577,7 +9591,11 @@ async function startServer() {
         where: { id },
         include: {
           questions: { select: { points: true } },
-          attempts: { where: { isCompleted: true, score: { not: null } } },
+          resultPolicy: true,
+          attempts: {
+            where: { isCompleted: true, score: { not: null }, invalidatedAt: null },
+            select: { studentId: true, score: true, state: true, gradingStatus: true, frozenContent: true, student: { select: { classId: true } } },
+          },
         },
       });
       if (!exam) { res.status(404).json({ error: "Exam not found" }); return; }
@@ -9590,49 +9608,49 @@ async function startServer() {
         res.status(400).json({ error: "Set total marks on this exam before syncing to the gradebook" });
         return;
       }
-      const bestByStudent = new Map<string, number>();
-      for (const attempt of exam.attempts) {
-        if (attempt.score == null) continue;
-        const prev = bestByStudent.get(attempt.studentId);
-        if (prev == null || attempt.score > prev) bestByStudent.set(attempt.studentId, attempt.score);
-      }
+      const bestByStudent = bestExamMarks(exam.attempts.filter(a => a.student.classId === exam.classId), maxMarks, exam.resultPolicy);
       if (bestByStudent.size === 0) {
-        res.status(400).json({ error: "No completed scored attempts to sync yet" });
+        res.status(400).json({ error: "There are no released scores to sync. Check the class roster and result visibility settings." });
         return;
       }
       const category = EXAM_TYPE_TO_GRADE_CATEGORY[exam.type] || "QUIZ";
       const result = await prisma.$transaction(async (tx) => {
-        let gradeItem = await tx.gradeItem.findFirst({
-          where: { classId: exam.classId, title: exam.title, category: category as any, subjectId: exam.subjectId },
+        const gradeItemId = `exam-${exam.id}`;
+        const item = { classId: exam.classId, title: exam.title, category: category as any, subjectId: exam.subjectId };
+        const legacy = await tx.gradeItem.findFirst({
+          where: { ...item, NOT: { id: { startsWith: "exam-" } } }, select: { id: true },
         });
-        if (!gradeItem) {
-          gradeItem = await tx.gradeItem.create({
-            data: {
-              title: exam.title,
-              category: category as any,
-              maxMarks,
-              date: exam.date,
-              classId: exam.classId,
-              subjectId: exam.subjectId,
-              createdById: jwtUser.userId,
-            },
-          });
-        } else {
-          await tx.gradeItem.update({ where: { id: gradeItem.id }, data: { maxMarks } });
+        if (legacy) {
+          throw Object.assign(new Error("A separate grade item has this exam’s title. Review or rename it before syncing to avoid duplicate grades."), { http: 409 });
+        }
+        const gradeItem = await tx.gradeItem.upsert({
+          where: { id: gradeItemId },
+          create: { id: gradeItemId, ...item, maxMarks, date: exam.date, createdById: jwtUser.userId },
+          update: { maxMarks },
+        });
+        if (gradeItem.classId !== exam.classId || gradeItem.subjectId !== exam.subjectId) {
+          throw Object.assign(new Error("The linked grade item belongs to another class or subject."), { http: 409 });
+        }
+        const conflict = await tx.grade.findFirst({
+          where: { gradeItemId, studentId: { notIn: [...bestByStudent.keys()] }, marks: { gt: maxMarks } }, select: { id: true },
+        });
+        if (conflict) {
+          throw Object.assign(new Error("A saved grade exceeds this exam’s maximum. Review it before syncing."), { http: 409 });
         }
         for (const [studentId, score] of bestByStudent) {
           await tx.grade.upsert({
-            where: { gradeItemId_studentId: { gradeItemId: gradeItem!.id, studentId } },
+            where: { gradeItemId_studentId: { gradeItemId, studentId } },
             update: { marks: score, gradedById: jwtUser.userId },
-            create: { gradeItemId: gradeItem!.id, studentId, marks: score, gradedById: jwtUser.userId },
+            create: { gradeItemId, studentId, marks: score, gradedById: jwtUser.userId },
           });
         }
-        return { gradeItemId: gradeItem!.id, count: bestByStudent.size };
+        return { gradeItemId, count: bestByStudent.size };
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "SYNC", "EXAM", id,
         `Exam '${exam.title}' synced ${result.count} score(s) to gradebook.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.http === 409) { res.status(409).json({ error: err.message }); return; }
       logger.error("Error syncing exam to gradebook:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -9699,7 +9717,7 @@ async function startServer() {
           subject: { select: { name: true } },
           questions: { select: { id: true, text: true, type: true, points: true }, orderBy: { createdAt: "asc" } },
           attempts: {
-            where: { isCompleted: true, invalidatedAt: null },
+            where: { isCompleted: true, invalidatedAt: null, state: { not: "INVALIDATED" } },
             select: {
               id: true,
               score: true,
@@ -9778,9 +9796,7 @@ async function startServer() {
           studentCode: attempt.student.studentCode,
           attemptNumber: attempt.attemptNumber,
           score: attempt.score,
-          totalMarks: Array.isArray(attempt.frozenContent) && attempt.frozenContent.length
-            ? (attempt.frozenContent as any[]).reduce((sum, question) => sum + Number(question.points || 0), 0)
-            : totalMarks,
+          totalMarks: examAttemptTotal(attempt, totalMarks),
           status: questions.some(question => question?.status === "PENDING") ? "NEEDS_GRADING" : "GRADED",
           startedAt: attempt.startedAt,
           completedAt: attempt.completedAt,
@@ -10911,17 +10927,6 @@ async function startServer() {
     }
   });
 
-  // Whether a student may see their result yet, per the exam's ExamResultPolicy.
-  // Mirrors the gating in GET /api/attempts/:attemptId/result so the result
-  // lists never reveal a score the result view itself would withhold.
-  function isResultReleased(attempt: any, policy: any): boolean {
-    const mode = policy?.releaseMode || "IMMEDIATE";
-    if (mode === "IMMEDIATE") return ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state);
-    if (mode === "SCHEDULED") return !!(policy?.releaseAt && attempt.isCompleted && Date.now() >= new Date(policy.releaseAt).getTime());
-    if (mode === "AFTER_GRADING") return ["FINALIZED", "RELEASED"].includes(attempt.state);
-    return false; // HIDDEN or unknown
-  }
-
   app.get("/api/student/exams", authMiddleware, studentOnly, async (req, res) => {
     try {
       const s = await getStudentForReq(req);
@@ -10967,15 +10972,16 @@ async function startServer() {
       for (const e of exams) {
         const assignment = assignedRows.find((row: any) => row.examId === e.id);
         const availability = examAvailability(e, assignment, e.attempts, now);
-        for (const attempt of e.attempts.filter((a: any) => a.isCompleted && a.state !== "INVALIDATED")) {
-          const released = isResultReleased(attempt, e.resultPolicy);
-          const showScore = e.resultPolicy?.showScore !== false;
-          const scoreVisible = released && showScore && attempt.score != null && e.totalMarks;
+        for (const attempt of e.attempts.filter((a: any) => a.isCompleted && !isVoidedExamAttempt(a))) {
+          const released = isResultReleased(attempt, e.resultPolicy, now);
+          const total = examAttemptTotal(attempt, e.totalMarks);
+          const grading = attempt.state === "PENDING_GRADING" || ["PENDING", "IN_REVIEW"].includes(attempt.gradingStatus);
           submitted.push({
-            id: e.id, attemptId: attempt.id, title: e.title, subject: e.subject?.name || "General",
-            submittedAt: (attempt.completedAt || attempt.startedAt)?.toISOString().slice(0, 16).replace("T", " "),
-            status: !released ? "Submitted" : (attempt.score != null ? "Graded" : "Grading"),
-            score: scoreVisible ? `${attempt.score}/${e.totalMarks}` : null,
+            id: e.id, attemptId: attempt.id, attemptNumber: attempt.attemptNumber, title: e.title, subject: e.subject?.name || "General",
+            submittedAt: (attempt.submittedAt || attempt.completedAt || attempt.startedAt)?.toISOString(),
+            released,
+            status: grading ? "Grading" : released ? "Graded" : "Submitted",
+            score: released && e.resultPolicy?.showScore !== false && attempt.score != null && total ? `${attempt.score}/${total}` : null,
           });
         }
         if (["PUBLISHED", "ACTIVE", "SCHEDULED"].includes(e.status) && !availability.closed &&
@@ -11008,25 +11014,20 @@ async function startServer() {
       if (!s) { res.status(404).json({ error: "Student profile not found" }); return; }
       const attempts = await prisma.examAttempt.findMany({
         where: { studentId: s.id, isCompleted: true, score: { not: null } },
-        include: { exam: { include: { subject: true, attempts: true, resultPolicy: true } } },
+        include: { exam: { include: { subject: true, resultPolicy: true } } },
         orderBy: { completedAt: "desc" },
       });
       // Only surface results the exam's release policy has actually released.
-      const releasedAttempts = attempts.filter(
-        (a) => isResultReleased(a, a.exam.resultPolicy) && a.exam.resultPolicy?.showScore !== false,
-      );
+      const now = Date.now();
+      const releasedAttempts = attempts.filter((a) => isExamScoreVisible(a, a.exam.resultPolicy, now));
       const results = releasedAttempts.map((a) => {
-        const total = a.exam.totalMarks || 100;
-        const others = a.exam.attempts.filter((x) => x.score != null);
-        const classAverage = others.length
-          ? round1(others.reduce((acc, x) => acc + ((x.score! / total) * 100), 0) / others.length)
-          : 0;
+        const total = examAttemptTotal(a, a.exam.totalMarks) || 100;
         const pct = round1(((a.score || 0) / total) * 100);
         return {
-          id: a.id, title: a.exam.title, subject: a.exam.subject?.name || "General",
+          id: a.id, attemptNumber: a.attemptNumber, title: a.exam.title, subject: a.exam.subject?.name || "General",
           score: a.score, total, grade: letterGrade(pct),
-          date: (a.completedAt || a.createdAt).toISOString().slice(0, 10),
-          classAverage, feedback: "",
+          date: (a.completedAt || a.createdAt).toISOString(),
+          feedback: "",
         };
       });
       const average = results.length
@@ -11055,9 +11056,11 @@ async function startServer() {
       const attendanceRate = att.length ? round1((present / att.length) * 100) : 0;
       const readinessBySubject: Record<string, any> = {};
       for (const r of readiness) readinessBySubject[r.subject] = { status: r.status };
-      const graded = attempts.filter((a) => a.score != null && isResultReleased(a, a.exam.resultPolicy) && a.exam.resultPolicy?.showScore !== false);
+      const now = Date.now();
+      const graded = attempts.filter((a) => isExamScoreVisible(a, a.exam.resultPolicy, now))
+        .map((a) => ({ ...a, total: examAttemptTotal(a, a.exam.totalMarks) || 100 }));
       const examAverage = graded.length
-        ? round1(graded.reduce((acc, a) => acc + ((a.score! / (a.exam.totalMarks || 100)) * 100), 0) / graded.length)
+        ? round1(graded.reduce((acc, a) => acc + ((a.score! / a.total) * 100), 0) / graded.length)
         : 0;
       const billed = fees.reduce((acc, f) => acc + f.amount, 0);
       const paid = fees.filter((f) => f.status === "PAID").reduce((acc, f) => acc + f.amount, 0);
@@ -11081,8 +11084,8 @@ async function startServer() {
         })),
         recentResults: graded.slice(0, 5).map((a) => ({
           id: a.id, subject: a.exam.subject?.name || a.exam.title,
-          score: a.exam.totalMarks ? `${a.score}/${a.exam.totalMarks}` : `${a.score}`,
-          grade: letterGrade(round1(((a.score || 0) / (a.exam.totalMarks || 100)) * 100)),
+          score: `${a.score}/${a.total}`,
+          grade: letterGrade(round1(((a.score || 0) / a.total) * 100)),
           date: (a.completedAt || a.createdAt).toISOString().slice(0, 10),
         })),
         gedReadiness: GED_SUBJECTS.map((sub) => ({
@@ -11204,11 +11207,11 @@ async function startServer() {
         students: c.students.map((s) => {
           const present = s.attendances.filter((a) => a.status === "PRESENT").length;
           const att = s.attendances.length ? round1((present / s.attendances.length) * 100) : 0;
-          const last = s.examAttempts[0];
+          const last = s.examAttempts.find(a => teacherExamPercentage(a, a.exam.totalMarks) != null);
           return {
             id: s.id, userId: s.userId, name: fullName(s.user), studentId: s.studentCode,
             attendance: `${att}%`,
-            lastExam: last && last.score != null ? `${last.score}/${last.exam.totalMarks || 100}` : "—",
+            lastExam: last ? `${last.score}/${examAttemptTotal(last, last.exam.totalMarks)}` : "—",
             profilePhotoUrl: s.user.profilePhotoUrl,
           };
         }),
@@ -11253,10 +11256,9 @@ async function startServer() {
         orderBy: { date: "desc" },
       });
       res.json(exams.map((e) => {
-        const completed = e.attempts.filter((a) => a.isCompleted && a.state !== "INVALIDATED");
-        const graded = completed.filter((a) => a.score != null);
-        const tm = e.totalMarks || 100;
-        const avg = graded.length ? `${round1(graded.reduce((acc, a) => acc + (a.score! / tm) * 100, 0) / graded.length)}%` : undefined;
+        const completed = e.attempts.filter((a) => a.isCompleted && !isVoidedExamAttempt(a));
+        const percentages = completed.map(a => teacherExamPercentage(a, e.totalMarks)).filter(pct => pct != null);
+        const avg = percentages.length ? `${round1(percentages.reduce((sum, pct) => sum + pct, 0) / percentages.length)}%` : undefined;
         return {
           access: examAccess((req as any).user, e), ownerName: examOwnerName(e.owner),
           id: e.id, title: e.title, class: e.class?.name || "—", date: fmtDate(e.date),
@@ -11300,7 +11302,11 @@ async function startServer() {
       }
 
       const recent = await prisma.examAttempt.findMany({
-        where: { exam: { classId: { in: ids } }, score: { not: null } },
+        where: {
+          exam: { classId: { in: ids } }, score: { not: null }, isCompleted: true, invalidatedAt: null,
+          state: { in: ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"] },
+          OR: [{ gradingStatus: "COMPLETE" }, { gradingStatus: null }],
+        },
         include: { student: { include: { user: true } }, exam: { include: { class: true } } },
         orderBy: { completedAt: "desc" }, take: 5,
       });
@@ -11310,9 +11316,11 @@ async function startServer() {
         classes: classes.map((c) => ({ id: c.id, name: c.name, level: c.level, room: c.room || "—", students: c.students.length })),
         attendanceData,
         upcomingExams: upcoming.map((e) => ({ id: e.id, title: e.title, date: fmtDate(e.date), time: "", class: e.class?.name || "—" })),
-        recentPerformance: recent.map((a) => {
-          const pct = round1(((a.score || 0) / (a.exam.totalMarks || 100)) * 100);
-          return { id: a.id, student: fullName(a.student.user), class: a.exam.class?.name || "—", score: `${pct}%`, trend: pct >= 80 ? "up" : pct >= 60 ? "stable" : "down" };
+        recentPerformance: recent.flatMap((a) => {
+          const percent = teacherExamPercentage(a, a.exam.totalMarks);
+          if (percent == null) return [];
+          const pct = round1(percent);
+          return [{ id: a.id, student: fullName(a.student.user), class: a.exam.class?.name || "—", score: `${pct}%`, trend: pct >= 80 ? "up" : pct >= 60 ? "stable" : "down" }];
         }),
       });
     } catch (err) {
@@ -11322,7 +11330,6 @@ async function startServer() {
   });
 
   // ── Gradebook & GED readiness API ────────────────────────────────────────────
-  const GED_SUBJECTS = ["RLA", "MATH", "SCIENCE", "SOCIAL_STUDIES"] as const;
   const GED_STATUSES = ["NOT_READY", "DEVELOPING", "NEAR_READY", "READY", "TEST_SCHEDULED", "PASSED"] as const;
   const DEFAULT_WEIGHTS: Record<string, number> = {
     ASSIGNMENT: 20, QUIZ: 20, MIDTERM: 25, FINAL: 25, MOCK_GED: 10,
@@ -11330,8 +11337,8 @@ async function startServer() {
   const WARNING_THRESHOLD = 60; // overall % below which an academic warning is raised
   const canManageGrades = (role: string) => role === "ADMIN" || role === "TEACHER";
 
-  const subjectBelongsToClass = async (subjectId: string, classId: string) => Boolean(
-    await prisma.subject.findFirst({
+  const subjectBelongsToClass = async (subjectId: string, classId: string, db: Pick<PrismaClient, "subject"> = prisma) => Boolean(
+    await db.subject.findFirst({
       where: {
         id: subjectId,
         OR: [
@@ -11343,24 +11350,6 @@ async function startServer() {
     })
   );
 
-  // Subject.code/name are free text the school configures (e.g. seeded as "GED-MATH",
-  // "GED-SCI", "GED-SOC") — they don't equal the GED_SUBJECTS enum values, so callers
-  // that need to bucket an Exam's Subject into one of the 4 GED areas should match
-  // loosely against both fields rather than requiring an exact match.
-  const GED_SUBJECT_PATTERNS: Record<(typeof GED_SUBJECTS)[number], RegExp> = {
-    RLA: /\bRLA\b|READING|LANGUAGE/i,
-    MATH: /MATH/i,
-    SCIENCE: /\bSCI/i,
-    SOCIAL_STUDIES: /\bSOC/i,
-  };
-  const matchGedSubject = (code?: string | null, name?: string | null): (typeof GED_SUBJECTS)[number] | null => {
-    const hay = `${code || ""} ${name || ""}`;
-    for (const sub of GED_SUBJECTS) {
-      if (GED_SUBJECT_PATTERNS[sub].test(hay)) return sub;
-    }
-    return null;
-  };
-
   // Returns a {category: weight} map for a class (configured rows override defaults).
   const weightsForClass = async (classId: string): Promise<Record<string, number>> => {
     const rows = await prisma.categoryWeight.findMany({ where: { classId } });
@@ -11370,100 +11359,87 @@ async function startServer() {
     return map;
   };
 
-  // Compute a student's category averages + weighted overall % for a set of items.
-  const computeOverall = (
-    items: { id: string; category: string; maxMarks: number }[],
-    gradesByItem: Record<string, { marks: number | null }>,
-    weights: Record<string, number>,
-  ) => {
-    const catTotals: Record<string, { earned: number; max: number }> = {};
-    for (const it of items) {
-      const g = gradesByItem[it.id];
-      if (!g || g.marks == null) continue;
-      const c = it.category;
-      if (!catTotals[c]) catTotals[c] = { earned: 0, max: 0 };
-      catTotals[c].earned += g.marks;
-      catTotals[c].max += it.maxMarks || 0;
+  const homeworkGradeLinks = async (actor: JwtPayload | undefined, classId: string) => {
+    const links = await prisma.homework.findMany({
+      where: { classId, gradeItemId: { not: null } },
+      select: { id: true, gradeItemId: true, teacher: { select: { userId: true } } },
+    });
+    const hidden: string[] = [];
+    const homeworkByItem = new Map<string, string>();
+    for (const link of links) {
+      if (!link.gradeItemId) continue;
+      if (actor?.role === "TEACHER" && !ownsHomework(actor, link.teacher.userId)) hidden.push(link.gradeItemId);
+      else homeworkByItem.set(link.gradeItemId, link.id);
     }
-    const categoryAverages: Record<string, number> = {};
-    let weightedSum = 0;
-    let weightTotal = 0;
-    for (const c of Object.keys(catTotals)) {
-      const t = catTotals[c];
-      const pct = t.max > 0 ? (t.earned / t.max) * 100 : 0;
-      categoryAverages[c] = round1(pct);
-      const w = weights[c] ?? 0;
-      weightedSum += pct * w;
-      weightTotal += w;
-    }
-    const overall = weightTotal > 0 ? round1(weightedSum / weightTotal) : null;
-    return { categoryAverages, overall };
+    return { hidden, homeworkByItem };
   };
 
-  // Linked homework must not bypass ownership through generic gradebook endpoints.
-  const hiddenHomeworkGradeIds = async (actor: JwtPayload | undefined, classId: string): Promise<string[]> => {
-    if (actor?.role !== "TEACHER") return [];
-    const rows = await prisma.homework.findMany({ where: { classId, gradeItemId: { not: null }, NOT: homeworkTeacherScope(actor) }, select: { gradeItemId: true } });
-    return rows.map(row => row.gradeItemId!).filter(Boolean);
-  };
-  const canManageHomeworkGradeItem = async (actor: JwtPayload, gradeItemId: string) => {
-    const homework = await prisma.homework.findFirst({ where: { gradeItemId }, select: { teacher: { select: { userId: true } } } });
-    return !homework || ownsHomework(actor, homework.teacher.userId);
+  type LockedGradeItem = { classId: string; title: string; maxMarks: number };
+  const lockGradeItemForEdit = async (
+    tx: Prisma.TransactionClient, actor: JwtPayload, id: string,
+  ): Promise<{ item: LockedGradeItem } | { status: number; error: string }> => {
+    const [item] = await tx.$queryRaw<LockedGradeItem[]>`
+      SELECT "classId", "title", "maxMarks" FROM "GradeItem" WHERE id = ${id} FOR UPDATE`;
+    if (!item) return { status: 404, error: "Grade item not found" };
+    if (!await canManageExamClass(actor, item.classId, tx)) return { status: 403, error: "Forbidden: not your class" };
+    const homework = await tx.homework.findFirst({ where: { gradeItemId: id }, select: { teacher: { select: { userId: true } } } });
+    if (homework && !ownsHomework(actor, homework.teacher.userId)) return { status: 403, error: "Only the homework owner or admin can manage its grades" };
+    if (homework) return { status: 409, error: "Edit this item in Homework to keep marks and feedback in sync." };
+    return { item };
   };
 
-  // GET gradebook matrix for a class (optionally filtered to one subject).
+  const classGradebook = async (actor: JwtPayload, classId: string, subjectId?: string) => {
+    const { hidden, homeworkByItem } = await homeworkGradeLinks(actor, classId);
+    const [students, gradeItems, weights] = await Promise.all([
+      prisma.student.findMany({
+        where: { classId },
+        select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } } },
+        orderBy: { studentCode: "asc" },
+      }),
+      prisma.gradeItem.findMany({
+        where: { classId, id: { notIn: hidden }, ...(subjectId ? { subjectId } : {}) },
+        select: {
+          id: true, title: true, category: true, maxMarks: true, date: true, subjectId: true,
+          grades: { select: { studentId: true, marks: true, comment: true, updatedAt: true } },
+        },
+        orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+      }),
+      weightsForClass(classId),
+    ]);
+    const byStudent: Record<string, Record<string, { marks: number | null; comment: string | null; updatedAt: Date }>> = {};
+    const items = gradeItems.map(({ grades, ...item }) => {
+      for (const { studentId, ...grade } of grades) (byStudent[studentId] ||= {})[item.id] = grade;
+      return { ...item, homeworkId: homeworkByItem.get(item.id) ?? null };
+    });
+    const rows = students.map(student => {
+      const grades = byStudent[student.id] || {};
+      const { categoryAverages, overall } = computeOverall(items, grades, weights);
+      return {
+        studentId: student.id,
+        name: fullName(student.user),
+        code: student.studentCode,
+        grades, categoryAverages, overall,
+        letter: overall != null ? letterGrade(overall) : null,
+        warning: overall != null && overall < WARNING_THRESHOLD,
+      };
+    });
+    return { items, weights, rows, categories: GRADE_CATEGORIES };
+  };
+
   app.get("/api/gradebook", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const { classId, subjectId } = req.query as { classId?: string; subjectId?: string };
-    if (!classId) { res.status(400).json({ error: "classId is required" }); return; }
+    const { classId, subjectId } = req.query;
+    if (typeof classId !== "string" || !classId || (subjectId != null && typeof subjectId !== "string")) {
+      res.status(400).json({ error: "Select a class and a valid subject." }); return;
+    }
     if (!(await canAccessTeacherClass(req, classId))) {
       res.status(403).json({ error: "Forbidden: not your class" });
       return;
     }
     try {
-      const hiddenItemIds = await hiddenHomeworkGradeIds((req as any).user, classId);
-      const [students, items, weights] = await Promise.all([
-        prisma.student.findMany({ where: { classId }, include: { user: true }, orderBy: { studentCode: "asc" } }),
-        prisma.gradeItem.findMany({
-          where: { classId, id: { notIn: hiddenItemIds }, ...(subjectId ? { subjectId } : {}) },
-          orderBy: [{ date: "asc" }, { createdAt: "asc" }],
-        }),
-        weightsForClass(classId),
-      ]);
-      const itemIds = items.map((i: any) => i.id);
-      const grades = itemIds.length
-        ? await prisma.grade.findMany({ where: { gradeItemId: { in: itemIds } } })
-        : [];
-      const byStudent: Record<string, Record<string, any>> = {};
-      for (const g of grades) {
-        (byStudent[g.studentId] ||= {})[g.gradeItemId] = { marks: g.marks, comment: g.comment };
-      }
-      const rows = students.map((s: any) => {
-        const gradesByItem = byStudent[s.id] || {};
-        const { categoryAverages, overall } = computeOverall(items as any, gradesByItem, weights);
-        return {
-          studentId: s.id,
-          name: fullName(s.user),
-          code: s.studentCode,
-          grades: gradesByItem,
-          categoryAverages,
-          overall,
-          letter: overall != null ? letterGrade(overall) : null,
-          warning: overall != null && overall < WARNING_THRESHOLD,
-        };
-      });
-      res.json({
-        items: items.map((i: any) => ({
-          id: i.id, title: i.title, category: i.category, maxMarks: i.maxMarks,
-          date: i.date, subjectId: i.subjectId,
-        })),
-        weights,
-        rows,
-        categories: GRADE_CATEGORIES,
-      });
+      res.json(await classGradebook((req as any).user, classId, typeof subjectId === "string" ? subjectId : undefined));
     } catch (err: any) {
       if (err?.code === "P2021" || err?.code === "P2022") {
-        logger.warn("Gradebook tables missing — run `prisma migrate deploy`. Returning empty gradebook.");
-        res.json({ items: [], weights: { ...DEFAULT_WEIGHTS }, rows: [], categories: GRADE_CATEGORIES });
+        res.status(503).json({ error: "Gradebook not migrated yet" });
         return;
       }
       logger.error("Error building gradebook:", err);
@@ -11478,14 +11454,14 @@ async function startServer() {
     const normalizedTitle = normalizeGradeItemTitle(title);
     const normalizedMaxMarks = maxMarks == null ? 100 : parseGradeItemMaxMarks(maxMarks);
     const normalizedDate = parseGradeItemDate(date);
-    if (!normalizedTitle || !category || typeof classId !== "string") {
+    if (!normalizedTitle || !category || typeof classId !== "string" || !classId.trim()) {
       res.status(400).json({ error: "A title, category and class are required" }); return;
     }
     if (!isGradeCategory(category)) { res.status(400).json({ error: "Invalid category" }); return; }
     if (normalizedMaxMarks == null) { res.status(400).json({ error: "Max marks must be greater than 0 and no more than 10,000" }); return; }
     if (!normalizedDate) { res.status(400).json({ error: "Invalid grade item date" }); return; }
     if (!(await canManageExamClass(jwtUser, classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
-    if (subjectId && (typeof subjectId !== "string" || !(await subjectBelongsToClass(subjectId, classId)))) {
+    if (subjectId != null && (typeof subjectId !== "string" || !(await subjectBelongsToClass(subjectId, classId)))) {
       res.status(400).json({ error: "Subject is not assigned to this class" }); return;
     }
     try {
@@ -11512,10 +11488,6 @@ async function startServer() {
     const { id } = req.params;
     const { title, category, maxMarks, date, subjectId } = req.body || {};
     try {
-      const existingItem = await prisma.gradeItem.findUnique({ where: { id }, select: { classId: true } });
-      if (!existingItem) { res.status(404).json({ error: "Grade item not found" }); return; }
-      if (!(await canManageExamClass(jwtUser, existingItem.classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
-      if (!await canManageHomeworkGradeItem(jwtUser, id)) { res.status(403).json({ error: "Only the homework owner or admin can manage its grade item" }); return; }
       const normalizedTitle = title === undefined ? undefined : normalizeGradeItemTitle(title);
       const normalizedMaxMarks = maxMarks === undefined ? undefined : parseGradeItemMaxMarks(maxMarks);
       const normalizedDate = date === undefined ? undefined : parseGradeItemDate(date);
@@ -11523,19 +11495,28 @@ async function startServer() {
       if (category !== undefined && !isGradeCategory(category)) { res.status(400).json({ error: "Invalid category" }); return; }
       if (maxMarks !== undefined && normalizedMaxMarks == null) { res.status(400).json({ error: "Max marks must be greater than 0 and no more than 10,000" }); return; }
       if (date !== undefined && !normalizedDate) { res.status(400).json({ error: "Invalid grade item date" }); return; }
-      if (subjectId && (typeof subjectId !== "string" || !(await subjectBelongsToClass(subjectId, existingItem.classId)))) {
-        res.status(400).json({ error: "Subject is not assigned to this class" }); return;
-      }
-      const item = await prisma.gradeItem.update({
-        where: { id },
-        data: {
-          ...(normalizedTitle !== undefined ? { title: normalizedTitle } : {}),
-          ...(category !== undefined ? { category } : {}),
-          ...(normalizedMaxMarks !== undefined ? { maxMarks: normalizedMaxMarks } : {}),
-          ...(normalizedDate !== undefined ? { date: normalizedDate } : {}),
-          ...(subjectId !== undefined ? { subjectId: subjectId || null } : {}),
-        },
+      const result = await prisma.$transaction(async tx => {
+        const locked = await lockGradeItemForEdit(tx, jwtUser, id);
+        if ("error" in locked) return locked;
+        if (subjectId != null && (typeof subjectId !== "string" || !(await subjectBelongsToClass(subjectId, locked.item.classId, tx)))) {
+          return { status: 400, error: "Subject is not assigned to this class" };
+        }
+        if (normalizedMaxMarks != null && normalizedMaxMarks < locked.item.maxMarks) {
+          const { _max } = await tx.grade.aggregate({ where: { gradeItemId: id }, _max: { marks: true } });
+          if (_max.marks != null && _max.marks > normalizedMaxMarks) {
+            return { status: 409, error: `Max marks cannot be lower than the highest saved mark (${_max.marks}).` };
+          }
+        }
+        const item = await tx.gradeItem.update({
+          where: { id },
+          data: {
+            title: normalizedTitle, category, maxMarks: normalizedMaxMarks, date: normalizedDate, subjectId,
+          },
+        });
+        return { item };
       });
+      if ("error" in result) { res.status(result.status).json({ error: result.error }); return; }
+      const { item } = result;
       await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "GRADE_ITEM", id,
         `Grade item '${item.title}' updated.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(item);
@@ -11554,7 +11535,8 @@ async function startServer() {
       const existingItem = await prisma.gradeItem.findUnique({ where: { id }, select: { classId: true } });
       if (!existingItem) { res.status(404).json({ error: "Grade item not found" }); return; }
       if (!(await canManageExamClass(jwtUser, existingItem.classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
-      if (!await canManageHomeworkGradeItem(jwtUser, id)) { res.status(403).json({ error: "Only the homework owner or admin can manage its grade item" }); return; }
+      const homework = await prisma.homework.findFirst({ where: { gradeItemId: id }, select: { teacher: { select: { userId: true } } } });
+      if (homework && !ownsHomework(jwtUser, homework.teacher.userId)) { res.status(403).json({ error: "Only the homework owner or admin can manage its grade item" }); return; }
       await prisma.$transaction(async tx => {
         await tx.homework.updateMany({ where: { gradeItemId: id }, data: { gradeItemId: null } });
         await tx.gradeItem.delete({ where: { id } });
@@ -11573,63 +11555,42 @@ async function startServer() {
   app.post("/api/grades/bulk", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!canManageGrades(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
-    const { gradeItemId, entries } = req.body as {
-      gradeItemId: string;
-      entries: Array<{ studentId: string; marks: number | null; comment?: string }>;
-    };
-    if (!gradeItemId || !Array.isArray(entries)) { res.status(400).json({ error: "gradeItemId and entries[] are required" }); return; }
+    const { gradeItemId, entries, expectedMaxMarks } = req.body || {};
+    if (typeof gradeItemId !== "string" || !gradeItemId || !Array.isArray(entries)) {
+      res.status(400).json({ error: "gradeItemId and entries[] are required" }); return;
+    }
     try {
-      const item = await prisma.gradeItem.findUnique({ where: { id: gradeItemId } });
-      if (!item) { res.status(404).json({ error: "Grade item not found" }); return; }
-      if (!(await canManageExamClass(jwtUser, item.classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
-      if (!await canManageHomeworkGradeItem(jwtUser, gradeItemId)) { res.status(403).json({ error: "Only the homework owner or admin can manage its grades" }); return; }
-      const classStudentIds = new Set(
-        (await prisma.student.findMany({ where: { classId: item.classId }, select: { id: true } })).map((s) => s.id),
-      );
-      const existing = await prisma.grade.findMany({ where: { gradeItemId } });
-      const prevByStudent: Record<string, any> = {};
-      for (const g of existing) prevByStudent[g.studentId] = g;
-
-      const normalized: Array<{ studentId: string; marks: number | null; comment: string }> = [];
-      for (const e of entries) {
-        if (!classStudentIds.has(e.studentId)) {
-          res.status(400).json({ error: `Student ${e.studentId} is not enrolled in this class` });
-          return;
+      const result = await prisma.$transaction(async tx => {
+        const locked = await lockGradeItemForEdit(tx, jwtUser, gradeItemId);
+        if ("error" in locked) return locked;
+        const { item } = locked;
+        if (expectedMaxMarks !== undefined && expectedMaxMarks !== item.maxMarks) {
+          return { status: 409, error: "The maximum mark changed. Refresh and check this item before saving." };
         }
-        let marks: number | null = e.marks == null || (e.marks as any) === "" ? null : Number(e.marks);
-        if (marks != null && (Number.isNaN(marks) || marks < 0 || marks > item.maxMarks)) {
-          res.status(400).json({ error: `Marks must be between 0 and ${item.maxMarks}` });
-          return;
-        }
-        normalized.push({ studentId: e.studentId, marks, comment: e.comment || "" });
-      }
-
-      let changed = 0;
-      await prisma.$transaction(
-        normalized.map((e) => {
-          const marks = e.marks;
-          const prev = prevByStudent[e.studentId];
-          if (!prev || prev.marks !== marks || (prev.comment || "") !== (e.comment || "")) changed += 1;
-          return prisma.grade.upsert({
-            where: { gradeItemId_studentId: { gradeItemId, studentId: e.studentId } },
-            update: { marks, comment: e.comment || null, gradedById: jwtUser.userId },
-            create: { gradeItemId, studentId: e.studentId, marks, comment: e.comment || null, gradedById: jwtUser.userId },
+        const students = await tx.student.findMany({ where: { classId: item.classId }, select: { id: true } });
+        const existing = await tx.grade.findMany({
+          where: { gradeItemId }, select: { studentId: true, marks: true, comment: true, updatedAt: true },
+        });
+        const plan = planGradeChanges(entries, item.maxMarks, new Set(students.map(s => s.id)), existing);
+        if ("error" in plan) return plan;
+        for (const { studentId, marks, comment } of plan.changes) {
+          const data = { marks, comment, gradedById: jwtUser.userId };
+          await tx.grade.upsert({
+            where: { gradeItemId_studentId: { gradeItemId, studentId } },
+            update: data,
+            create: { gradeItemId, studentId, ...data },
           });
-        })
-      );
-
-      // Per-mark audit for changed entries (capped to avoid log floods).
-      const changedEntries = normalized.filter((e) => {
-        const prev = prevByStudent[e.studentId];
-        return !prev || prev.marks !== e.marks;
-      }).slice(0, 50);
-      for (const e of changedEntries) {
-        const prev = prevByStudent[e.studentId];
+        }
+        return { changes: plan.changes, title: item.title };
+      });
+      if ("error" in result) { res.status(result.status).json({ error: result.error }); return; }
+      const changedMarks = result.changes.filter(e => e.previousMarks !== e.marks).slice(0, 50);
+      for (const e of changedMarks) {
         await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "GRADE", `${gradeItemId}:${e.studentId}`,
-          `Grade for student ${e.studentId} on '${item.title}': ${prev?.marks ?? "—"} → ${e.marks ?? "—"}`,
+          `Grade for student ${e.studentId} on '${result.title}': ${e.previousMarks ?? "—"} → ${e.marks ?? "—"}`,
           req.ip, req.headers["user-agent"] || null, "SUCCESS").catch(() => {});
       }
-      res.json({ success: true, saved: entries.length, changed });
+      res.json({ success: true, saved: entries.length, changed: result.changes.length });
     } catch (err) {
       logger.error("Error saving grades:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -11637,13 +11598,13 @@ async function startServer() {
   });
 
   app.get("/api/category-weights", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const { classId } = req.query as { classId?: string };
-    if (!classId) { res.status(400).json({ error: "classId is required" }); return; }
+    const { classId } = req.query;
+    if (typeof classId !== "string" || !classId) { res.status(400).json({ error: "classId is required" }); return; }
     if (!(await canAccessTeacherClass(req, classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
     try {
       res.json(await weightsForClass(classId));
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json({ ...DEFAULT_WEIGHTS }); return; }
+      if (err?.code === "P2021" || err?.code === "P2022") { res.status(503).json({ error: "Gradebook not migrated yet" }); return; }
       logger.error("Error fetching category weights:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -11652,12 +11613,13 @@ async function startServer() {
   app.put("/api/category-weights", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!canManageGrades(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
-    const { classId, weights } = req.body as { classId: string; weights: Record<string, number> };
-    if (!classId || !weights || typeof weights !== "object" || Array.isArray(weights)) { res.status(400).json({ error: "classId and weights are required" }); return; }
+    const { classId, weights } = req.body || {};
+    if (typeof classId !== "string" || !classId || !weights || typeof weights !== "object" || Array.isArray(weights)) { res.status(400).json({ error: "classId and weights are required" }); return; }
+    if (Object.keys(weights).some(category => !isGradeCategory(category))) { res.status(400).json({ error: "Invalid category" }); return; }
     if (!(await canManageExamClass(jwtUser, classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
     const normalizedWeights: Record<string, number> = {};
     for (const category of GRADE_CATEGORIES) {
-      if (weights[category] == null) continue;
+      if (weights[category] === undefined) continue;
       const weight = parseCategoryWeight(weights[category]);
       if (weight == null) { res.status(400).json({ error: `${category} weight must be a whole number between 0 and 100` }); return; }
       normalizedWeights[category] = weight;
@@ -11686,26 +11648,45 @@ async function startServer() {
 
   // Build a full progress payload for one student (used by teacher + student views).
   const buildStudentProgress = async (studentId: string, viewer?: JwtPayload) => {
-    const student = await prisma.student.findUnique({ where: { id: studentId }, include: { user: true, class: true } });
+    const student = await prisma.student.findUnique({
+      where: { id: studentId },
+      select: {
+        id: true, classId: true, studentCode: true,
+        user: { select: { firstName: true, lastName: true } }, class: { select: { name: true } },
+      },
+    });
     if (!student) return null;
     const classId = student.classId;
-    const hiddenItemIds = new Set(classId ? await hiddenHomeworkGradeIds(viewer, classId) : []);
+    const hidden = classId && viewer?.role === "TEACHER" ? (await homeworkGradeLinks(viewer, classId)).hidden : [];
     const items = classId
-      ? await prisma.gradeItem.findMany({ where: { classId }, include: { subject: true }, orderBy: [{ date: "asc" }] })
+      ? await prisma.gradeItem.findMany({
+          where: { classId, id: { notIn: hidden } },
+          include: {
+            subject: { select: { name: true } },
+            grades: { where: { studentId }, select: { marks: true, comment: true } },
+          },
+          orderBy: [{ date: "asc" }, { createdAt: "asc" }],
+        })
       : [];
-    const itemIds = items.map((i: any) => i.id);
-    const grades = itemIds.length
-      ? await prisma.grade.findMany({ where: { gradeItemId: { in: itemIds }, studentId } })
-      : [];
-    const gByItem: Record<string, any> = {};
-    for (const g of grades) gByItem[g.gradeItemId] = { marks: g.marks, comment: g.comment };
     const weights = classId ? await weightsForClass(classId) : { ...DEFAULT_WEIGHTS };
-
-    // Group items by subject.
-    const bySubject: Record<string, { name: string; items: any[] }> = {};
-    for (const it of items) {
-      const key = it.subjectId || "__general__";
-      (bySubject[key] ||= { name: it.subject?.name || "General", items: [] }).items.push(it);
+    const gByItem: Record<string, { marks: number | null }> = {};
+    const bySubject: Record<string, { name: string; items: typeof items }> = {};
+    const trend = [];
+    const comments = [];
+    for (const item of items) {
+      const key = item.subjectId || "__general__";
+      const name = item.subject?.name || "General";
+      (bySubject[key] ||= { name, items: [] }).items.push(item);
+      const [grade] = item.grades;
+      if (!grade) continue;
+      gByItem[item.id] = grade;
+      if (grade.marks != null && item.maxMarks > 0) {
+        trend.push({
+          date: item.date, title: item.title, category: item.category,
+          percent: round1((grade.marks / item.maxMarks) * 100),
+        });
+      }
+      if (grade.comment) comments.push({ item: item.title, subject: name, comment: grade.comment });
     }
     const subjects = Object.entries(bySubject).map(([subjectId, grp]) => {
       const { categoryAverages, overall } = computeOverall(grp.items, gByItem, weights);
@@ -11715,57 +11696,25 @@ async function startServer() {
         warning: overall != null && overall < WARNING_THRESHOLD,
       };
     });
-    const graded = subjects.filter((s) => s.average != null);
-    const termAverage = graded.length ? round1(graded.reduce((a, s) => a + (s.average || 0), 0) / graded.length) : null;
-
-    // Trend: each graded item's percentage over time.
-    const trend = items
-      .filter((it: any) => !hiddenItemIds.has(it.id) && gByItem[it.id]?.marks != null && it.maxMarks > 0)
-      .map((it: any) => ({
-        date: it.date, title: it.title, category: it.category,
-        percent: round1((gByItem[it.id].marks / it.maxMarks) * 100),
-      }));
-
-    const comments = items
-      .filter((it: any) => !hiddenItemIds.has(it.id) && gByItem[it.id]?.comment)
-      .map((it: any) => ({ item: it.title, subject: it.subject?.name || "General", comment: gByItem[it.id].comment }));
+    const { overall: termAverage } = computeOverall(items, gByItem, weights);
 
     const readiness = await prisma.gedReadiness.findMany({ where: { studentId } });
     const readinessBySubject: Record<string, any> = {};
     for (const r of readiness) readinessBySubject[r.subject] = { status: r.status, note: r.note, updatedAt: r.updatedAt };
 
-    // Aggregate exam performance per GED subject.
-    // Subject.code is a free-text field the school sets (e.g. seeded as "GED-MATH",
-    // "GED-SCI", "GED-SOC" — not the bare GED_SUBJECTS enum values), so an exact-match
-    // filter against GED_SUBJECTS silently matches nothing. Match loosely against both
-    // code and name instead.
-    // Exam.subjectId is a required field, so filtering it against { not: null }
-    // is redundant (every exam already has one) — and Prisma 7 now throws a
-    // PrismaClientValidationError ("Argument `not` must not be null") for a
-    // null-filter against a non-nullable column, which was crashing this
-    // endpoint for every student. Just drop the no-op filter.
     const examAttempts = await prisma.examAttempt.findMany({
-      where: { studentId, isCompleted: true },
-      include: { exam: { include: { subject: true } } },
+      where: { studentId, isCompleted: true, score: { not: null }, invalidatedAt: null },
+      select: {
+        score: true, state: true, gradingStatus: true, frozenContent: true,
+        exam: {
+          select: {
+            totalMarks: true, subject: { select: { code: true, name: true } },
+            resultPolicy: { select: { releaseMode: true, releaseAt: true, showScore: true } },
+          },
+        },
+      },
     });
-
-    const examStatsBySubject: Record<string, { examAverage: number; attemptCount: number }> = {};
-    for (const sub of GED_SUBJECTS) {
-      examStatsBySubject[sub] = { examAverage: 0, attemptCount: 0 };
-    }
-
-    for (const attempt of examAttempts) {
-      const subjectCode = matchGedSubject(attempt.exam.subject?.code, attempt.exam.subject?.name);
-      if (!subjectCode || !examStatsBySubject[subjectCode]) continue;
-      const stats = examStatsBySubject[subjectCode];
-      stats.attemptCount++;
-      if (attempt.score != null && attempt.exam.totalMarks) {
-        const pct = (attempt.score / attempt.exam.totalMarks) * 100;
-        stats.examAverage = stats.examAverage === 0
-          ? pct
-          : (stats.examAverage * (stats.attemptCount - 1) + pct) / stats.attemptCount;
-      }
-    }
+    const examStatsBySubject = gedExamStats(examAttempts);
 
     return {
       student: { id: student.id, name: fullName(student.user), code: student.studentCode, className: student.class?.name || "Unassigned" },
@@ -11857,7 +11806,7 @@ async function startServer() {
       }).length;
       const homeworkCount = student.homeworkSubmissions.length;
       const onTimeHomeworkCount = student.homeworkSubmissions.filter(hs => {
-        return hs.submittedAt <= new Date(hs.homework.dueDate);
+        return homeworkOnTime(hs.submittedAt, hs.homework.dueDate);
       }).length;
       const gedPassedCount = student.gedReadiness.filter(r => r.status === 'PASSED').length;
       const gedReadyCount = student.gedReadiness.filter(r => r.status === 'READY' || r.status === 'PASSED').length;
@@ -11933,7 +11882,7 @@ async function startServer() {
         select: { classId: true },
       });
       if (!student) { res.status(404).json({ error: "Student not found" }); return; }
-      if (student.classId && !(await canAccessTeacherClass(req, student.classId))) {
+      if ((req as any).user.role === "TEACHER" && (!student.classId || !(await canAccessTeacherClass(req, student.classId)))) {
         res.status(403).json({ error: "Forbidden: not your class" });
         return;
       }
@@ -11954,7 +11903,7 @@ async function startServer() {
       const data = await buildStudentProgress(s.id);
       res.json(data);
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json(null); return; }
+      if (err?.code === "P2021" || err?.code === "P2022") { res.status(503).json({ error: "Gradebook not migrated yet" }); return; }
       logger.error("Error building own progress:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -11999,8 +11948,9 @@ async function startServer() {
 
   // GED readiness matrix for a class.
   app.get("/api/ged-readiness", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const { classId } = req.query as { classId?: string };
-    if (!classId) { res.status(400).json({ error: "classId is required" }); return; }
+    const { classId } = req.query;
+    if (typeof classId !== "string" || !classId) { res.status(400).json({ error: "classId is required" }); return; }
+    if (!(await canAccessTeacherClass(req, classId))) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
     try {
       const students = await prisma.student.findMany({ where: { classId }, include: { user: true }, orderBy: { studentCode: "asc" } });
       const records = await prisma.gedReadiness.findMany({ where: { studentId: { in: students.map((s: any) => s.id) } } });
@@ -12024,7 +11974,7 @@ async function startServer() {
       });
     } catch (err: any) {
       if (err?.code === "P2021" || err?.code === "P2022") {
-        res.json({ subjects: GED_SUBJECTS, statuses: GED_STATUSES, rows: [] });
+        res.status(503).json({ error: "Gradebook not migrated yet" });
         return;
       }
       logger.error("Error fetching GED readiness:", err);
@@ -12036,9 +11986,14 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (!canManageGrades(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
     const { studentId, subject, status, note } = req.body || {};
-    if (!studentId || !subject || !status) { res.status(400).json({ error: "studentId, subject and status are required" }); return; }
+    if (typeof studentId !== "string" || !studentId || !subject || !status) { res.status(400).json({ error: "studentId, subject and status are required" }); return; }
     if (!GED_SUBJECTS.includes(subject) || !GED_STATUSES.includes(status)) { res.status(400).json({ error: "Invalid subject or status" }); return; }
     try {
+      const student = await prisma.student.findUnique({ where: { id: studentId }, select: { classId: true } });
+      if (!student) { res.status(404).json({ error: "Student not found" }); return; }
+      if (jwtUser.role === "TEACHER" && (!student.classId || !await canManageExamClass(jwtUser, student.classId))) {
+        res.status(403).json({ error: "Forbidden: not your class" }); return;
+      }
       const existing = await prisma.gedReadiness.findUnique({ where: { studentId_subject: { studentId, subject } } });
       const record = await prisma.gedReadiness.upsert({
         where: { studentId_subject: { studentId, subject } },
@@ -12070,7 +12025,7 @@ async function startServer() {
       for (const r of records) bySub[r.subject] = r;
       res.json(GED_SUBJECTS.map((sub) => ({ subject: sub, status: bySub[sub]?.status || "NOT_READY", note: bySub[sub]?.note || null })));
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json([]); return; }
+      if (err?.code === "P2021" || err?.code === "P2022") { res.status(503).json({ error: "Gradebook not migrated yet" }); return; }
       logger.error("Error fetching own GED readiness:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -12079,33 +12034,25 @@ async function startServer() {
   // Class performance report: per-category + overall class averages, grade
   // distribution, and GED readiness distribution.
   app.get("/api/reports/class-performance", authMiddleware, reportRole(["ADMIN", "TEACHER"]), async (req, res) => {
-    const { classId, subjectId } = req.query as { classId?: string; subjectId?: string };
-    if (!classId) { res.status(400).json({ error: "classId is required" }); return; }
+    const { classId, subjectId } = req.query;
+    if (typeof classId !== "string" || !classId || (subjectId != null && typeof subjectId !== "string")) {
+      res.status(400).json({ error: "Select a class and a valid subject." }); return;
+    }
     if (!(await canAccessTeacherClass(req, classId))) {
       res.status(403).json({ error: "Forbidden: not your class" });
       return;
     }
     try {
-      const [students, items, weights] = await Promise.all([
-        prisma.student.findMany({ where: { classId }, include: { user: true } }),
-        prisma.gradeItem.findMany({ where: { classId, ...(subjectId ? { subjectId } : {}) } }),
-        weightsForClass(classId),
-      ]);
-      const itemIds = items.map((i: any) => i.id);
-      const grades = itemIds.length ? await prisma.grade.findMany({ where: { gradeItemId: { in: itemIds } } }) : [];
-      const byStudent: Record<string, Record<string, any>> = {};
-      for (const g of grades) (byStudent[g.studentId] ||= {})[g.gradeItemId] = { marks: g.marks };
-
+      const { rows, weights } = await classGradebook((req as any).user, classId, typeof subjectId === "string" ? subjectId : undefined);
       const overalls: number[] = [];
       const distribution: Record<string, number> = { "A+": 0, A: 0, B: 0, C: 0, D: 0, F: 0 };
       const catSums: Record<string, { sum: number; n: number }> = {};
       let warnings = 0;
-      for (const s of students) {
-        const { categoryAverages, overall } = computeOverall(items as any, byStudent[s.id] || {}, weights);
+      for (const { categoryAverages, overall, letter, warning } of rows) {
         if (overall != null) {
           overalls.push(overall);
-          distribution[letterGrade(overall)] = (distribution[letterGrade(overall)] || 0) + 1;
-          if (overall < WARNING_THRESHOLD) warnings += 1;
+          distribution[letter] += 1;
+          if (warning) warnings += 1;
         }
         for (const c of Object.keys(categoryAverages)) {
           (catSums[c] ||= { sum: 0, n: 0 });
@@ -12116,17 +12063,18 @@ async function startServer() {
       const categoryAverages: Record<string, number | null> = {};
       for (const c of GRADE_CATEGORIES) categoryAverages[c] = catSums[c]?.n ? round1(catSums[c].sum / catSums[c].n) : null;
 
-      const readiness = await prisma.gedReadiness.findMany({ where: { studentId: { in: students.map((s: any) => s.id) } } });
+      const readiness = await prisma.gedReadiness.findMany({ where: { studentId: { in: rows.map(row => row.studentId) } } });
       const readinessDist: Record<string, Record<string, number>> = {};
       for (const sub of GED_SUBJECTS) {
-        readinessDist[sub] = Object.fromEntries(GED_STATUSES.map((st) => [st, 0]));
+        readinessDist[sub] = Object.fromEntries(GED_STATUSES.map(st => [st, st === "NOT_READY" ? rows.length : 0]));
       }
       for (const r of readiness) {
-        if (readinessDist[r.subject]) readinessDist[r.subject][r.status] = (readinessDist[r.subject][r.status] || 0) + 1;
+        readinessDist[r.subject].NOT_READY -= 1;
+        readinessDist[r.subject][r.status] += 1;
       }
 
       res.json({
-        studentCount: students.length,
+        studentCount: rows.length,
         gradedCount: overalls.length,
         classAverage: overalls.length ? round1(overalls.reduce((a, b) => a + b, 0) / overalls.length) : null,
         categoryAverages,
@@ -12137,7 +12085,7 @@ async function startServer() {
       });
     } catch (err: any) {
       if (err?.code === "P2021" || err?.code === "P2022") {
-        res.json({ studentCount: 0, gradedCount: 0, classAverage: null, categoryAverages: {}, distribution: {}, warnings: 0, readinessDistribution: {}, weights: { ...DEFAULT_WEIGHTS } });
+        res.status(503).json({ error: "Gradebook not migrated yet" });
         return;
       }
       logger.error("Error building class performance:", err);
@@ -14532,6 +14480,24 @@ async function startServer() {
   const HOMEWORK_FEEDBACK_MAX = 5_000;
   const HOMEWORK_RESOURCE_URL = /^\/(?:news\/[0-9a-f-]{36}|elibrary\/[0-9a-f-]{36}\/read)$/i;
 
+  class HomeworkWriteError extends Error {
+    constructor(readonly status: number, message: string) { super(message); }
+  }
+
+  const lockHomework = async (tx: Prisma.TransactionClient, id: string) => {
+    const [homework] = await tx.$queryRaw<Homework[]>`SELECT * FROM "Homework" WHERE "id" = ${id} FOR UPDATE`;
+    if (!homework) throw new HomeworkWriteError(404, "Homework not found");
+    return homework;
+  };
+
+  const homeworkResourceAvailable = async (url: string) => {
+    const [, kind, id] = url.split("/");
+    if (kind === "news") {
+      return !!await prisma.newsArticle.findFirst({ where: { id, source: { enabled: true } }, select: { id: true } });
+    }
+    return !!await prisma.ebook.findFirst({ where: { id, visibility: { in: ["ALL", "STUDENTS"] } }, select: { id: true } });
+  };
+
   const parseHomeworkAttachmentUrl = (value: unknown, allowResourceLink: boolean): string | null => {
     if (value === null || value === undefined || value === "") return null;
     const uploaded = parseHomeworkMediaUrl(value);
@@ -14578,9 +14544,16 @@ async function startServer() {
 
   /** The requesting teacher's record, or null. */
   const ownTeacher = (userId: string) => prisma.teacher.findUnique({ where: { userId } });
-  const canManageHomework = async (actor: JwtPayload, homework: { teacherId: string; classId: string }) => {
-    const teacher = await prisma.teacher.findUnique({ where: { id: homework.teacherId }, select: { userId: true } });
-    return ownsHomework(actor, teacher?.userId) && await canManageExamClass(actor, homework.classId);
+  const canManageHomework = async (actor: JwtPayload, homework: { teacherId: string; classId: string }, db: Pick<PrismaClient, "teacher"> = prisma) => {
+    const teacher = await db.teacher.findUnique({ where: { id: homework.teacherId }, select: { userId: true } });
+    return ownsHomework(actor, teacher?.userId) && await canManageExamClass(actor, homework.classId, db);
+  };
+  const lockManagedHomework = async (tx: Prisma.TransactionClient, id: string, actor: JwtPayload) => {
+    const homework = await lockHomework(tx, id);
+    if (!await canManageHomework(actor, homework, tx)) {
+      throw new HomeworkWriteError(403, "Only the homework owner or admin can manage this assignment");
+    }
+    return homework;
   };
 
   // Upload an attachment (teacher worksheet or student photo of paper work).
@@ -14647,13 +14620,14 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     const { title, instructions, classId, subjectId, dueDate, maxMarks, attachmentUrl } = req.body || {};
-    const cleanTitle = String(title ?? "").trim();
+    const cleanTitle = typeof title === "string" ? title.trim() : "";
     const due = parseHomeworkDueDate(dueDate);
     const parsedMaxMarks = parseHomeworkMaxMarks(maxMarks);
     const parsedAttachment = parseHomeworkAttachmentUrl(attachmentUrl, true);
     if (!cleanTitle || typeof classId !== "string" || !due) { res.status(400).json({ error: "Title, class and a valid due date are required" }); return; }
     if (cleanTitle.length > HOMEWORK_TITLE_MAX) { res.status(400).json({ error: `Title must be ${HOMEWORK_TITLE_MAX} characters or fewer` }); return; }
-    if (String(instructions ?? "").length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
+    if (instructions != null && typeof instructions !== "string") { res.status(400).json({ error: "Instructions must be text" }); return; }
+    if (instructions?.length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
     if (parsedMaxMarks === undefined) { res.status(400).json({ error: `Max marks must be greater than 0 and no more than ${HOMEWORK_MAX_MARKS.toLocaleString()}` }); return; }
     if (attachmentUrl && !parsedAttachment) { res.status(400).json({ error: "Invalid homework attachment" }); return; }
     try {
@@ -14685,6 +14659,10 @@ async function startServer() {
       if (!teacher) { res.status(400).json({ error: "No teacher profile available to own this homework" }); return; }
 
       if (parsedAttachment && parseHomeworkMediaUrl(parsedAttachment) && !await homeworkFilesExist([parsedAttachment])) { res.status(400).json({ error: "The uploaded worksheet is missing. Please upload it again." }); return; }
+      if (parsedAttachment && HOMEWORK_RESOURCE_URL.test(parsedAttachment) && !await homeworkResourceAvailable(parsedAttachment)) {
+        res.status(400).json({ error: "Choose a reading that students can open" });
+        return;
+      }
       const created = await hw().create({
         data: {
           title: cleanTitle,
@@ -14720,17 +14698,22 @@ async function startServer() {
         if (classId && !classIds.includes(classId)) { res.status(403).json({ error: "Forbidden: not your class" }); return; }
         where.classId = classId || { in: classIds };
       }
-      const rows = await hw().findMany({
+      const rows = await prisma.homework.findMany({
         where,
         include: {
           class: { select: { id: true, name: true, _count: { select: { students: true } } } },
           subject: { select: { id: true, name: true } },
           teacher: { include: { user: { select: { firstName: true, lastName: true } } } },
-          submissions: { select: { id: true, status: true, submittedAt: true } },
+          submissions: { select: { id: true, status: true, submittedAt: true, student: { select: { classId: true } } } },
         },
         orderBy: { dueDate: "desc" },
       });
-      res.json(rows);
+      res.json(rows.map(row => ({
+        ...row,
+        submissions: row.submissions
+          .filter(submission => submission.student.classId === row.classId)
+          .map(({ student, ...submission }) => submission),
+      })));
     } catch (err: any) {
       if (err?.code === "P2021" || err?.code === "P2022") { res.status(503).json({ error: "Homework needs its database update. Deploy pending migrations." }); return; }
       logger.error("Error listing homework:", err);
@@ -14743,7 +14726,7 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const row = await hw().findUnique({
+      const row = await prisma.homework.findUnique({
         where: { id: req.params.id },
         include: {
           class: { select: { id: true, name: true, students: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } } }, orderBy: { studentCode: "asc" } } } },
@@ -14760,7 +14743,8 @@ async function startServer() {
         res.status(403).json({ error: "Only the homework owner or admin can access this assignment" });
         return;
       }
-      res.json(row);
+      const roster = new Set(row.class.students.map(student => student.id));
+      res.json({ ...row, submissions: row.submissions.filter(submission => roster.has(submission.studentId)) });
     } catch (err) {
       logger.error("Error fetching homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -14776,14 +14760,15 @@ async function startServer() {
       const existing = await hw().findUnique({ where: { id: req.params.id } });
       if (!existing) { res.status(404).json({ error: "Homework not found" }); return; }
       if (!(await canManageHomework(jwtUser, existing))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      const data: any = {};
+      const data: Partial<Pick<Homework, "title" | "instructions" | "attachmentUrl" | "subjectId" | "dueDate" | "maxMarks" | "status">> = {};
       if (b.title !== undefined) {
-        const title = String(b.title).trim();
+        const title = typeof b.title === "string" ? b.title.trim() : "";
         if (!title) { res.status(400).json({ error: "Title is required" }); return; }
         if (title.length > HOMEWORK_TITLE_MAX) { res.status(400).json({ error: `Title must be ${HOMEWORK_TITLE_MAX} characters or fewer` }); return; }
         data.title = title;
       }
       if (b.instructions !== undefined) {
+        if (b.instructions != null && typeof b.instructions !== "string") { res.status(400).json({ error: "Instructions must be text" }); return; }
         const instructions = String(b.instructions ?? "").trim();
         if (instructions.length > HOMEWORK_INSTRUCTIONS_MAX) { res.status(400).json({ error: "Instructions are too long" }); return; }
         data.instructions = instructions || null;
@@ -14801,6 +14786,10 @@ async function startServer() {
           return;
         }
         if (attachment && parseHomeworkMediaUrl(attachment) && !await homeworkFilesExist([attachment])) { res.status(400).json({ error: "Worksheet file is missing. Upload it again." }); return; }
+        if (attachment && attachment !== existing.attachmentUrl && HOMEWORK_RESOURCE_URL.test(attachment) && !await homeworkResourceAvailable(attachment)) {
+          res.status(400).json({ error: "Choose a reading that students can open" });
+          return;
+        }
         data.attachmentUrl = attachment;
       }
       if (b.subjectId !== undefined) {
@@ -14818,21 +14807,6 @@ async function startServer() {
       if (b.maxMarks !== undefined) {
         const maxMarks = parseHomeworkMaxMarks(b.maxMarks);
         if (maxMarks === undefined) { res.status(400).json({ error: `Max marks must be greater than 0 and no more than ${HOMEWORK_MAX_MARKS.toLocaleString()}` }); return; }
-        if (maxMarks === null && existing.gradeItemId) {
-          res.status(409).json({ error: "Max marks cannot be removed after this homework has been synced to the gradebook" });
-          return;
-        }
-        if (maxMarks !== null) {
-          const highestScore = await hwSub().findFirst({
-            where: { homeworkId: existing.id, status: "MARKED", score: { not: null } },
-            orderBy: { score: "desc" },
-            select: { score: true },
-          });
-          if (highestScore?.score != null && highestScore.score > maxMarks) {
-            res.status(409).json({ error: `Max marks cannot be lower than the current highest score (${highestScore.score})` });
-            return;
-          }
-        }
         data.maxMarks = maxMarks;
       }
       if (b.status !== undefined) {
@@ -14840,10 +14814,22 @@ async function startServer() {
         data.status = b.status;
       }
       const updated = await prisma.$transaction(async (tx) => {
-        const row = await (tx as any).homework.update({ where: { id: req.params.id }, data });
-        if (existing.gradeItemId) {
+        const current = await lockHomework(tx, existing.id);
+        if (existing.updatedAt.getTime() !== current.updatedAt.getTime()) {
+          throw new HomeworkWriteError(409, "This homework changed. Refresh the assignment before saving.");
+        }
+        if (data.maxMarks !== undefined) {
+          const highest = await tx.homeworkSubmission.aggregate({
+            where: { homeworkId: current.id, status: "MARKED" },
+            _max: { score: true },
+          });
+          const conflict = homeworkMarksConflict(data.maxMarks, highest._max.score, !!current.gradeItemId);
+          if (conflict) throw new HomeworkWriteError(409, conflict);
+        }
+        const row = await tx.homework.update({ where: { id: current.id }, data });
+        if (row.gradeItemId) {
           await tx.gradeItem.updateMany({
-            where: { id: existing.gradeItemId },
+            where: { id: row.gradeItemId },
             data: {
               title: `Homework: ${row.title}`,
               maxMarks: row.maxMarks,
@@ -14861,6 +14847,7 @@ async function startServer() {
         `Homework '${updated.title}' updated.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(updated);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error updating homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -14870,36 +14857,28 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const existing = await hw().findUnique({
-        where: { id: req.params.id },
-        include: {
-          submissions: {
-            select: {
-              attachmentUrl: true,
-              attachments: { select: { url: true } },
-            },
-          },
-        },
+      const existing = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        const submissions = await tx.homeworkSubmission.findMany({
+          where: { homeworkId: homework.id },
+          select: { attachmentUrl: true, attachments: { select: { url: true } } },
+        });
+        if (homework.gradeItemId) await tx.gradeItem.deleteMany({ where: { id: homework.gradeItemId } });
+        await tx.classworkPlacement.deleteMany({ where: { classId: homework.classId, sourceType: "HOMEWORK", sourceId: homework.id } });
+        await tx.videoLearning.updateMany({ where: { homeworkId: homework.id }, data: { homeworkId: null } });
+        await tx.homework.delete({ where: { id: homework.id } });
+        return { ...homework, submissions };
       });
-      if (!existing) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, existing))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      await prisma.$transaction(async (tx) => {
-        if (existing.gradeItemId) await tx.gradeItem.deleteMany({ where: { id: existing.gradeItemId } });
-        await (tx as any).homework.delete({ where: { id: req.params.id } });
-      });
-      await Promise.all([
-        deleteHomeworkMediaIfUnreferenced(existing.attachmentUrl),
-        ...existing.submissions.map((submission: any) => deleteHomeworkMediaIfUnreferenced(submission.attachmentUrl)),
-        ...existing.submissions.flatMap((submission: any) =>
-          submission.attachments.map((attachment: any) =>
-            deleteHomeworkMediaIfUnreferenced(attachment.url),
-          ),
-        ),
+      const urls = new Set([
+        existing.attachmentUrl,
+        ...existing.submissions.flatMap(submission => [submission.attachmentUrl, ...submission.attachments.map(file => file.url)]),
       ]);
+      await Promise.all([...urls].map(deleteHomeworkMediaIfUnreferenced));
       await createAuditLog(jwtUser.userId, jwtUser.email, "DELETE", "HOMEWORK", req.params.id,
         `Homework '${existing.title}' deleted.`, req.ip, req.headers["user-agent"] || null, "WARNING");
       res.json({ success: true });
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error deleting homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -14944,7 +14923,8 @@ async function startServer() {
   app.post("/api/homework/:id/submit", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "STUDENT") { res.status(403).json({ error: "Only students can submit homework" }); return; }
-    const { text, attachmentUrl, attachments } = req.body || {};
+    const { text, attachmentUrl, attachments, expectedSubmissionUpdatedAt } = req.body || {};
+    if (text != null && typeof text !== "string") { res.status(400).json({ error: "The answer must be text" }); return; }
     const cleanText = String(text ?? "").trim();
     const parsedAttachment = parseHomeworkAttachmentUrl(attachmentUrl, false);
     const parsedAttachments = attachments === undefined
@@ -14964,15 +14944,19 @@ async function startServer() {
     try {
       const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId } });
       if (!student) { res.status(403).json({ error: "No student profile" }); return; }
-      const homework = await hw().findUnique({ where: { id: req.params.id } });
+      const homework = await prisma.homework.findUnique({ where: { id: req.params.id } });
       if (!homework || homework.classId !== student.classId) { res.status(404).json({ error: "Homework not found" }); return; }
       if (homework.status === "CLOSED") { res.status(403).json({ error: "This homework is closed for submissions" }); return; }
 
-      const existing = await hwSub().findUnique({
+      const existing = await prisma.homeworkSubmission.findUnique({
         where: { homeworkId_studentId: { homeworkId: homework.id, studentId: student.id } },
         include: { attachments: true },
       });
-      if (existing?.status === "MARKED") { res.status(409).json({ error: "Already marked — ask your teacher to reopen it if you need to resubmit" }); return; }
+      if (existing?.status === "MARKED") { res.status(409).json({ error: "Already marked. Ask your teacher to request changes before resubmitting." }); return; }
+      if (!homeworkSubmissionMatches(expectedSubmissionUpdatedAt, existing)) {
+        res.status(409).json({ error: "This submission changed. Refresh the assignment before submitting again." });
+        return;
+      }
       if (
         parsedAttachment
         && homeworkMediaOwnerId(parsedAttachment) !== jwtUser.userId
@@ -14998,24 +14982,33 @@ async function startServer() {
         if (stat.size !== file.size) { res.status(400).json({ error: "Attachment size does not match the uploaded file" }); return; }
       }
       const sub = await prisma.$transaction(async (tx) => {
+        const current = await lockHomework(tx, homework.id);
+        if (current.status !== "OPEN") throw new HomeworkWriteError(403, "This homework is closed for submissions");
+        const latest = await tx.homeworkSubmission.findUnique({
+          where: { homeworkId_studentId: { homeworkId: current.id, studentId: student.id } },
+          select: { updatedAt: true, status: true },
+        });
+        if (latest?.status === "MARKED" || !homeworkSubmissionMatches(existing?.updatedAt.toISOString() ?? null, latest)) {
+          throw new HomeworkWriteError(409, "This submission changed. Refresh the assignment before submitting again.");
+        }
         const saved = existing
-          ? await (tx as any).homeworkSubmission.update({ where: { id: existing.id }, data })
-          : await (tx as any).homeworkSubmission.create({ data: { ...data, homeworkId: homework.id, studentId: student.id } });
-        await (tx as any).homeworkSubmissionAttachment.deleteMany({
+          ? await tx.homeworkSubmission.update({ where: { id: existing.id }, data })
+          : await tx.homeworkSubmission.create({ data: { ...data, homeworkId: homework.id, studentId: student.id } });
+        await tx.homeworkSubmissionAttachment.deleteMany({
           where: { submissionId: saved.id },
         });
         if (parsedAttachments.length > 0) {
-          await (tx as any).homeworkSubmissionAttachment.createMany({
+          await tx.homeworkSubmissionAttachment.createMany({
             data: parsedAttachments.map((attachment) => ({
               submissionId: saved.id,
               ...attachment,
             })),
           });
         }
-        if (homework.gradeItemId) {
-          await tx.grade.deleteMany({ where: { gradeItemId: homework.gradeItemId, studentId: student.id } });
+        if (current.gradeItemId) {
+          await tx.grade.deleteMany({ where: { gradeItemId: current.gradeItemId, studentId: student.id } });
         }
-        return (tx as any).homeworkSubmission.findUnique({
+        return tx.homeworkSubmission.findUnique({
           where: { id: saved.id },
           include: { attachments: { orderBy: { uploadedAt: "asc" } } },
         });
@@ -15024,7 +15017,7 @@ async function startServer() {
       if (primaryAttachment) keptUrls.add(primaryAttachment);
       const removedUrls = [
         existing?.attachmentUrl,
-        ...(existing?.attachments ?? []).map((attachment: any) => attachment.url),
+        ...(existing?.attachments ?? []).map(attachment => attachment.url),
       ].filter((url): url is string => Boolean(url) && !keptUrls.has(String(url)));
       await Promise.all(
         [...new Set(removedUrls)].map((url) => deleteHomeworkMediaIfUnreferenced(url)),
@@ -15037,6 +15030,8 @@ async function startServer() {
 
       res.status(existing ? 200 : 201).json(sub);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
+      if ((err as { code?: string }).code === "P2002") { res.status(409).json({ error: "This file is already attached to another submission. Please upload a new copy." }); return; }
       logger.error("Error submitting homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -15047,40 +15042,40 @@ async function startServer() {
   app.post("/api/homework/:id/mark", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
-    const { studentId, score, feedback, status } = req.body || {};
-    if (!studentId) { res.status(400).json({ error: "studentId is required" }); return; }
+    const { studentId, score, feedback, status, expectedSubmissionUpdatedAt } = req.body || {};
+    if (typeof studentId !== "string" || !studentId) { res.status(400).json({ error: "studentId is required" }); return; }
     if (status !== "MARKED" && status !== "REDO") { res.status(400).json({ error: "Invalid marking status" }); return; }
     const newStatus = status;
     try {
-      const homework = await hw().findUnique({ where: { id: req.params.id } });
-      if (!homework) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, homework))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      const student = await prisma.student.findUnique({ where: { id: String(studentId) }, select: { id: true, classId: true, userId: true } });
-      if (!student || student.classId !== homework.classId) { res.status(400).json({ error: "Student is not in this homework class" }); return; }
-
-      const parsedScore = score === null || score === undefined || score === "" ? null : Number(score);
-      if (parsedScore != null && (!Number.isFinite(parsedScore) || parsedScore < 0)) { res.status(400).json({ error: "Invalid score" }); return; }
-      if (parsedScore != null && homework.maxMarks == null) { res.status(400).json({ error: "Set max marks before recording a score" }); return; }
-      if (parsedScore != null && homework.maxMarks != null && parsedScore > homework.maxMarks) {
-        res.status(400).json({ error: `Score cannot exceed ${homework.maxMarks}` });
-        return;
-      }
-
+      const parsedScore = newStatus === "MARKED" ? parseHomeworkScore(score) : null;
+      if (parsedScore === undefined) { res.status(400).json({ error: "Invalid score" }); return; }
+      if (feedback != null && typeof feedback !== "string") { res.status(400).json({ error: "Feedback must be text" }); return; }
       const cleanFeedback = String(feedback ?? "").trim();
       if (cleanFeedback.length > HOMEWORK_FEEDBACK_MAX) { res.status(400).json({ error: "Feedback is too long" }); return; }
       if (newStatus === "REDO" && !cleanFeedback) {
         res.status(400).json({ error: "Feedback is required when requesting changes" });
         return;
       }
-      const markData = {
-        status: newStatus,
-        score: newStatus === "MARKED" ? parsedScore : null,
-        feedback: cleanFeedback || null,
-        markedAt: new Date(),
-        markedById: jwtUser.userId,
-      };
-      const sub = await prisma.$transaction(async (tx) => {
-        const saved = await (tx as any).homeworkSubmission.upsert({
+      const { sub, homework } = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        const student = await tx.student.findUnique({ where: { id: studentId }, select: { classId: true, userId: true } });
+        if (!student || student.classId !== homework.classId) throw new HomeworkWriteError(400, "Student is not in this homework class");
+        const existing = await tx.homeworkSubmission.findUnique({
+          where: { homeworkId_studentId: { homeworkId: homework.id, studentId } },
+          select: { updatedAt: true },
+        });
+        const conflict = homeworkReviewConflict(newStatus, homework.status, existing, expectedSubmissionUpdatedAt);
+        if (conflict) throw new HomeworkWriteError(409, conflict);
+        if (parsedScore != null && homework.maxMarks == null) throw new HomeworkWriteError(400, "Set max marks before recording a score");
+        if (parsedScore != null && parsedScore > homework.maxMarks) throw new HomeworkWriteError(400, `Score cannot exceed ${homework.maxMarks}`);
+        const markData = {
+          status: newStatus,
+          score: parsedScore,
+          feedback: cleanFeedback || null,
+          markedAt: new Date(),
+          markedById: jwtUser.userId,
+        };
+        const saved = await tx.homeworkSubmission.upsert({
           where: { homeworkId_studentId: { homeworkId: homework.id, studentId } },
           update: markData,
           create: { homeworkId: homework.id, studentId, ...markData },
@@ -15096,22 +15091,23 @@ async function startServer() {
             await tx.grade.deleteMany({ where: { gradeItemId: homework.gradeItemId, studentId } });
           }
         }
-        return saved;
+        if (student.userId) await notificationService(tx, APP_URL).ensure({
+          userId: student.userId,
+          type: newStatus === "REDO" ? "HOMEWORK_REDO" : "HOMEWORK_MARKED",
+          title: newStatus === "REDO" ? "Homework needs changes" : "Homework marked",
+          message: newStatus === "REDO"
+            ? `${homework.title} was returned with feedback. Please update and resubmit it.`
+            : `${homework.title} has been marked${parsedScore == null ? "." : `: ${parsedScore} points.`}`,
+          href: studentHomeworkHref(homework.id),
+          sourceId: `homework-result:${saved.id}:${saved.updatedAt.getTime()}`,
+        });
+        return { sub: saved, homework };
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, newStatus === "REDO" ? "REDO" : "MARK", "HOMEWORK_SUBMISSION", sub.id,
         `Homework '${homework.title}' ${newStatus === "REDO" ? "returned for redo" : "marked"}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
-      if (student.userId) await ensureNotification({
-        userId: student.userId,
-        type: newStatus === "REDO" ? "HOMEWORK_REDO" : "HOMEWORK_MARKED",
-        title: newStatus === "REDO" ? "Homework needs changes" : "Homework marked",
-        message: newStatus === "REDO"
-          ? `${homework.title} was returned with feedback. Please update and resubmit it.`
-          : `${homework.title} has been marked${parsedScore == null ? "." : `: ${parsedScore} points.`}`,
-        href: "/student/homework",
-        sourceId: `homework-result:${sub.id}:${sub.updatedAt.getTime()}`,
-      });
       res.json(sub);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error marking homework:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -15122,24 +15118,24 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") { res.status(403).json({ error: "Forbidden" }); return; }
     try {
-      const homework = await hw().findUnique({ where: { id: req.params.id }, include: { submissions: true } });
-      if (!homework) { res.status(404).json({ error: "Homework not found" }); return; }
-      if (!(await canManageHomework(jwtUser, homework))) { res.status(403).json({ error: "Only the homework owner or admin can manage this assignment" }); return; }
-      if (homework.maxMarks == null) { res.status(400).json({ error: "Set max marks on this homework before syncing to the gradebook" }); return; }
-      const scored = homework.submissions.filter((s: any) => s.status === "MARKED" && s.score != null);
-      if (scored.length === 0 && !homework.gradeItemId) { res.status(400).json({ error: "No scored submissions to sync yet" }); return; }
-
-      const result = await prisma.$transaction(async (tx) => {
-        let gradeItemId = homework.gradeItemId as string | null;
+      const { result, homework } = await prisma.$transaction(async (tx) => {
+        const homework = await lockManagedHomework(tx, req.params.id, jwtUser);
+        if (homework.maxMarks == null) throw new HomeworkWriteError(400, "Set max marks on this homework before syncing to the gradebook");
+        const scored = await tx.homeworkSubmission.findMany({
+          where: { homeworkId: homework.id, student: { classId: homework.classId }, status: "MARKED", score: { not: null } },
+          select: { studentId: true, score: true, feedback: true },
+        });
+        let gradeItemId = homework.gradeItemId;
         if (gradeItemId) {
           const stillThere = await tx.gradeItem.findUnique({ where: { id: gradeItemId } });
           if (!stillThere) gradeItemId = null;
         }
         if (!gradeItemId) {
+          if (!scored.length) throw new HomeworkWriteError(400, "No scored submissions to sync yet");
           const item = await tx.gradeItem.create({
             data: {
               title: `Homework: ${homework.title}`,
-              category: "ASSIGNMENT" as any,
+              category: "ASSIGNMENT",
               maxMarks: homework.maxMarks,
               date: homework.dueDate,
               classId: homework.classId,
@@ -15148,7 +15144,7 @@ async function startServer() {
             },
           });
           gradeItemId = item.id;
-          await (tx as any).homework.update({ where: { id: homework.id }, data: { gradeItemId } });
+          await tx.homework.update({ where: { id: homework.id }, data: { gradeItemId } });
         } else {
           await tx.gradeItem.update({
             where: { id: gradeItemId },
@@ -15160,10 +15156,11 @@ async function startServer() {
             },
           });
         }
-        const scoredStudentIds = scored.map((submission: any) => submission.studentId);
+        const scoredStudentIds = scored.map(submission => submission.studentId);
         await tx.grade.deleteMany({
           where: {
             gradeItemId,
+            student: { classId: homework.classId },
             ...(scoredStudentIds.length ? { studentId: { notIn: scoredStudentIds } } : {}),
           },
         });
@@ -15174,13 +15171,14 @@ async function startServer() {
             create: { gradeItemId, studentId: s.studentId, marks: s.score, comment: s.feedback || null, gradedById: jwtUser.userId },
           });
         }
-        return { gradeItemId, count: scored.length };
+        return { result: { gradeItemId, count: scored.length }, homework };
       });
 
       await createAuditLog(jwtUser.userId, jwtUser.email, "SYNC", "HOMEWORK", homework.id,
         `Homework '${homework.title}' synced ${result.count} score(s) to gradebook.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
     } catch (err) {
+      if (err instanceof HomeworkWriteError) { res.status(err.status).json({ error: err.message }); return; }
       logger.error("Error syncing homework to gradebook:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }

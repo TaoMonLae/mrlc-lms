@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 test.use({ serviceWorkers: 'block' });
 const file = { url: '/uploads/homework-media/00000000-0000-0000-0000-000000000001-00000000-0000-0000-0000-000000000002.txt', originalName: 'answer.txt', mimeType: 'text/plain', size: 12 };
 const student = { id: 'student-a', studentCode: 'ST-001', user: { firstName: 'Aye', lastName: 'Mon' } };
-const assignment = { id: 'homework-a', title: 'Explain the water cycle', instructions: 'Describe evaporation, condensation and precipitation. Include one example.', attachmentUrl: null as string | null, dueDate: '2026-10-01T00:00:00Z', maxMarks: 10, status: 'OPEN', subject: { id: 'science', name: 'Science' }, class: { id: 'class-a', name: 'GED Year 1', students: [student], _count: { students: 1 } }, submissions: [{ id: 'submission-a', studentId: student.id, text: 'Water evaporates when heated.', status: 'SUBMITTED', submittedAt: '2026-09-18T06:00:00Z', score: null, feedback: null, attachments: [file] }] };
+const assignment = { id: 'homework-a', title: 'Explain the water cycle', instructions: 'Describe evaporation, condensation and precipitation. Include one example.', attachmentUrl: null as string | null, dueDate: '2026-10-01T00:00:00Z', maxMarks: 10, status: 'OPEN', subject: { id: 'science', name: 'Science' }, class: { id: 'class-a', name: 'GED Year 1', students: [student], _count: { students: 1 } }, submissions: [{ id: 'submission-a', updatedAt: '2026-09-18T06:00:00Z', studentId: student.id, text: 'Water evaporates when heated.', status: 'SUBMITTED', submittedAt: '2026-09-18T06:00:00Z', score: null, feedback: null, attachments: [file] }] };
 async function darkTheme(page: Page) {
   await page.getByRole('button', { name: 'Toggle theme between light and dark mode' }).click();
   await page.getByRole('menuitem', { name: 'Dark', exact: true }).click();
@@ -90,6 +90,8 @@ test('student attaches files, sees validation, removes a file and submits work',
   await page.getByRole('button', { name: 'Turn in', exact: true }).click();
   await expect.poll(() => writes.find(write => write.path.endsWith('/submit'))?.body.attachments.length).toBe(1);
   await expect(page.getByRole('button', { name: 'Edit submission' })).toBeVisible();
+  expect(writes.at(-1)?.body.expectedSubmissionUpdatedAt).toBeNull();
+  await expect(page.getByText('Evaporation turns liquid water into water vapour.')).toBeVisible();
 });
 
 test('teacher Review opens a refreshable independent page, preserves failures and saves zero marks', async ({ page }, info) => {
@@ -110,6 +112,7 @@ test('teacher Review opens a refreshable independent page, preserves failures an
   await page.getByRole('button', { name: 'Mark reviewed', exact: true }).click();
   await expect.poll(() => writes.filter(write => write.path.endsWith('/mark')).length).toBe(2);
   expect(writes.at(-1)?.body.score).toBe(0);
+  expect(writes.at(-1)?.body.expectedSubmissionUpdatedAt).toBe(assignment.submissions[0].updatedAt);
   await expect(page.locator('.hw-review').getByText('Marked', { exact: true })).toBeVisible();
   await captureWorkspace(page, info.outputPath('review-desktop-light.png'));
   await page.setViewportSize({ width: 390, height: 844 });
@@ -162,7 +165,7 @@ test('teacher desk filters assignments and remains reachable on mobile', async (
   await fixture(page, 'TEACHER');
   await page.goto('/teacher/homework');
   await expect(page.getByRole('heading', { name: 'Homework', exact: true })).toBeVisible();
-  await expect(page.getByText('Your assignments and submission queue. Only you and admins can manage your homework.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '1 submission to review' })).toBeVisible();
   await captureWorkspace(page, info.outputPath('teacher-desk-light.png'));
   await page.getByLabel('Search assignments').fill('not found');
   await expect(page.getByText('No homework matches these filters.')).toBeVisible();
@@ -232,4 +235,67 @@ for (const role of ['TEACHER', 'STUDENT']) test(`${role} opens a linked library 
   expect(await page.evaluate(() => sessionStorage.getItem('auth_token'))).toBe('homework-test');
   await page.goBack();
   await expect(link).toBeVisible();
+});
+
+test('review shortcuts start with the oldest submission and forbid revisions on closed assignments', async ({ page }) => {
+  await fixture(page, 'TEACHER');
+  const second = { ...student, id: 'student-b', user: { firstName: 'Nai', lastName: 'Aung' } };
+  await page.route('**/api/homework/homework-a', route => route.fulfill({ json: {
+    ...assignment, status: 'CLOSED', class: { ...assignment.class, students: [student, second] },
+    submissions: [...assignment.submissions, { ...assignment.submissions[0], id: 'sub-b', studentId: second.id, submittedAt: '2026-09-14T00:00:00Z' }],
+  } }));
+  await page.goto('/teacher/homework');
+  await page.getByRole('link', { name: 'Review 1', exact: true }).click();
+  await expect(page).toHaveURL(/\/review\/student-b$/);
+  await expect(page.getByRole('heading', { name: 'Review: Nai Aung' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Request changes' })).toBeDisabled();
+  await expect(page.getByText('Reopen the assignment before requesting changes.')).toBeVisible();
+});
+
+test('teachers cannot remove the maximum after a score of zero', async ({ page }) => {
+  await fixture(page, 'TEACHER');
+  await page.route('**/api/homework/homework-a', route => route.fulfill({ json: {
+    ...assignment, submissions: [{ ...assignment.submissions[0], status: 'MARKED', score: 0 }],
+  } }));
+  await page.goto('/teacher/homework/homework-a');
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByLabel(/Max marks/).fill('');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Max marks cannot be removed while this homework has scored submissions')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Edit assignment' })).toBeVisible();
+});
+
+test('marked answers stay readable and a draft survives history navigation and failed turn-in', async ({ page }, info) => {
+  await fixture(page);
+  await page.clock.setFixedTime(new Date('2026-09-30T17:00:00Z'));
+  await page.route('**/api/student/homework', route => route.fulfill({ json: [
+    { ...assignment, status: 'CLOSED', subjectName: 'Science', mySubmission: { ...assignment.submissions[0], score: 0, feedback: 'Missing examples', status: 'MARKED' } },
+    { ...assignment, id: 'revision', title: 'Illustrate the water cycle', subjectName: 'Science', mySubmission: { ...assignment.submissions[0], feedback: 'Please label the stages.', status: 'REDO' } },
+    { ...assignment, id: 'upcoming', title: 'Research sources of clean water', subjectName: 'Science', dueDate: '2026-10-04T00:00:00Z', mySubmission: null },
+  ] }));
+  let version: string | undefined;
+  await page.route('**/api/homework/revision/submit', route => {
+    version = route.request().postDataJSON().expectedSubmissionUpdatedAt;
+    return route.fulfill({ status: 409, json: { error: 'This submission changed. Refresh the assignment before submitting again.' } });
+  });
+  await page.goto('/student/homework?assignment=homework-a');
+  await expect(page.getByText('Water evaporates when heated.')).toBeVisible();
+  await expect(page.getByText('Marked 0/10')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Edit submission' })).toHaveCount(0);
+  await page.getByRole('button', { name: 'View all homework' }).click();
+  await page.getByRole('button', { name: /^To do/ }).click();
+  await expect(page.locator('.hw-student-card')).toHaveCount(2);
+  await page.locator('.hw-workspace').screenshot({ path: info.outputPath('student-due-list.png') });
+  await page.getByLabel('Filter to-do work').selectOption('today');
+  await expect(page.locator('.hw-student-card')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Revise work' }).click();
+  await page.getByLabel('Your answer').fill('I added labels.');
+  await page.goBack();
+  await expect(page.getByLabel('Your answer')).toHaveValue('I added labels.');
+  await page.getByRole('button', { name: 'Turn in', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'This submission changed' })).toBeVisible();
+  expect(version).toBe(assignment.submissions[0].updatedAt);
+  await expect(page.getByLabel('Your answer')).toHaveValue('I added labels.');
+  await page.getByRole('button', { name: 'Close workspace' }).click();
+  await expect(page.getByText('Marked 0/10')).toBeVisible();
 });

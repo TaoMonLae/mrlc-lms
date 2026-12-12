@@ -1,5 +1,6 @@
 import type { Express, Request, RequestHandler, Response } from "express";
 import type { PrismaClient } from "@prisma/client";
+import { studentHomeworkHref } from "./shared/homework";
 import { homeworkTeacherScope } from "./shared/homeworkAccess";
 import {
   classworkResourceTarget,
@@ -29,6 +30,12 @@ const classSelect = {
   level: true,
   academicYear: true,
 } as const;
+const studentBooks = { visibility: { in: ["ALL", "STUDENTS"] } };
+const enabledNews = { source: { enabled: true } };
+const publishedCourses = {
+  published: true,
+  OR: [{ reviewRequired: false }, { reviewStatus: "APPROVED" }],
+};
 const cleanText = (value: unknown, max: number, required = false) => {
   if (value != null && typeof value !== "string")
     throw new ClassworkError(400, "Text fields must be strings");
@@ -127,29 +134,46 @@ export function registerClassworkRoutes({
       throw new ClassworkError(400, "Choose a topic in this class.");
     return value;
   };
-  const resourceAvailable = async (url: string) => {
-    const target = classworkResourceTarget(url);
-    if (!target) return false;
-    if (target.type === "EBOOK")
-      return !!(await prisma.ebook.findFirst({
-        where: { id: target.id, visibility: { in: ["ALL", "STUDENTS"] } },
+  const resourceLinks = async (urls: unknown[], role: string) => {
+    const targets = urls.map(classworkResourceTarget);
+    const ids = {
+      EBOOK: new Set<string>(),
+      NEWS: new Set<string>(),
+      COURSE: new Set<string>(),
+    };
+    for (const target of targets) {
+      if (target && target.type !== "EXTERNAL") ids[target.type].add(target.id);
+    }
+    const [books, articles, courses] = await Promise.all([
+      ids.EBOOK.size ? prisma.ebook.findMany({
+        where: { id: { in: [...ids.EBOOK] }, ...studentBooks },
+        select: { id: true, visibility: true },
+      }) : [],
+      ids.NEWS.size ? prisma.newsArticle.findMany({
+        where: { id: { in: [...ids.NEWS] }, ...enabledNews },
         select: { id: true },
-      }));
-    if (target.type === "COURSE")
-      return !!(await prisma.languageQuestCourse.findFirst({
-        where: {
-          id: target.id,
-          published: true,
-          OR: [{ reviewRequired: false }, { reviewStatus: "APPROVED" }],
-        },
+      }) : [],
+      ids.COURSE.size ? prisma.languageQuestCourse.findMany({
+        where: { id: { in: [...ids.COURSE] }, ...publishedCourses },
         select: { id: true },
-      }));
-    if (target.type === "NEWS")
-      return !!(await prisma.newsArticle.findUnique({
-        where: { id: target.id },
-        select: { id: true },
-      }));
-    return true;
+      }) : [],
+    ]);
+    const visibility = new Map(
+      books.map((book) => [book.id, book.visibility] as const),
+    );
+    const newsIds = new Set(articles.map((article) => article.id));
+    const courseIds = new Set(courses.map((course) => course.id));
+    return targets.map((target) => {
+      if (!target) return null;
+      if (target.type === "NEWS" && !newsIds.has(target.id)) return null;
+      if (target.type === "COURSE" && !courseIds.has(target.id)) return null;
+      if (target.type === "EBOOK") {
+        if (!visibility.has(target.id)) return null;
+        if (role === "TEACHER" && visibility.get(target.id) === "STUDENTS")
+          return { target, status: "STUDENTS_ONLY", href: "" };
+      }
+      return { target, status: "RESOURCE", href: target.url };
+    });
   };
 
   app.get(
@@ -207,7 +231,7 @@ export function registerClassworkRoutes({
               status: true,
               subject: { select: { name: true } },
               submissions: {
-                where: studentId ? { studentId } : {},
+                where: studentId ? { studentId } : { student: { classId } },
                 select: { status: true },
               },
             },
@@ -292,7 +316,7 @@ export function registerClassworkRoutes({
           createdAt: h.createdAt.toISOString(),
           href: canManage
             ? `/teacher/homework/${h.id}`
-            : `/student/homework?assignment=${encodeURIComponent(h.id)}`,
+            : studentHomeworkHref(h.id),
           status: canManage
             ? pending
               ? `${pending} to review`
@@ -386,11 +410,10 @@ export function registerClassworkRoutes({
           }),
         );
       }
-      const available = await Promise.all(
-        resources.map((r) => resourceAvailable(r.url)),
-      );
+      const links = await resourceLinks(resources.map((r) => r.url), actor.role);
       resources.forEach((r, index) => {
-        if (!available[index] && !canManage) return;
+        const link = links[index];
+        if (!link && !canManage) return;
         items.push(
           withPlacement({
             id: `RESOURCE:${r.id}`,
@@ -402,8 +425,8 @@ export function registerClassworkRoutes({
             subject: null,
             dueDate: null,
             createdAt: r.createdAt.toISOString(),
-            href: available[index] ? r.url : "",
-            status: available[index] ? "RESOURCE" : "UNAVAILABLE",
+            href: link?.href ?? "",
+            status: link?.status ?? "UNAVAILABLE",
             actionable: false,
           }),
         );
@@ -437,23 +460,19 @@ export function registerClassworkRoutes({
       const filter = { contains: query, mode: "insensitive" as const };
       const [books, articles, courses] = await Promise.all([
         prisma.ebook.findMany({
-          where: { title: filter, visibility: { in: ["ALL", "STUDENTS"] } },
+          where: { title: filter, ...studentBooks },
           select: { id: true, title: true },
           take: 20,
           orderBy: { createdAt: "desc" },
         }),
         prisma.newsArticle.findMany({
-          where: { title: filter },
+          where: { title: filter, ...enabledNews },
           select: { id: true, title: true },
           take: 20,
           orderBy: { createdAt: "desc" },
         }),
         prisma.languageQuestCourse.findMany({
-          where: {
-            title: filter,
-            published: true,
-            OR: [{ reviewRequired: false }, { reviewStatus: "APPROVED" }],
-          },
+          where: { title: filter, ...publishedCourses },
           select: { id: true, title: true },
           take: 20,
           orderBy: { title: "asc" },
@@ -544,12 +563,13 @@ export function registerClassworkRoutes({
       const { actor, classId } = await access(req, true);
       const title = cleanText(req.body?.title, 200, true);
       const description = cleanText(req.body?.description, 5000);
-      const target = classworkResourceTarget(req.body?.url);
-      if (!target || !(await resourceAvailable(target.url)))
+      const [link] = await resourceLinks([req.body?.url], actor.role);
+      if (!link)
         throw new ClassworkError(
           400,
           "Choose an available student reading, published Language Quest course, or HTTPS resource link.",
         );
+      const { target } = link;
       const kind = target.type === "COURSE" ? "ACTIVITY" : "READING";
       const topicId = await topicFor(classId, req.body?.topicId);
       const resource = await prisma.$transaction(async (tx) => {

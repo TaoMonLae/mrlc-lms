@@ -426,6 +426,7 @@ export default function App() {
                   <Route path="/courses/:id/preview" element={<CourseLearn />} />
                 </Route>
                 <Route element={<ProtectedRoute strictRoles={['STUDENT']} />}>
+                  <Route path="/student/homework" element={<StudentHomework />} />
                   <Route path="/courses/learn/:enrollmentId" element={<CourseLearn />} />
                 </Route>
 
@@ -461,7 +462,6 @@ export default function App() {
                   <Route path="/student/fees" element={<StudentFees />} />
                   <Route path="/student/fees/receipts/:id" element={<PaymentReceipt />} />
                   <Route path="/student/videos" element={<StudentVideos />} />
-                  <Route path="/student/homework" element={<StudentHomework />} />
                   <Route path="/student/flashcards" element={<StudentFlashcardDecks />} />
                   <Route path="/student/flashcards/:id" element={<StudentFlashcardStudy />} />
                   <Route path="/student/flashcards/:id/quiz" element={<FlashcardQuiz />} />

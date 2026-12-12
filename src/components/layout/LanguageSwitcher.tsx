@@ -37,7 +37,7 @@ export function LanguageSwitcher() {
             onClick={() => setLang(l.code)}
             className="flex items-center justify-between"
           >
-            <span>{l.label}</span>
+            <span lang={l.code}>{l.label}</span>
             {l.code === lang && <Check className="h-4 w-4 text-aubergine-600" />}
           </DropdownMenuItem>
         ))}

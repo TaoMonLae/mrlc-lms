@@ -21,6 +21,11 @@ test('resume remains available at the attempt limit but respects the server wind
   assert.equal(examAvailability({ ...exam, status: 'ARCHIVED' }, null, attempts, now).canStart, false);
 });
 test('teacher status distinguishes published, active and awaiting manual grades', () => {
+  assert.equal(teacherExamStatus('CLOSED', [{ state: 'PENDING_GRADING', isCompleted: true, score: 3 }]), 'NEEDS_GRADING');
+  assert.equal(teacherExamStatus('PUBLISHED', [{ state: 'SUBMITTED', invalidatedAt: new Date(), isCompleted: true, score: 3 }]), 'PUBLISHED');
+  const voided = [{ id: 'void', state: 'PAUSED', invalidatedAt: new Date() }];
+  assert.equal(examAvailability(exam, null, voided, now).activeAttemptId, null);
+  assert.equal(examAvailability(exam, null, voided, now).attemptsUsed, 0);
   assert.equal(teacherExamStatus('PUBLISHED', []), 'PUBLISHED');
   assert.equal(teacherExamStatus('ACTIVE', [{ state: 'IN_PROGRESS', isCompleted: false, score: null }]), 'ACTIVE');
   assert.equal(teacherExamStatus('CLOSED', [{ state: 'PENDING_GRADING', isCompleted: true, score: null }]), 'NEEDS_GRADING');

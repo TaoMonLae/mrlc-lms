@@ -12,7 +12,7 @@ export function canEditListedExam(access?: ExamAccess) {
 export function DirectorySearch({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return <label className="exam-directory-search">
     <Search size={17} aria-hidden="true" />
-    <input type="search" aria-label="Search exams" placeholder="Search title, class, subject or owner" value={value} onChange={e => onChange(e.target.value)} />
+    <input type="search" aria-label="Search exams" placeholder="Search exams, classes or owners" value={value} onChange={e => onChange(e.target.value)} />
   </label>;
 }
 

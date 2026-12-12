@@ -2,6 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { scoreExamObjective } from '../../shared/examScoring';
 
+test('a single restored text value cannot earn full credit on a multi-select question', () => {
+  const question = { type: 'MCQ', points: 4, multipleSelection: true, correctAnswers: ['a', 'b'] };
+  const response = { answerText: 'a', selectedOptions: [] };
+  assert.equal(scoreExamObjective(question, response).score, 0);
+  assert.equal(scoreExamObjective({ ...question, partialCredit: true }, response).score, 2);
+});
+
 test('weighted selections cannot earn extra credit by repeating one option', () => {
   const result = scoreExamObjective({
     type: 'MULTIPLE_CHOICE', points: 10, partialCredit: true,

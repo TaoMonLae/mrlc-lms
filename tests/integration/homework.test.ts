@@ -36,6 +36,12 @@ test('homework ownership, private files, student hand-in and grading lifecycle',
       homework.push(assignment.id);
     }
     const path = `/api/homework/${homework[0]}`;
+    await t.test('assignments reject invalid titles and unavailable reading links', async () => {
+      const assignment = { title: 'Reading', classId, dueDate: '2026-10-01' };
+      assert.equal((await request(1, path, 'PUT', { title: null })).status, 400);
+      assert.equal((await request(1, '/api/homework', 'POST', { ...assignment, attachmentUrl: `/news/${randomUUID()}` })).status, 400);
+      assert.equal((await request(1, path, 'PUT', { attachmentUrl: `/elibrary/${randomUUID()}/read` })).status, 400);
+    });
     await t.test('co-teachers see only their own homework and cannot use direct write URLs', async () => {
       assert.deepEqual((await ok(await request(1, `/api/homework?classId=${classId}`))).map((row: any) => row.id), [homework[0]]);
       assert.deepEqual((await ok(await request(2, `/api/homework?classId=${classId}`))).map((row: any) => row.id), [homework[1]]);
@@ -59,8 +65,12 @@ test('homework ownership, private files, student hand-in and grading lifecycle',
     await t.test('students can hand in multiple files, and private access follows ownership', async () => {
       assert.equal((await ok(await request(3, '/api/student/homework'))).length, 2);
       const files = [await upload(3, 'answer.txt'), await upload(3, 'working.txt')];
-      const handedIn = await ok(await request(3, `${path}/submit`, 'POST', { text: 'My explanation', attachments: files }), 201);
+      const handedIn = await ok(await request(3, `${path}/submit`, 'POST', { text: 'My explanation', attachments: files, expectedSubmissionUpdatedAt: null }), 201);
       assert.equal(handedIn.attachments.length, 2); assert.equal(handedIn.status, 'SUBMITTED');
+      assert.equal((await request(3, `${path}/submit`, 'POST', { text: 'Stale draft', expectedSubmissionUpdatedAt: null })).status, 409);
+      assert.equal((await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'MARKED', expectedSubmissionUpdatedAt: null })).status, 409);
+      assert.equal((await request(1, `${path}/mark`, 'POST', { studentId: students[1], status: 'REDO', feedback: 'Revise' })).status, 409);
+      assert.equal((await ok(await request(1, path))).submissions.length, 1);
       assert.equal((await fetch(`${base}${files[0].url}`)).status, 401);
       assert.equal((await request(2, files[0].url)).status, 404);
       assert.equal((await request(4, files[0].url)).status, 404);
@@ -80,9 +90,12 @@ test('homework ownership, private files, student hand-in and grading lifecycle',
       assert.equal((await request(3, '/api/homework-media', 'DELETE', { url: files[0].url })).status, 409);
     });
     await t.test('grades, requested changes and resubmissions stay consistent with the gradebook', async () => {
+      const submission = (await ok(await request(1, path))).submissions[0];
       assert.equal((await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'MARKED', score: 11 })).status, 400);
-      await ok(await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'MARKED', score: 0, feedback: 'Please check your working.' }));
-      const sync = await ok(await request(1, `${path}/sync-gradebook`, 'POST'));
+      const marked = await ok(await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'MARKED', score: 0, feedback: 'Please check your working.', expectedSubmissionUpdatedAt: submission.updatedAt }));
+      assert.equal((await request(1, path, 'PUT', { maxMarks: null })).status, 409);
+      const [sync, repeatedSync] = await Promise.all([1, 2].map(async () => ok(await request(1, `${path}/sync-gradebook`, 'POST'))));
+      assert.equal(sync.gradeItemId, repeatedSync.gradeItemId);
       assert.equal((await db.grade.findUniqueOrThrow({ where: { gradeItemId_studentId: { gradeItemId: sync.gradeItemId, studentId: students[0] } } })).marks, 0);
       assert.ok(!(await ok(await request(2, `/api/gradebook?classId=${classId}`))).items.some((item: any) => item.id === sync.gradeItemId));
       const progress = await ok(await request(2, `/api/gradebook/student/${students[0]}`)); assert.deepEqual(progress.trend, []); assert.deepEqual(progress.comments, []);
@@ -95,10 +108,12 @@ test('homework ownership, private files, student hand-in and grading lifecycle',
       assert.equal((await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'REDO' })).status, 400);
       await ok(await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'REDO', feedback: 'Show your calculation.' }));
       assert.equal(await db.grade.count({ where: { gradeItemId: sync.gradeItemId } }), 0);
+      assert.equal((await request(3, `${path}/submit`, 'POST', { text: 'Previous copy', expectedSubmissionUpdatedAt: marked.updatedAt })).status, 409);
       const revised = await upload(3, 'revision.txt');
       const resubmitted = await ok(await request(3, `${path}/submit`, 'POST', { attachments: [revised] })); assert.equal(resubmitted.status, 'SUBMITTED'); assert.equal(resubmitted.attachments.length, 1); assert.equal(resubmitted.score, null);
       await ok(await request(1, path, 'PUT', { status: 'CLOSED' }));
       assert.equal((await request(3, `${path}/submit`, 'POST', { text: 'Closed' })).status, 403);
+      assert.equal((await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'REDO', feedback: 'Revise' })).status, 409);
       await ok(await request(0, path, 'PUT', { status: 'OPEN' }));
       await ok(await request(1, `${path}/mark`, 'POST', { studentId: students[0], status: 'MARKED', score: 6 }));
       await ok(await request(1, `/api/grade-items/${sync.gradeItemId}`, 'DELETE'));
@@ -106,6 +121,11 @@ test('homework ownership, private files, student hand-in and grading lifecycle',
       await ok(await request(1, path, 'PUT', { title: 'Revised private homework' }));
       const recreated = await ok(await request(1, `${path}/sync-gradebook`, 'POST'));
       assert.notEqual(recreated.gradeItemId, sync.gradeItemId);
+      await db.student.update({ where: { id: students[0] }, data: { classId: null } });
+      assert.deepEqual((await ok(await request(1, path))).submissions, []);
+      assert.deepEqual((await ok(await request(1, `/api/homework?classId=${classId}`)))[0].submissions, []);
+      assert.equal((await ok(await request(1, `${path}/sync-gradebook`, 'POST'))).count, 0);
+      assert.equal(await db.grade.count({ where: { gradeItemId: recreated.gradeItemId, studentId: students[0] } }), 1);
     });
   } finally {
     await db.videoLesson.deleteMany({ where: { id: { in: videos } } });

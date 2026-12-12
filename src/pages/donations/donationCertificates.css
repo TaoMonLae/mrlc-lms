@@ -6,7 +6,7 @@
   font-display: swap;
   unicode-range: U+1000-109F, U+A9E0-A9FF, U+AA60-AA7F;
 }
-.donation-mon-script { font-family: "Floral Road Mon", "IBM Plex Sans Variable", ui-sans-serif, system-ui, sans-serif; }
+.donation-mon-script { font-family: "Khit Haungg Mon", "Floral Road Mon", "IBM Plex Sans Variable", ui-sans-serif, system-ui, sans-serif; }
 .donation-certificate-frame {
   container-type: inline-size;
   width: 100%;
@@ -31,7 +31,7 @@
   border: .18cqw solid var(--dc-ink);
   outline: .08cqw solid var(--dc-rule);
   outline-offset: -1.3cqw;
-  font-family: "Floral Road Mon", 'IBM Plex Sans Variable', Arial, sans-serif;
+  font-family: "Khit Haungg Mon", "Floral Road Mon", 'IBM Plex Sans Variable', Arial, sans-serif;
   font-size: 1.3cqw;
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -45,12 +45,12 @@
 .donation-certificate-program { font-size: 1.05cqw; letter-spacing: .16em; text-transform: uppercase; color: var(--dc-muted); }
 .donation-certificate-body { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: 0; }
 .donation-certificate-eyebrow { font-size: 1cqw; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--dc-rule); }
-.donation-certificate .donation-certificate-title { margin-top: .5cqw; font: 400 3.6cqw/1.1 "Floral Road Mon", Georgia, 'Times New Roman', serif; }
+.donation-certificate .donation-certificate-title { margin-top: .5cqw; font: 400 3.6cqw/1.1 "Khit Haungg Mon", "Floral Road Mon", Georgia, 'Times New Roman', serif; }
 .donation-certificate .donation-certificate-presented { margin-top: 1.9cqw; font-size: 1cqw; letter-spacing: .2em; text-transform: uppercase; color: var(--dc-muted); }
-.donation-certificate .donation-certificate-name { max-width: 92%; margin: .4cqw auto 1.2cqw; padding-bottom: .6cqw; border-bottom: .08cqw solid var(--dc-rule); font: 400 4cqw/1.3 "Floral Road Mon", Georgia, 'Times New Roman', serif; text-wrap: balance; }
+.donation-certificate .donation-certificate-name { max-width: 92%; margin: .4cqw auto 1.2cqw; padding-bottom: .6cqw; border-bottom: .08cqw solid var(--dc-rule); font: 400 4cqw/1.3 "Khit Haungg Mon", "Floral Road Mon", Georgia, 'Times New Roman', serif; text-wrap: balance; }
 .donation-certificate-long-name .donation-certificate-name { font-size: 3cqw; }
 .donation-certificate .donation-certificate-copy { max-width: 80%; font-size: 1.3cqw; line-height: 1.65; text-wrap: pretty; }
-.donation-certificate .donation-certificate-message { max-width: 72%; margin-top: .9cqw; font: italic 1.2cqw/1.55 "Floral Road Mon", Georgia, 'Times New Roman', serif; color: #33444f; white-space: pre-line; text-wrap: pretty; }
+.donation-certificate .donation-certificate-message { max-width: 72%; margin-top: .9cqw; font: italic 1.2cqw/1.55 "Khit Haungg Mon", "Floral Road Mon", Georgia, 'Times New Roman', serif; color: #33444f; white-space: pre-line; text-wrap: pretty; }
 .donation-certificate-signatures { display: flex; justify-content: space-between; gap: 6cqw; margin-top: 1cqw; }
 .donation-certificate-signatures-single { justify-content: center; }
 .donation-certificate-signature { width: 34%; font-size: 1.02cqw; line-height: 1.4; text-align: left; }

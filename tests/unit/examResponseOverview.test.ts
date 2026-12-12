@@ -21,3 +21,21 @@ test('response overview keeps ungraded writing separate from errors and excludes
   assert.deepEqual(overview.questions.map(q => [q.correct, q.incorrect, q.partial, q.pending]), [[1, 1, 0, 0], [0, 0, 0, 2]]);
   assert.deepEqual(overview.questions[0].distribution.map(row => [row.answer, row.count, row.correct]), [['A', 1, false], ['B', 1, true], ['C', 0, false]]);
 });
+
+test('graded answers stay separate from pending work and provisional marks do not affect class scores', () => {
+  const question = { id: 'essay', number: 1, text: 'Explain', type: 'ESSAY', correctAnswer: null, maxPoints: 5, studentAnswer: 'Answer' };
+  const attempt = { attemptNumber: 1, totalMarks: 5, startedAt: null, completedAt: null };
+  const overview = buildResponseOverview([
+    { ...attempt, id: 'first', studentName: 'Ada', score: 0, status: 'GRADED', questions: [{ ...question, status: 'GRADED' }] },
+    { ...attempt, id: 'second', studentName: 'Bao', score: 3, status: 'NEEDS_GRADING', questions: [{ ...question, status: 'PENDING' }] },
+    { ...attempt, id: 'third', studentName: 'Cam', score: null, status: 'NEEDS_GRADING', questions: [] },
+  ]);
+  assert.equal(overview.pendingAttempts, 2);
+  assert.equal(overview.gradedScores, 1);
+  assert.equal(overview.averagePercent, 0);
+  assert.equal(overview.medianPercent, 0);
+  assert.deepEqual(overview.scoreRange, [0, 0]);
+  assert.equal(overview.questions[0].graded, 1);
+  assert.equal(overview.questions[0].pending, 1);
+  assert.deepEqual(overview.questions[0].responses.map(response => response.status), ['GRADED', 'PENDING']);
+});

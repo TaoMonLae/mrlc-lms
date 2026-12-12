@@ -18,6 +18,7 @@ export function AppLayout() {
   }, [location.pathname]);
   const { user } = useAuth();
   const takingExam = /^\/exam2\/attempts\/[^/]+\/play\/?$/.test(location.pathname);
+  const editingGrades = /^\/(gradebook(?:\/ged-readiness)?\/?$|exam2\/grade\/)/.test(location.pathname);
   const printingExam = /^\/exam2\/[^/]+\/print\/?$/.test(location.pathname);
   const playingWordConnect = /^\/games\/word-connect\/play\/[^/]+\/?$/.test(location.pathname);
 
@@ -57,7 +58,7 @@ export function AppLayout() {
             </div>
           </main>
         </SidebarInset>
-        {!takingExam && !playingWordConnect && !/^\/exam2\/grade\//.test(location.pathname) && !/^\/exams\/[^/]+\/(studio|edit)\/?$/.test(location.pathname) && <FloatingPanelProvider>
+        {!takingExam && !playingWordConnect && !editingGrades && !/^\/exams\/[^/]+\/(studio|edit)\/?$/.test(location.pathname) && <FloatingPanelProvider>
           <ChatWidget />
         </FloatingPanelProvider>}
       </div>

@@ -85,7 +85,8 @@ test('exam access follows the stored exam, including child and shared-bank write
   assert.deepEqual(questionScope.OR, [{ subjectId: { in: ['subject1'] } }, { subjectId: null }]);
   assert.equal(await request('GET', '/api/grading/queue?examId=e2'), 200);
   assert.equal(gradeScope.attempt.examId, 'e2');
-  assert.deepEqual(gradeInclude.attempt.include.student.select, {
+  assert.deepEqual(gradeInclude.attempt.select.exam.select, { id: true, title: true });
+  assert.deepEqual(gradeInclude.attempt.select.student.select, {
     id: true, studentCode: true, user: { select: { firstName: true, lastName: true } },
   });
   assert.deepEqual(gradeScope.attempt.exam, { classId: { in: ['c1'] }, OR: [{ ownerId: 'colleague' }, { editorIds: { has: 'colleague' } }] });

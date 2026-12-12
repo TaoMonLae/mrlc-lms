@@ -275,12 +275,12 @@ export function LanguageQuestExplanationToggle() {
         nativeButton={true}
       >
         <Languages className="h-4 w-4" aria-hidden="true" />
-        <span lang={selected.lang} className="hidden max-w-20 truncate text-[11px] min-[520px]:inline">{selected.short}</span>
+        <span lang={selected.lang} className="hidden max-w-20 truncate text-xs min-[520px]:inline">{selected.short}</span>
         <ChevronDown className="hidden h-3.5 w-3.5 text-slate-400 min-[520px]:block" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-52 rounded-xl p-1.5" data-no-i18n>
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="px-2 py-1.5 text-[11px] font-black uppercase tracking-wider">{lq('explanation')}</DropdownMenuLabel>
+          <DropdownMenuLabel lang={explanationLanguage} className="px-2 py-1.5 text-xs font-black uppercase tracking-wider">{lq('explanation')}</DropdownMenuLabel>
           {options.map((option) => (
             <DropdownMenuItem
               key={option.code}

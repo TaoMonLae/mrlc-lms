@@ -65,6 +65,7 @@ export function scoreWithCorrectedKey(question: any, answer: any, frozen?: any) 
     const options = Array.isArray(question.options) ? question.options : Array.isArray(question.options?.choices) ? question.options.choices : ['True', 'False'];
     const accepted = Array.isArray(question.correctAnswers) && question.correctAnswers.length
       ? question.correctAnswers.map(String) : question.correctAnswer == null ? [] : [String(question.correctAnswer)];
+    source.multipleSelection = accepted.length > 1;
     source.correctAnswers = accepted.flatMap((value: string) => {
       const index = Number(value);
       if (!Number.isInteger(index) || options[index] == null) return [value];
@@ -72,7 +73,7 @@ export function scoreWithCorrectedKey(question: any, answer: any, frozen?: any) 
       const label = String(typeof option === 'object' ? option.key ?? option.value ?? option.text ?? value : option);
       // The current player submits the option key/text. Retain the index only
       // for older answerText submissions that did not freeze the option set.
-      return frozen || Array.isArray(answer?.selectedOptions) ? [label] : [value, label];
+      return frozen || source.multipleSelection || Array.isArray(answer?.selectedOptions) ? [label] : [value, label];
     });
   }
   return scoreExamObjective(source, answer,

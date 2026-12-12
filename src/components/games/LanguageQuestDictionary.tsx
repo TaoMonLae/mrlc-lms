@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookA, Loader2, Search, Volume2 } from 'lucide-react';
+import { dictionaryWordLanguage } from '@/src/lib/dictionaryLanguage';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -205,6 +206,7 @@ export function LanguageQuestDictionary() {
             <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <Input
+                lang={dictionaryWordLanguage(query)}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Type or highlight a word…"
@@ -237,7 +239,7 @@ export function LanguageQuestDictionary() {
             ) : result ? (
               <div className="space-y-4" data-no-i18n>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-2xl font-black text-slate-950 dark:text-white">{result.word}</h3>
+                  <h3 lang={dictionaryWordLanguage(result.word)} className="text-2xl font-black text-slate-950 dark:text-white">{result.word}</h3>
                   {result.entries.length > 0 && (
                     <Button
                       variant="ghost"
@@ -315,13 +317,13 @@ export function LanguageQuestDictionary() {
                     </p>
                     {result.monMatches.slice(0, 3).map((match, index) => (
                       <div key={`${match.word}-${index}`} className="mt-2">
-                        <p className="font-bold text-slate-900 dark:text-white">{match.word}</p>
+                        <p lang="mnw" className="font-bold text-slate-900 dark:text-white">{match.word}</p>
                         {match.definitions.slice(0, 2).map((definition, definitionIndex) => (
                           <p key={definitionIndex} className="text-xs leading-5 text-slate-600 dark:text-slate-300">
                             <span className="text-slate-400">
                               {MON_LANGUAGE_LABELS[definition.lang] || definition.lang}:{' '}
                             </span>
-                            {definition.definition}
+                            <span lang={definition.lang === 'mya' ? 'my' : undefined}>{definition.definition}</span>
                           </p>
                         ))}
                       </div>

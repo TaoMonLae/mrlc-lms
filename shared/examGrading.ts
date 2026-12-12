@@ -1,3 +1,20 @@
+type MarkingRubric = {
+  id: string;
+  questionId: string | null;
+  criteria: { maxScore: number }[];
+};
+
+export function matchingRubricId(rubrics: MarkingRubric[], questionId: string, maxPoints: number) {
+  const attached = rubrics.filter(rubric => rubric.questionId === questionId);
+  const candidates = attached.length ? attached : rubrics.filter(rubric => rubric.questionId == null);
+  const compatible = candidates.filter(({ criteria }) => {
+    if (!criteria.length || criteria.some(c => !Number.isFinite(c.maxScore) || c.maxScore < 0)) return false;
+    const total = criteria.reduce((sum, criterion) => sum + criterion.maxScore, 0);
+    return maxPoints > 0 && Math.abs(total - maxPoints) < 1e-9;
+  });
+  return compatible.length === 1 ? compatible[0].id : null;
+}
+
 /** Validate marks without turning an unmarked response into a zero. */
 export function manualGradeScores(input: any, maxPoints: number, criteria: { id: string; maxScore: number }[] = []) {
   const mark = (value: unknown, max: number): number | null => {
@@ -7,7 +24,7 @@ export function manualGradeScores(input: any, maxPoints: number, criteria: { id:
     }
     return Number(value);
   };
-  let score = mark(input.score, maxPoints);
+  let score = criteria.length ? null : mark(input.score, maxPoints);
   const scoreOverride = mark(input.scoreOverride, maxPoints);
   const secondMarkerScore = mark(input.secondMarkerScore, maxPoints);
   let criterionScores: Record<string, number> | null = null;
@@ -19,7 +36,9 @@ export function manualGradeScores(input: any, maxPoints: number, criteria: { id:
       const value = mark(raw[criterion.id], criterion.maxScore);
       if (value !== null) criterionScores[criterion.id] = value;
     }
-    score = Object.keys(criterionScores).length === criteria.length ? Object.values(criterionScores).reduce((sum, value) => sum + value, 0) : null;
+    score = Object.keys(criterionScores).length === criteria.length
+      ? Number(Object.values(criterionScores).reduce((sum, value) => sum + value, 0).toPrecision(15))
+      : null;
     if (score !== null) mark(score, maxPoints);
   }
   if (['GRADED', 'MODERATED'].includes(input.status) && score === null && scoreOverride === null) throw new Error(criteria.length ? 'Mark every rubric criterion before saving a grade.' : 'Enter a score before saving a grade.');

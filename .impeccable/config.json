@@ -88,6 +88,15 @@
         ],
         "createdAt": "2026-10-06T07:36:47.706Z",
         "reason": "Agent reviewed: line 107 is an existing teal action button with white text in light mode and dark slate text on light teal in dark mode; both are deliberate high-contrast pairs."
+      },
+      {
+        "rule": "design-system-font",
+        "value": "floral road mon",
+        "files": [
+          "src/pages/donations/donationCertificates.css"
+        ],
+        "createdAt": "2026-12-12T16:15:44.806Z",
+        "reason": "Retained the pre-existing Z19 face as a certificate fallback for missing glyphs. The supplied fixed Z20 face is first in every Mon font stack."
       }
     ]
   }

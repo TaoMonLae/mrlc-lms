@@ -1,6 +1,8 @@
 /** Pure Family Portal rules: dates, adult-learner access and overview shaping. No database access. */
 
 import { schoolDateKey } from "../shared/schoolTime";
+import { examAttemptTotal, isExamScoreVisible } from "../shared/examResults";
+export { isResultReleased } from "../shared/examResults";
 
 export type Scope = "LEARNING" | "ATTENDANCE" | "FEES";
 export type AccessBasis = "MINOR" | "AGE_UNKNOWN" | "ADULT_CONSENT" | "ADULT_NO_CONSENT";
@@ -85,14 +87,6 @@ export function familyAccess(dateOfBirth: Date | null | undefined, link: { learn
 
 type ResultPolicy = { releaseMode: string; releaseAt: Date | null; showScore?: boolean; showPassFail?: boolean } | null;
 
-export function isResultReleased(attempt: { state: string; isCompleted: boolean }, policy: ResultPolicy, now = Date.now()) {
-  const mode = policy?.releaseMode || "IMMEDIATE";
-  if (mode === "IMMEDIATE") return ["SUBMITTED", "AUTO_SUBMITTED", "FINALIZED", "RELEASED"].includes(attempt.state);
-  if (mode === "SCHEDULED") return !!(policy?.releaseAt && attempt.isCompleted && now >= new Date(policy.releaseAt).getTime());
-  if (mode === "AFTER_GRADING") return ["FINALIZED", "RELEASED"].includes(attempt.state);
-  return false;
-}
-
 type FeePaymentRow = {
   id: string; description: string | null; amount: number; paidAmount: number; status: string;
   dueDate: Date; paidDate: Date | null; receiptNumber: string | null; currency: string;
@@ -123,16 +117,17 @@ export function toFamilyFees(payments: FeePaymentRow[], openAssignments: FeeAssi
 
 type ExamAttemptRow = {
   id: string; score: number | null; state: string; isCompleted: boolean; completedAt: Date | null; submittedAt: Date | null;
+  gradingStatus?: string | null; invalidatedAt?: Date | null; frozenContent?: unknown;
   exam: { title: string; type: string; totalMarks: number | null; passMark: number | null; subject: { name: string } | null; resultPolicy: ResultPolicy };
 };
 
 /** Only results the exam's release policy allows families to see, newest 12. */
 export function toExamResults(attempts: ExamAttemptRow[], now = Date.now()) {
   return attempts
-    .filter((attempt) => isResultReleased(attempt, attempt.exam.resultPolicy, now) && attempt.exam.resultPolicy?.showScore !== false)
+    .filter((attempt) => isExamScoreVisible(attempt, attempt.exam.resultPolicy, now))
     .slice(0, 12)
     .map((attempt) => {
-      const total = attempt.exam.totalMarks || 100;
+      const total = examAttemptTotal(attempt, attempt.exam.totalMarks) || 100;
       const score = attempt.score || 0;
       const showPassFail = attempt.exam.resultPolicy?.showPassFail !== false && attempt.exam.passMark != null;
       return {

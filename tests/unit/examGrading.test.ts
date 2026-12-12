@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { manualGradeScores } from '../../shared/examGrading';
+import { manualGradeScores, matchingRubricId } from '../../shared/examGrading';
 import { registerExamPhase2Routes } from '../../examPhase2';
 const criteria = [{ id: 'c1', maxScore: 3 }, { id: 'c2', maxScore: 2 }];
+test('matching a grading rubric requires one compatible choice and prioritizes the question', () => {
+  const general = { id: 'all', questionId: null, criteria };
+  const attached = { id: 'one', questionId: 'q1', criteria };
+  assert.equal(matchingRubricId([general, attached], 'q1', 5), 'one');
+  assert.equal(matchingRubricId([general, attached], 'q2', 5), 'all');
+  assert.equal(matchingRubricId([general, attached], 'q1', 6), null);
+  assert.equal(matchingRubricId([attached, { ...attached, id: 'other' }], 'q1', 5), null);
+  assert.equal(manualGradeScores({ criterionScores: { c1: 0.1, c2: 0.2 } }, 0.3, criteria).score, 0.3);
+});
 test('blank rubric marks stay ungraded in drafts; explicit zero is a grade', () => {
   assert.equal(manualGradeScores({ status: 'IN_REVIEW', criterionScores: { c1: 0, c2: '' } }, 5, criteria).score, null);
   assert.throws(() => manualGradeScores({ status: 'GRADED', criterionScores: { c1: 0 } }, 5, criteria), /every rubric/);
@@ -26,7 +35,7 @@ function harness(overrides: any = {}) {
   const prisma: any = {
     examAttempt: { findUnique: async () => ({ id: 'a1', examId: 'e1', state: 'PENDING_GRADING' }) },
     examAnswer: { findUnique: async () => ({ maxPoints: 5 }) },
-    manualGrade: { findFirst: async () => ({ id: 'g1', score: 2, inlineFeedback: ['keep'], secondMarkerId: 'teacher2' }), updateMany: async ({ data }: any) => { written = data; return { count: 1 }; }, findUnique: async () => ({ id: 'g1', ...written }) },
+    manualGrade: { findFirst: async () => ({ id: 'g1', score: 2, inlineFeedback: ['keep'], secondMarkerId: 'teacher2' }), updateManyAndReturn: async ({ data }: any) => { written = data; return [{ id: 'g1', ...written }]; } },
     ...overrides,
   };
   registerExamPhase2Routes({ app, prisma, authMiddleware: () => {}, createAuditLog: async () => {}, logger: { error() {}, warn() {}, info() {} }, canManageExamClass: async () => true });
@@ -54,6 +63,9 @@ test('grading queue batches answers, uses frozen prompt, and excludes invalid at
     { attemptId: 'a1', questionId: 'q3', maxPoints: 1, isCorrect: false, pointsAwarded: 0 },
   ]; } } });
   const { data } = await h.invoke('get', '/api/grading/queue');
+  assert.equal(scope.isFinalized, false);
+  assert.equal(scope.attempt.invalidatedAt, null);
+  assert.equal(data[0].attempt.frozenContent, undefined);
   assert.equal(reads, 1); assert.equal(data[0].question.text, 'Original'); assert.equal(data[0].answer.maxPoints, 5); assert.ok(scope.attempt.state.notIn.includes('INVALIDATED'));
   assert.deepEqual(answerScope, { attemptId: { in: ['a1'] } });
   assert.deepEqual(data[0].answerSummary, { correct: 1, incorrect: 1, partial: 0, pending: 1, total: 3 });

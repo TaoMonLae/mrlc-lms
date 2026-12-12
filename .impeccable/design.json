@@ -526,8 +526,12 @@
         "purpose": "Status chips only."
       },
       "myanmar-body": {
-        "displayName": "Burmese and Mon body",
-        "purpose": "Body text when the interface language is my or mnw."
+        "displayName": "Burmese body",
+        "purpose": "Body text in Burmese (my)."
+      },
+      "mon-body": {
+        "displayName": "Mon body",
+        "purpose": "Mon text (mnw) in any interface language."
       }
     },
     "shadows": [],
@@ -668,7 +672,7 @@
       },
       {
         "name": "The Script Room Rule",
-        "body": "When the interface language is Burmese (`my`) or Mon (`mnw`), body text switches to Padauk at a 1.9 line height and headings to 1.6, with normal letter-spacing. Never apply tight Latin leading to Myanmar script; stacked vowels and medials must not clip.",
+        "body": "Use the fixed Z20 Khit Haungg font for Mon (`mnw`) and Padauk for Burmese (`my`). Set line height to 1.9 for body text and 1.6 for headings, with normal letter spacing. Leave room for stacked vowels and medials.",
         "section": "typography"
       },
       {
