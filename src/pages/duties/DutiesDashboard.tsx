@@ -1,227 +1,171 @@
-import React, { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { ClipboardList, Users, CalendarDays, Trophy, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { ChevronRight, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { useApiList } from '../../hooks/useApiList';
+import { LoadError } from '../../components/ui/load-error';
+import { dateLabel, FilterBar, readable, studentLabel, type StudentOption } from '../../components/StudentLife';
+import { schoolDateKey } from '../../../shared/schoolTime';
 import { usePermissions } from '../../lib/permissions';
 
-interface DutyAssignment {
+type DutyAssignment = {
   id: string;
-  scheduledDate: string;
   status: string;
-  dutyDefinition: { name: string; type: string };
-  student: { studentCode: string; preferredName?: string; user?: { firstName: string; lastName: string } };
-  roster: { name: string; status: string };
-}
+  dutyDefinition: { name: string };
+  student: StudentOption;
+  roster: { id: string; name: string; status: string };
+};
 
-interface DutyRoster {
+type DutyRoster = {
   id: string;
   name: string;
   status: string;
   startDate: string;
   endDate: string;
-  _count?: { assignments: number };
-}
-
-function studentName(student: DutyAssignment['student']) {
-  if (student.preferredName) return student.preferredName;
-  if (student.user) return `${student.user.firstName} ${student.user.lastName}`;
-  return student.studentCode;
-}
+};
 
 export default function DutiesDashboard() {
   const { hasPermission } = usePermissions();
-  const [loading, setLoading] = useState(true);
-  const [rosters, setRosters] = useState<DutyRoster[]>([]);
-  const [todayAssignments, setTodayAssignments] = useState<DutyAssignment[]>([]);
-
-  useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    const headers = { Authorization: `Bearer ${token}` };
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    const todayEnd = new Date();
-    todayEnd.setHours(23, 59, 59, 999);
-
-    Promise.all([
-      fetch('/api/duty-rosters', { headers }).then((r) => r.json()),
-      fetch(
-        `/api/duty-assignments?startDate=${todayStart.toISOString()}&endDate=${todayEnd.toISOString()}`,
-        { headers }
-      ).then((r) => r.json()),
-    ])
-      .then(([rosterData, assignmentData]) => {
-        setRosters(Array.isArray(rosterData) ? rosterData : []);
-        setTodayAssignments(Array.isArray(assignmentData) ? assignmentData : []);
-      })
-      .catch(() => {
-        setRosters([]);
-        setTodayAssignments([]);
-      })
-      .finally(() => setLoading(false));
-  }, []);
-
-  const activeRosters = rosters.filter((r) => r.status === 'ACTIVE' || r.status === 'PUBLISHED');
-  const draftRosters = rosters.filter((r) => r.status === 'DRAFT');
-  const completedToday = todayAssignments.filter((a) => a.status === 'COMPLETED').length;
-  const completionRateToday = todayAssignments.length > 0 ? Math.round((completedToday / todayAssignments.length) * 100) : 0;
-
-  const getStatusColor = (status: string) => {
-    switch (status) {
-      case 'COMPLETED':
-        return 'bg-green-100 text-green-800';
-      case 'IN_PROGRESS':
-        return 'bg-blue-100 text-blue-800';
-      case 'SKIPPED':
-      case 'FAILED':
-        return 'bg-red-100 text-red-800';
-      case 'EXCUSED':
-        return 'bg-muted text-foreground';
-      default:
-        return 'bg-amber-100 text-amber-800';
-    }
-  };
+  const [filter, setFilter] = useState('all');
+  const today = schoolDateKey();
+  const rosters = useApiList<DutyRoster>('/api/duty-rosters');
+  const duties = useApiList<DutyAssignment>('/api/duty-assignments?startDate=' + today + '&endDate=' + today);
+  const scheduled = duties.data.filter((item) => item.roster.status !== 'DRAFT');
+  const pending = scheduled.filter((item) => ['ASSIGNED', 'IN_PROGRESS'].includes(item.status));
+  const completed = scheduled.filter((item) => item.status === 'COMPLETED');
+  const visible = filter === 'pending' ? pending : filter === 'completed' ? completed : scheduled;
+  const active = rosters.data.filter((item) => ['PUBLISHED', 'ACTIVE'].includes(item.status));
+  const drafts = rosters.data.filter((item) => item.status === 'DRAFT');
+  const remaining = rosters.data.filter((item) => ['COMPLETED', 'ARCHIVED'].includes(item.status));
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+    <div className="mx-auto max-w-7xl space-y-5 pb-12">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Student Duties</h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Manage chore rosters, assignments, and performance.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight">Student Duties</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Review today’s assignments and manage duty rosters.</p>
         </div>
-        {hasPermission('manage_duties') && (
-          <div className="flex gap-2 w-full sm:w-auto">
-            <Button variant="outline" render={<Link to="/duties/definitions" />} nativeButton={false}>
-              Duty Types
-            </Button>
-            <Button render={<Link to="/duties/rosters" />} nativeButton={false}>
-              Manage Rosters
-            </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" render={<Link to="/duties/definitions" />} nativeButton={false}>
+            Duty Types
+          </Button>
+          <Button render={<Link to="/duties/rosters" />} nativeButton={false}>
+            {hasPermission('manage_duties') ? 'Manage Rosters' : 'View Rosters'}
+          </Button>
+        </div>
+      </header>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.8fr)_minmax(18rem,1fr)]">
+        <section className="min-w-0 rounded-lg border bg-card">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 p-4">
+            <h2 className="text-lg font-bold">Today’s schedule</h2>
+            <time className="text-sm text-muted-foreground" dateTime={today}>
+              {dateLabel(today)}
+            </time>
           </div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Active Rosters</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{loading ? '—' : activeRosters.length}</div>
-            <p className="text-xs text-muted-foreground mt-1">{draftRosters.length} in draft</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Today's Duties</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{loading ? '—' : todayAssignments.length}</div>
-            <p className="text-xs text-muted-foreground mt-1">scheduled for today</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Completed Today</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{loading ? '—' : completedToday}</div>
-            <p className="text-xs text-muted-foreground mt-1">{completionRateToday}% completion rate</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-2">
-            <CardTitle className="text-sm font-medium text-muted-foreground">Leaderboard</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Button variant="link" className="p-0 h-auto text-sm" render={<Link to="/duties/performance" />} nativeButton={false}>
-              View top performers <ArrowRight className="ml-1 h-3 w-3 inline" />
-            </Button>
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <CalendarDays className="h-4 w-4" /> Today's Schedule
-            </CardTitle>
-          </CardHeader>
-          <CardContent>
-            {loading ? (
-              <div className="text-center py-8 text-muted-foreground">Loading...</div>
-            ) : todayAssignments.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">No duties scheduled for today.</div>
-            ) : (
-              <div className="space-y-2">
-                {todayAssignments.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between p-3 rounded-lg border border-border">
-                    <div className="flex items-center gap-3">
-                      <ClipboardList className="h-4 w-4 text-muted-foreground" />
-                      <div>
-                        <div className="font-medium text-sm">{a.dutyDefinition.name}</div>
-                        <div className="text-xs text-muted-foreground">{studentName(a.student)}</div>
+          {duties.error ? (
+            <LoadError message={duties.error} onRetry={duties.reload} />
+          ) : duties.loading ? (
+            <p className="p-4" role="status">
+              Loading duties…
+            </p>
+          ) : (
+            <>
+              <div className="px-3 pb-3">
+                <FilterBar
+                  label="Duty status"
+                  value={filter}
+                  onChange={setFilter}
+                  options={[
+                    { value: 'all', label: 'All', count: scheduled.length },
+                    { value: 'pending', label: 'Pending', count: pending.length },
+                    { value: 'completed', label: 'Completed', count: completed.length },
+                  ]}
+                />
+              </div>
+              {!visible.length && (
+                <p className="border-t px-4 py-10 text-center text-sm text-muted-foreground" role="status">
+                  {!scheduled.length
+                    ? 'No published duties scheduled for today.'
+                    : filter === 'pending'
+                      ? 'No duties waiting to be completed.'
+                      : 'No duties completed yet.'}
+                </p>
+              )}
+              <ul>
+                {visible.map((item) => (
+                  <li key={item.id} className="border-t">
+                    <Link
+                      to={'/duties/rosters/' + item.roster.id}
+                      className="flex items-center justify-between gap-3 p-4 text-sm hover:bg-muted/40"
+                    >
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <p className="font-semibold">{item.dutyDefinition.name}</p>
+                        <p>{studentLabel(item.student)}</p>
+                        <p className="text-xs text-muted-foreground">{item.roster.name}</p>
                       </div>
-                    </div>
-                    <Badge className={getStatusColor(a.status)}>{a.status.replace('_', ' ')}</Badge>
-                  </div>
+                      <Badge
+                        variant="outline"
+                        className={
+                          item.status === 'COMPLETED'
+                            ? 'text-success'
+                            : ['SKIPPED', 'FAILED'].includes(item.status)
+                              ? 'text-destructive'
+                              : 'text-foreground'
+                        }
+                      >
+                        {readable(item.status)}
+                      </Badge>
+                    </Link>
+                  </li>
                 ))}
-              </div>
+              </ul>
+            </>
+          )}
+        </section>
+        <section className="min-w-0 rounded-lg border bg-card">
+          <div className="p-4">
+            <h2 className="text-lg font-bold">Rosters</h2>
+            {!rosters.error && !rosters.loading && (
+              <p className="mt-1 text-sm text-muted-foreground">
+                {active.length} active · {drafts.length} in draft
+              </p>
             )}
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Users className="h-4 w-4" /> Rosters
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2">
-            {loading ? (
-              <div className="text-center py-4 text-muted-foreground text-sm">Loading...</div>
-            ) : rosters.length === 0 ? (
-              <div className="text-center py-4 text-muted-foreground text-sm">
-                No rosters yet.
-                {hasPermission('manage_duties') && (
-                  <div className="mt-2">
-                    <Button size="sm" render={<Link to="/duties/rosters" />} nativeButton={false}>
-                      Create one
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ) : (
-              rosters.slice(0, 6).map((r) => (
-                <Link
-                  key={r.id}
-                  to={`/duties/rosters/${r.id}`}
-                  className="flex items-center justify-between p-2 rounded hover:bg-muted/50 text-sm"
-                >
-                  <span className="font-medium">{r.name}</span>
-                  <Badge variant="outline">{r.status}</Badge>
-                </Link>
-              ))
-            )}
-          </CardContent>
-        </Card>
+          </div>
+          {rosters.error ? (
+            <LoadError message={rosters.error} onRetry={rosters.reload} />
+          ) : rosters.loading ? (
+            <p className="p-4" role="status">
+              Loading rosters…
+            </p>
+          ) : !rosters.data.length ? (
+            <p className="border-t p-4 text-sm text-muted-foreground">No rosters yet.</p>
+          ) : (
+            [...active, ...drafts, ...remaining].slice(0, 6).map((item) => (
+              <Link
+                key={item.id}
+                to={'/duties/rosters/' + item.id}
+                className="flex items-center justify-between gap-2 border-t px-4 py-3 text-sm hover:bg-muted/40"
+              >
+                <div className="min-w-0 [overflow-wrap:anywhere]">
+                  <p className="font-semibold">{item.name}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {readable(item.status)} · {dateLabel(item.startDate)} – {dateLabel(item.endDate)}
+                  </p>
+                </div>
+                <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+              </Link>
+            ))
+          )}
+          <Link
+            to="/duties/performance"
+            className="flex items-center gap-2 border-t p-4 text-sm font-medium text-primary hover:underline"
+          >
+            <Trophy className="size-4" />
+            View duty leaderboard
+          </Link>
+        </section>
       </div>
-
-      {hasPermission('view_own_duties') && !hasPermission('manage_duties') && (
-        <Card>
-          <CardContent className="py-6 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <CheckCircle2 className="h-5 w-5 text-muted-foreground" />
-              <p className="text-sm text-muted-foreground">See your own duty assignments and history.</p>
-            </div>
-            <Button render={<Link to="/student/duties" />} nativeButton={false}>My Duties</Button>
-          </CardContent>
-        </Card>
-      )}
     </div>
   );
 }

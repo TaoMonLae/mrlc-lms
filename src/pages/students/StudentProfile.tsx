@@ -610,7 +610,7 @@ export default function StudentProfile() {
                           <div className="flex items-center gap-2 shrink-0">
                             <Badge className={
                               c.status === 'RESOLVED' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400 border-0' :
-                              c.status === 'FOLLOW_UP' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 border-0' :
+                              c.status === 'IN_PROGRESS' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 border-0' :
                               c.status === 'CLOSED' ? 'bg-muted text-muted-foreground border-0' :
                               'bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-400 border-0'
                             }>{(c.status || 'OPEN').replace('_', ' ')}</Badge>
@@ -621,7 +621,7 @@ export default function StudentProfile() {
                         <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
                           {c.category && <span>{c.category}</span>}
                           <span>Opened {new Date(c.createdAt).toLocaleDateString()}</span>
-                          {c.notes?.length > 0 && <span>{c.notes.length} note{c.notes.length === 1 ? '' : 's'}</span>}
+                          {c._count?.notes > 0 && <span>{c._count.notes} note{c._count.notes === 1 ? '' : 's'}</span>}
                         </div>
                       </Link>
                     ))}

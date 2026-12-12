@@ -51,6 +51,7 @@ const emptyForm = {
   durationMinutes: '',
   requiredStudents: '1',
   pointsAwarded: '1',
+  isActive: true,
 };
 
 export default function DutyDefinitionsPage() {
@@ -81,6 +82,7 @@ export default function DutyDefinitionsPage() {
       durationMinutes: def.durationMinutes?.toString() || '',
       requiredStudents: def.requiredStudents.toString(),
       pointsAwarded: def.pointsAwarded.toString(),
+      isActive: def.isActive,
     });
     setFormOpen(true);
   };
@@ -95,9 +97,10 @@ export default function DutyDefinitionsPage() {
     try {
       const body = {
         name: formData.name,
+        isActive: formData.isActive,
         type: formData.type,
         description: formData.description || null,
-        durationMinutes: formData.durationMinutes ? Number(formData.durationMinutes) : undefined,
+        durationMinutes: formData.durationMinutes ? Number(formData.durationMinutes) : null,
         requiredStudents: Number(formData.requiredStudents) || 1,
         pointsAwarded: Number(formData.pointsAwarded) || 0,
       };
@@ -130,7 +133,8 @@ export default function DutyDefinitionsPage() {
         headers: { Authorization: `Bearer ${token()}` },
       });
       if (!response.ok) throw new Error('Failed to remove duty type');
-      toast.success('Duty type removed');
+      const result = await response.json();
+      toast.success(result.isActive === false ? 'Duty type deactivated' : 'Duty type removed');
       fetchDefinitions();
     } catch (error: any) {
       toast.error(error.message || 'Failed to remove duty type');
@@ -141,7 +145,7 @@ export default function DutyDefinitionsPage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/duties" />} nativeButton={false}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
@@ -166,8 +170,8 @@ export default function DutyDefinitionsPage() {
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2 col-span-2">
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-2 sm:col-span-2">
                   <Label htmlFor="name">Name *</Label>
                   <Input
                     id="name"
@@ -180,7 +184,7 @@ export default function DutyDefinitionsPage() {
                 <div className="space-y-2">
                   <Label htmlFor="type">Type</Label>
                   <Select value={formData.type} onValueChange={(value) => setFormData({ ...formData, type: value })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="type" className="w-full">
                       <SelectValue placeholder="Select type" />
                     </SelectTrigger>
                     <SelectContent>
@@ -222,7 +226,11 @@ export default function DutyDefinitionsPage() {
                     onChange={(e) => setFormData({ ...formData, pointsAwarded: e.target.value })}
                   />
                 </div>
-                <div className="space-y-2 col-span-2">
+                {editingId && <label className="flex min-h-10 items-center gap-2 text-sm font-medium sm:col-span-2">
+                  <input type="checkbox" checked={formData.isActive} onChange={event => setFormData({...formData,isActive:event.target.checked})} />
+                  Available for new assignments
+                </label>}
+                <div className="space-y-2 sm:col-span-2">
                   <Label htmlFor="description">Description</Label>
                   <Textarea
                     id="description"
@@ -254,9 +262,9 @@ export default function DutyDefinitionsPage() {
           ) : (
             <div className="divide-y divide-border">
               {definitions.map((def) => (
-                <div key={def.id} className="flex items-center justify-between p-4">
+                <div key={def.id} className="flex flex-wrap items-center justify-between gap-3 p-4 [overflow-wrap:anywhere]">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-medium">{def.name}</span>
                       <Badge variant="outline" className="text-xs">{def.code}</Badge>
                       {!def.isActive && <Badge variant="secondary" className="text-xs">Inactive</Badge>}
@@ -269,10 +277,10 @@ export default function DutyDefinitionsPage() {
                   </div>
                   {canManage && (
                     <div className="flex gap-1">
-                      <Button aria-label="Edit" variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEdit(def)}>
+                      <Button aria-label={`Edit ${def.name}`} variant="ghost" size="sm" className="size-10 p-0" onClick={() => openEdit(def)}>
                         <Pencil className="h-4 w-4" />
                       </Button>
-                      <Button aria-label="Delete" variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleDelete(def.id)}>
+                      <Button aria-label={`Delete ${def.name}`} variant="ghost" size="sm" className="size-10 p-0" onClick={() => handleDelete(def.id)}>
                         <Trash2 className="h-4 w-4" />
                       </Button>
                     </div>

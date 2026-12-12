@@ -1,3 +1,4 @@
+import { dateLabel } from '../../components/StudentLife';
 import { useApiList } from '../../hooks/useApiList';
 import { LoadError } from '../../components/ui/load-error';
 import React, { useEffect, useState } from 'react';
@@ -99,7 +100,7 @@ export default function DutyRostersPage() {
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/duties" />} nativeButton={false}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
@@ -124,8 +125,8 @@ export default function DutyRostersPage() {
           </CardHeader>
           <CardContent>
             <form onSubmit={handleSubmit} className="space-y-4">
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2 col-span-2">
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-2 sm:col-span-2">
                   <Label htmlFor="name">Roster Name *</Label>
                   <Input
                     id="name"
@@ -138,7 +139,7 @@ export default function DutyRostersPage() {
                 <div className="space-y-2">
                   <Label htmlFor="periodType">Period Type</Label>
                   <Select value={formData.periodType} onValueChange={(value) => setFormData({ ...formData, periodType: value })}>
-                    <SelectTrigger>
+                    <SelectTrigger id="periodType" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -171,7 +172,7 @@ export default function DutyRostersPage() {
                 <div className="space-y-2">
                   <Label htmlFor="endDate">End Date *</Label>
                   <Input
-                    id="endDate"
+                    id="endDate" min={formData.startDate}
                     type="date"
                     value={formData.endDate}
                     onChange={(e) => setFormData({ ...formData, endDate: e.target.value })}
@@ -204,12 +205,12 @@ export default function DutyRostersPage() {
                 <Link
                   key={r.id}
                   to={`/duties/rosters/${r.id}`}
-                  className="flex items-center justify-between p-4 hover:bg-muted/50"
+                  className="flex flex-wrap items-center justify-between gap-2 p-4 [overflow-wrap:anywhere] hover:bg-muted/50"
                 >
                   <div>
                     <div className="font-medium">{r.name}</div>
                     <div className="text-xs text-muted-foreground mt-1">
-                      {new Date(r.startDate).toLocaleDateString()} - {new Date(r.endDate).toLocaleDateString()}
+                      {dateLabel(r.startDate)} - {dateLabel(r.endDate)}
                       {r._count ? ` · ${r._count.assignments} assignments` : ''}
                     </div>
                   </div>

@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { LoadError } from '../../components/ui/load-error';
+import { apiGet } from '../../lib/api';
+import { dateLabel } from '../../components/StudentLife';
+import React, { useEffect, useState, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router';
 import { ArrowLeft, Sparkles, Plus, Trash2, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -87,26 +90,36 @@ export default function DutyRosterDetail() {
 
   const token = () => sessionStorage.getItem('auth_token');
 
-  const fetchAll = (silent = false) => {
+  const [error, setError] = useState('');
+  const request = useRef<AbortController | null>(null);
+  const fetchAll = async (silent = false) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    const { signal } = controller;
     if (!silent) setLoading(true);
-    const headers = { Authorization: `Bearer ${token()}` };
-    return Promise.all([
-      fetch(`/api/duty-rosters/${id}`, { headers }).then((r) => r.json()),
-      fetch('/api/students', { headers }).then((r) => (r.ok ? r.json() : [])),
-      fetch('/api/duty-definitions?isActive=true', { headers }).then((r) => r.json()),
-    ])
-      .then(([rosterData, studentData, definitionData]) => {
-        setRoster(rosterData);
-        setStudents(Array.isArray(studentData) ? studentData : []);
-        setDefinitions(Array.isArray(definitionData) ? definitionData : []);
-      })
-      .catch(() => {
-        toast.error('Failed to load roster');
-      })
-      .finally(() => { if (!silent) setLoading(false); });
+    setError('');
+    try {
+      const [record, people, types] = await Promise.all([
+        apiGet<Roster>('/api/duty-rosters/' + id, { signal }),
+        canManage ? apiGet<Student[]>('/api/students', { signal }) : [],
+        apiGet<DutyDefinition[]>('/api/duty-definitions?isActive=true', { signal }),
+      ]);
+      if (signal.aborted) return;
+      setRoster(record);
+      setStudents(people);
+      setDefinitions(types);
+    } catch (err) {
+      if (!signal.aborted) setError(err instanceof Error ? err.message : 'Could not load roster.');
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
   };
 
-  useEffect(() => { fetchAll(); }, [id]);
+  useEffect(() => {
+    void fetchAll();
+    return () => request.current?.abort();
+  }, [id, canManage]);
 
   const toggleStudent = (studentId: string) => {
     setSelectedStudentIds((prev) => (prev.includes(studentId) ? prev.filter((s) => s !== studentId) : [...prev, studentId]));
@@ -249,6 +262,7 @@ export default function DutyRosterDetail() {
     }
   };
 
+  if (error) return <LoadError title="Roster unavailable" message={error} onRetry={() => void fetchAll()} />;
   if (loading) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
@@ -279,7 +293,7 @@ export default function DutyRosterDetail() {
             <Badge variant="outline">{roster.status}</Badge>
           </div>
           <p className="text-sm text-muted-foreground">
-            {new Date(roster.startDate).toLocaleDateString()} - {new Date(roster.endDate).toLocaleDateString()} · max {roster.maxWeeklyDuties}/week/student
+            {dateLabel(roster.startDate)} - {dateLabel(roster.endDate)} · max {roster.maxWeeklyDuties}/week/student
           </p>
         </div>
         {canManage && isDraft && roster.assignments.length > 0 && (
@@ -371,7 +385,7 @@ export default function DutyRosterDetail() {
               <div className="space-y-2">
                 <Label>Duty Type</Label>
                 <Select value={manualForm.dutyDefinitionId} onValueChange={(v) => setManualForm({ ...manualForm, dutyDefinitionId: v })}>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Duty type" className="w-full">
                     <SelectValue placeholder="Select" />
                   </SelectTrigger>
                   <SelectContent>
@@ -384,7 +398,7 @@ export default function DutyRosterDetail() {
               <div className="space-y-2">
                 <Label>Student</Label>
                 <Select value={manualForm.studentId} onValueChange={(v) => setManualForm({ ...manualForm, studentId: v })}>
-                  <SelectTrigger>
+                  <SelectTrigger aria-label="Student" className="w-full">
                     <SelectValue placeholder="Select" />
                   </SelectTrigger>
                   <SelectContent>
@@ -397,7 +411,7 @@ export default function DutyRosterDetail() {
               <div className="space-y-2">
                 <Label>Date</Label>
                 <Input
-                  type="date"
+                  type="date" aria-label="Duty date" min={roster.startDate.slice(0,10)} max={roster.endDate.slice(0,10)}
                   value={manualForm.scheduledDate}
                   onChange={(e) => setManualForm({ ...manualForm, scheduledDate: e.target.value })}
                 />
@@ -429,13 +443,13 @@ export default function DutyRosterDetail() {
             <TableBody>
               {roster.assignments.map((a) => (
                 <TableRow key={a.id}>
-                  <TableCell>{new Date(a.scheduledDate).toLocaleDateString()}</TableCell>
+                  <TableCell>{dateLabel(a.scheduledDate)}</TableCell>
                   <TableCell>{a.dutyDefinition.name}</TableCell>
                   <TableCell>{studentLabel(a.student)}</TableCell>
                   <TableCell>
                     {canManage ? (
                       <Select value={a.status} onValueChange={(v) => handleStatusChange(a.id, v)}>
-                        <SelectTrigger className="h-8 w-36">
+                        <SelectTrigger aria-label={`Status for ${studentLabel(a.student)}, ${a.dutyDefinition.name}`} className="h-8 w-36">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -456,7 +470,9 @@ export default function DutyRosterDetail() {
                             key={n}
                             type="button"
                             onClick={() => handleRate(a.id, n)}
-                            className={`text-lg ${(a.rating || 0) >= n ? 'text-amber-500' : 'text-slate-300'}`}
+                            aria-label={`Rate ${studentLabel(a.student)} ${n} out of 5`}
+                            aria-pressed={a.rating === n}
+                            className={`size-8 text-lg ${(a.rating || 0) >= n ? 'text-warning' : 'text-muted-foreground'}`}
                           >
                             ★
                           </button>
@@ -471,7 +487,7 @@ export default function DutyRosterDetail() {
                   {canManage && (
                     <TableCell>
                       {isDraft && (
-                        <Button aria-label="Delete" variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleDeleteAssignment(a.id)}>
+                        <Button aria-label={`Delete assignment for ${studentLabel(a.student)}`} variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handleDeleteAssignment(a.id)}>
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       )}

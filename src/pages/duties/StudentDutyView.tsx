@@ -1,5 +1,9 @@
+import { LoadError } from '../../components/ui/load-error';
+import { useRequest } from '../../hooks/useRequest';
+import { apiSend } from '../../lib/api';
+import { dateLabel } from '../../components/StudentLife';
 import { Link } from 'react-router';
-import React, { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { CheckCircle2, Clock, ClipboardList, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,50 +33,19 @@ interface Statistics {
 
 export default function StudentDutyView() {
   const { user } = usePermissions();
-  const [loading, setLoading] = useState(true);
-  const [assignments, setAssignments] = useState<Assignment[]>([]);
-  const [statistics, setStatistics] = useState<Statistics | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
-
-  const token = () => sessionStorage.getItem('auth_token');
-
-  const fetchAll = () => {
-    if (!user?.studentId) {
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    const headers = { Authorization: `Bearer ${token()}` };
-    Promise.all([
-      fetch('/api/duty-assignments', { headers }).then((r) => r.json()),
-      fetch(`/api/duty-performance/${user.studentId}`, { headers }).then((r) => r.json()),
-    ])
-      .then(([assignmentData, perf]) => {
-        setAssignments(Array.isArray(assignmentData) ? assignmentData : []);
-        setStatistics(perf?.statistics || null);
-      })
-      .catch(() => {
-        toast.error('Failed to load your duties');
-      })
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(fetchAll, [user?.studentId]);
+  const { data, error, retry } = useRequest<{ statistics: Statistics; history: Assignment[] }>(
+    user?.studentId ? '/api/duty-performance/' + user.studentId : undefined
+  );
+  const statistics = data?.statistics;
+  const assignments = data?.history ?? [];
 
   const handleUpdateStatus = async (assignmentId: string, status: string) => {
     setUpdatingId(assignmentId);
     try {
-      const response = await fetch(`/api/duty-assignments/${assignmentId}`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ status }),
-      });
-      if (!response.ok) {
-        const error = await response.json();
-        throw new Error(error.error || 'Failed to update duty');
-      }
+      await apiSend('/api/duty-assignments/' + assignmentId, 'PUT', { status });
       toast.success(status === 'COMPLETED' ? 'Marked as completed!' : 'Duty updated');
-      fetchAll();
+      retry();
     } catch (error: any) {
       toast.error(error.message || 'Failed to update duty');
     } finally {
@@ -96,11 +69,13 @@ export default function StudentDutyView() {
     }
   };
 
-  const upcoming = assignments.filter((a) => a.status === 'ASSIGNED' || a.status === 'IN_PROGRESS');
+  const upcoming = assignments.filter((a) => a.status === 'ASSIGNED' || a.status === 'IN_PROGRESS').reverse();
   const history = assignments.filter((a) => a.status !== 'ASSIGNED' && a.status !== 'IN_PROGRESS');
   const today = dutyExpenseToday();
 
-  if (loading) {
+  if (!user?.studentId) return <p role="alert">No student profile is linked to this account.</p>;
+  if (error) return <LoadError title="My Duties" message={error} onRetry={retry} />;
+  if (!data) {
     return <div className="flex justify-center items-center h-64">Loading...</div>;
   }
 
@@ -164,23 +139,23 @@ export default function StudentDutyView() {
             <p className="text-sm text-muted-foreground text-center py-4">No upcoming duties.</p>
           ) : (
             upcoming.map((a) => (
-              <div key={a.id} className="flex items-center justify-between p-3 rounded-lg border border-border">
+              <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 border-b py-3 last:border-0 [overflow-wrap:anywhere]">
                 <div>
                   <div className="font-medium text-sm">{a.dutyDefinition.name}</div>
                   <div className="text-xs text-muted-foreground">
-                    {new Date(a.scheduledDate).toLocaleDateString()} · {a.roster.name}
+                    {dateLabel(a.scheduledDate)} · {a.roster.name}
                     {a.dutyDefinition.durationMinutes ? ` · ~${a.dutyDefinition.durationMinutes} min` : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge className={getStatusColor(a.status)}>{a.status.replace('_', ' ')}</Badge>
                   {a.status === 'ASSIGNED' && a.scheduledDate.slice(0, 10) <= today && (
-                    <Button size="sm" variant="outline" disabled={updatingId === a.id} onClick={() => handleUpdateStatus(a.id, 'IN_PROGRESS')}>
+                    <Button size="sm" variant="outline" disabled={!!updatingId} onClick={() => handleUpdateStatus(a.id, 'IN_PROGRESS')}>
                       Start
                     </Button>
                   )}
                   {a.status === 'IN_PROGRESS' && a.scheduledDate.slice(0, 10) <= today && (
-                    <Button size="sm" disabled={updatingId === a.id} onClick={() => handleUpdateStatus(a.id, 'COMPLETED')}>
+                    <Button size="sm" disabled={!!updatingId} onClick={() => handleUpdateStatus(a.id, 'COMPLETED')}>
                       <CheckCircle2 className="mr-1 h-3 w-3" /> Mark Done
                     </Button>
                   )}
@@ -202,11 +177,11 @@ export default function StudentDutyView() {
             <p className="text-sm text-muted-foreground text-center py-4">No duty history yet.</p>
           ) : (
             history.map((a) => (
-              <div key={a.id} className="flex items-center justify-between p-3 rounded-lg border border-border">
+              <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 border-b py-3 last:border-0 [overflow-wrap:anywhere]">
                 <div>
                   <div className="font-medium text-sm">{a.dutyDefinition.name}</div>
                   <div className="text-xs text-muted-foreground">
-                    {new Date(a.scheduledDate).toLocaleDateString()} · {a.roster.name}
+                    {dateLabel(a.scheduledDate)} · {a.roster.name}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

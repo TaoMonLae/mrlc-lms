@@ -44,7 +44,6 @@ export function registerConductRoutes(deps: Deps): void {
       });
       res.json(rules);
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json([]); return; }
       logger.error("Error listing conduct rules:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -128,7 +127,7 @@ export function registerConductRoutes(deps: Deps): void {
       const student = await prisma.student.findUnique({ where: { id: studentId } });
       if (!student) { res.status(404).json({ error: "Student not found" }); return; }
 
-      const rules = await prisma.conductRule.findMany({ where: { id: { in: uniqueRuleIds } } });
+      const rules = await prisma.conductRule.findMany({ where: { id: { in: uniqueRuleIds }, active: true } });
       if (rules.length !== uniqueRuleIds.length) {
         res.status(404).json({ error: "One or more selected rules could not be found" });
         return;
@@ -225,7 +224,7 @@ export function registerConductRoutes(deps: Deps): void {
       res.json(violations.map((v: any) => ({
         id: v.id,
         studentId: v.studentId,
-        studentName: fullName(v.student?.user),
+        studentName: v.student?.user ? fullName(v.student.user) : v.student?.preferredName || v.student?.studentCode,
         studentCode: v.student?.studentCode,
         className: v.student?.class?.name || null,
         ruleId: v.ruleId,
@@ -239,7 +238,6 @@ export function registerConductRoutes(deps: Deps): void {
         reportedById: v.reportedById,
       })));
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") { res.json([]); return; }
       logger.error("Error listing rule violations:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -282,10 +280,6 @@ export function registerConductRoutes(deps: Deps): void {
         })),
       });
     } catch (err: any) {
-      if (err?.code === "P2021" || err?.code === "P2022") {
-        res.json({ total: 0, bySeverity: { MINOR: 0, MODERATE: 0, SERIOUS: 0 }, byRule: [], recent: [] });
-        return;
-      }
       logger.error("Error building conduct summary:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }

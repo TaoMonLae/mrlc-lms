@@ -60,8 +60,12 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       return;
     }
     try {
-      const count = await prisma.dutyDefinition.count();
-      const code = `DUTY-${String(count + 1).padStart(3, "0")}`;
+      const codes = await prisma.dutyDefinition.findMany({ select: { code: true } });
+      const highest = codes.reduce((max, row) => {
+        const match = /^DUTY-(\d+)$/.exec(row.code);
+        return match ? Math.max(max, Number(match[1])) : max;
+      }, 0);
+      const code = `DUTY-${String(highest + 1).padStart(3, "0")}`;
 
       const definition = await prisma.dutyDefinition.create({
         data: {
@@ -85,6 +89,10 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
 
       res.status(201).json(definition);
     } catch (error) {
+      if ((error as {code?: string}).code === "P2002") {
+        res.status(409).json({ error: "A duty type was just added. Try saving again." });
+        return;
+      }
       logger.error("Error creating duty definition:", error);
       res.status(500).json({ error: "Internal server error" });
     }
@@ -682,7 +690,14 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
         // Leaving COMPLETED also removes its points, so failed or skipped duties never count.
         Object.assign(data, { status }, completionFields(status, definition?.pointsAwarded ?? 0));
       }
+      if (status && status !== "COMPLETED" && existing.status === "COMPLETED") {
+        Object.assign(data, { rating: null, ratedById: null, ratedByName: null });
+      }
       if (rating !== undefined) {
+        if ((status ?? existing.status) !== "COMPLETED") {
+          res.status(400).json({ error: "Only completed duties can be rated" });
+          return;
+        }
         data.rating = rating;
         data.ratedById = jwtUser.userId;
         data.ratedByName = jwtUser.email;
@@ -793,6 +808,59 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
   });
 
   // ---- Duty Performance (computed live -- see schema.prisma note) ----
+  // Leaderboard: top students by points/completion rate over an optional
+  // date range (defaults to the last 90 days).
+  app.get("/api/duty-performance/leaderboard", authMiddleware, async (req, res) => {
+    const jwtUser = (req as any).user as JwtPayload;
+    if (!dutyCanView(jwtUser.role)) {
+      res.status(403).json({ error: "Forbidden" });
+      return;
+    }
+    try {
+      const { startDate, endDate, limit = "20" } = req.query;
+      const lte = parseDutyDate(endDate ?? dutyExpenseToday());
+      const gte = startDate === undefined && lte ? new Date(lte.getTime() - 89 * 86400000) : parseDutyDate(startDate);
+      if (!gte || !lte || gte > lte) {
+        res.status(400).json({ error: "Choose a valid date range with the start on or before the end." });
+        return;
+      }
+
+      const assignments = await prisma.dutyAssignment.findMany({
+        where: { scheduledDate: { gte, lte }, roster: { status: { not: "DRAFT" } } },
+        include: { student: { select: { id: true, studentCode: true, preferredName: true, boardingType: true, studentCouncilRole: true, status: true, user: { select: { firstName: true, lastName: true } } } } },
+      });
+
+      const byStudent = new Map<string, { student: any; totalAssigned: number; totalCompleted: number; totalPoints: number; ratings: number[] }>();
+      for (const a of assignments) {
+        if (!byStudent.has(a.studentId)) {
+          byStudent.set(a.studentId, { student: a.student, totalAssigned: 0, totalCompleted: 0, totalPoints: 0, ratings: [] });
+        }
+        const entry = byStudent.get(a.studentId)!;
+        entry.totalAssigned += 1;
+        if (a.status === "COMPLETED") entry.totalCompleted += 1;
+        entry.totalPoints += a.pointsEarned || 0;
+        if (a.status === "COMPLETED" && a.rating !== null) entry.ratings.push(a.rating);
+      }
+
+      const leaderboard = Array.from(byStudent.values())
+        .map((entry) => ({
+          student: entry.student,
+          totalAssigned: entry.totalAssigned,
+          totalCompleted: entry.totalCompleted,
+          completionRate: entry.totalAssigned > 0 ? (entry.totalCompleted / entry.totalAssigned) * 100 : 0,
+          totalPoints: entry.totalPoints,
+          averageRating: entry.ratings.length > 0 ? entry.ratings.reduce((s, r) => s + r, 0) / entry.ratings.length : null,
+        }))
+        .sort((a, b) => b.totalPoints - a.totalPoints || b.completionRate - a.completionRate || a.student.studentCode.localeCompare(b.student.studentCode))
+        .slice(0, parseInt(limit as string, 10));
+
+      res.json({ period: { startDate: gte, endDate: lte }, leaderboard });
+    } catch (error) {
+      logger.error("Error building duty leaderboard:", error);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  });
+
   app.get("/api/duty-performance/:studentId", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
@@ -809,7 +877,7 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       }
 
       const assignments = await prisma.dutyAssignment.findMany({
-        where: { studentId: targetStudentId },
+        where: { studentId: targetStudentId, roster: { status: { not: "DRAFT" } } },
         orderBy: { scheduledDate: "desc" },
         include: { dutyDefinition: true, roster: { select: { id: true, name: true } } },
       });
@@ -817,7 +885,7 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       const totalAssigned = assignments.length;
       const totalCompleted = assignments.filter((a) => a.status === "COMPLETED").length;
       const totalSkippedOrFailed = assignments.filter((a) => ["SKIPPED", "FAILED"].includes(a.status)).length;
-      const rated = assignments.filter((a) => a.rating !== null);
+      const rated = assignments.filter((a) => a.status === "COMPLETED" && a.rating !== null);
       const averageRating = rated.length > 0 ? rated.reduce((sum, a) => sum + (a.rating || 0), 0) / rated.length : null;
       const totalPoints = assignments.reduce((sum, a) => sum + (a.pointsEarned || 0), 0);
       const completionRate = totalAssigned > 0 ? (totalCompleted / totalAssigned) * 100 : 0;
@@ -836,55 +904,6 @@ export function registerDutyRoutes(app: Express, ctx: DutyRoutesContext) {
       });
     } catch (error) {
       logger.error("Error fetching duty performance:", error);
-      res.status(500).json({ error: "Internal server error" });
-    }
-  });
-
-  // Leaderboard: top students by points/completion rate over an optional
-  // date range (defaults to the last 90 days).
-  app.get("/api/duty-performance/leaderboard", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!dutyCanView(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    try {
-      const { startDate, endDate, limit = "20" } = req.query;
-      const gte = startDate ? new Date(startDate as string) : new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
-      const lte = endDate ? new Date(endDate as string) : new Date();
-
-      const assignments = await prisma.dutyAssignment.findMany({
-        where: { scheduledDate: { gte, lte } },
-        include: { student: { select: { id: true, studentCode: true, preferredName: true, boardingType: true, studentCouncilRole: true, status: true, user: { select: { firstName: true, lastName: true } } } } },
-      });
-
-      const byStudent = new Map<string, { student: any; totalAssigned: number; totalCompleted: number; totalPoints: number; ratings: number[] }>();
-      for (const a of assignments) {
-        if (!byStudent.has(a.studentId)) {
-          byStudent.set(a.studentId, { student: a.student, totalAssigned: 0, totalCompleted: 0, totalPoints: 0, ratings: [] });
-        }
-        const entry = byStudent.get(a.studentId)!;
-        entry.totalAssigned += 1;
-        if (a.status === "COMPLETED") entry.totalCompleted += 1;
-        entry.totalPoints += a.pointsEarned || 0;
-        if (a.rating !== null) entry.ratings.push(a.rating);
-      }
-
-      const leaderboard = Array.from(byStudent.values())
-        .map((entry) => ({
-          student: entry.student,
-          totalAssigned: entry.totalAssigned,
-          totalCompleted: entry.totalCompleted,
-          completionRate: entry.totalAssigned > 0 ? (entry.totalCompleted / entry.totalAssigned) * 100 : 0,
-          totalPoints: entry.totalPoints,
-          averageRating: entry.ratings.length > 0 ? entry.ratings.reduce((s, r) => s + r, 0) / entry.ratings.length : null,
-        }))
-        .sort((a, b) => b.totalPoints - a.totalPoints)
-        .slice(0, parseInt(limit as string, 10));
-
-      res.json({ period: { startDate: gte, endDate: lte }, leaderboard });
-    } catch (error) {
-      logger.error("Error building duty leaderboard:", error);
       res.status(500).json({ error: "Internal server error" });
     }
   });

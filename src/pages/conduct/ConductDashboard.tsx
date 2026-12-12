@@ -1,28 +1,61 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
-  ShieldAlert, Plus, Loader2, Trash2, AlertTriangle, Search, X, CheckCircle2, FileDown, Users,
+  ShieldAlert,
+  Plus,
+  Loader2,
+  Trash2,
+  AlertTriangle,
+  Search,
+  X,
+  CheckCircle2,
+  FileDown,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogTrigger,
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogFooter,
+  DialogTrigger,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
-import { apiGet, apiSend, authHeaders } from '../../lib/api';
+import { useRequest } from '../../hooks/useRequest';
+import { useApiList } from '../../hooks/useApiList';
+import { LoadError } from '../../components/ui/load-error';
+import { SCHOOL_TIME_ZONE } from '../../../shared/schoolTime';
+import { LifeSelect, studentLabel, type StudentOption } from '../../components/StudentLife';
+import { downloadAuthenticatedFile, apiSend } from '../../lib/api';
 import { usePermissions } from '../../lib/permissions';
 
 interface Rule {
-  id: string; code: string; article: string; articleOrder: number;
-  title: string; description: string; severity: 'MINOR' | 'MODERATE' | 'SERIOUS';
+  id: string;
+  code: string;
+  article: string;
+  articleOrder: number;
+  title: string;
+  description: string;
+  severity: 'MINOR' | 'MODERATE' | 'SERIOUS';
 }
 
 interface Violation {
-  id: string; studentId: string; studentName: string; studentCode: string; className: string | null;
-  ruleId: string; ruleCode: string; ruleTitle: string; article: string; severity: string;
-  note: string | null; occurredAt: string; reportedByName: string; reportedById: string;
+  id: string;
+  studentId: string;
+  studentName: string;
+  studentCode: string;
+  className: string | null;
+  ruleId: string;
+  ruleCode: string;
+  ruleTitle: string;
+  article: string;
+  severity: string;
+  note: string | null;
+  occurredAt: string;
+  reportedByName: string;
+  reportedById: string;
 }
 
 interface StudentSummary {
@@ -32,11 +65,18 @@ interface StudentSummary {
 }
 
 interface LoggedViolation {
-  id: string; ruleCode: string; ruleTitle: string; severity: string;
+  id: string;
+  ruleCode: string;
+  ruleTitle: string;
+  severity: string;
 }
 
 const severityStyle = (s: string) =>
-  s === 'SERIOUS' ? 'bg-red-100 text-red-700' : s === 'MODERATE' ? 'bg-amber-100 text-amber-700' : 'bg-muted text-muted-foreground';
+  s === 'SERIOUS'
+    ? 'bg-destructive/10 text-destructive'
+    : s === 'MODERATE'
+      ? 'bg-warning/10 text-warning'
+      : 'bg-muted text-muted-foreground';
 
 const severityLabel = (s: string) => (s === 'SERIOUS' ? 'Serious' : s === 'MODERATE' ? 'Moderate' : 'Minor');
 
@@ -46,36 +86,25 @@ function ordinal(n: number): string {
   const rem100 = n % 100;
   if (rem100 >= 11 && rem100 <= 13) return `${n}th`;
   switch (n % 10) {
-    case 1: return `${n}st`;
-    case 2: return `${n}nd`;
-    case 3: return `${n}rd`;
-    default: return `${n}th`;
+    case 1:
+      return `${n}st`;
+    case 2:
+      return `${n}nd`;
+    case 3:
+      return `${n}rd`;
+    default:
+      return `${n}th`;
   }
-}
-
-function StatCard({ label, value, tone }: { label: string; value: number; tone: 'slate' | 'amber' | 'red' | 'aubergine' }) {
-  const toneClasses: Record<string, string> = {
-    slate: 'text-foreground',
-    amber: 'text-amber-600',
-    red: 'text-red-600',
-    aubergine: 'text-aubergine-600',
-  };
-  return (
-    <div className="bg-card border border-border rounded-sm px-4 py-3">
-      <p className="text-[11px] font-bold uppercase tracking-widest text-muted-foreground">{label}</p>
-      <p className={`text-2xl font-bold mt-0.5 ${toneClasses[tone]}`}>{value}</p>
-    </div>
-  );
 }
 
 export default function ConductDashboard() {
   const { hasPermission, user, isAdmin } = usePermissions();
   const canManage = hasPermission('manage_conduct');
 
-  const [students, setStudents] = useState<{ id: string; name: string }[]>([]);
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [violations, setViolations] = useState<Violation[]>([]);
-  const [loading, setLoading] = useState(true);
+  const people = useApiList<StudentOption>('/api/student-life/students');
+  const catalog = useApiList<Rule>('/api/conduct/rules');
+  const students = people.data;
+  const rules = catalog.data;
 
   const [severityFilter, setSeverityFilter] = useState('all');
   const [studentFilter, setStudentFilter] = useState('all');
@@ -88,33 +117,20 @@ export default function ConductDashboard() {
   const [note, setNote] = useState('');
   const [actionTaken, setActionTaken] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [summary, setSummary] = useState<StudentSummary | null>(null);
-  const [summaryLoading, setSummaryLoading] = useState(false);
-  const [justLogged, setJustLogged] = useState<{ violations: LoggedViolation[]; studentName: string } | null>(null);
+  const [justLogged, setJustLogged] = useState<{ violations: LoggedViolation[]; studentName: string } | null>(
+    null,
+  );
   const [downloadingNotice, setDownloadingNotice] = useState(false);
 
-  const loadViolations = () => {
-    setLoading(true);
-    const params = new URLSearchParams();
-    if (severityFilter !== 'all') params.set('severity', severityFilter);
-    if (studentFilter !== 'all') params.set('studentId', studentFilter);
-    const qs = params.toString();
-    apiGet<Violation[]>(`/api/conduct/violations${qs ? `?${qs}` : ''}`)
-      .then((d) => setViolations(Array.isArray(d) ? d : []))
-      .catch((e: any) => toast.error(e.message || 'Failed to load conduct records'))
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(loadViolations, [severityFilter, studentFilter]);
-
-  useEffect(() => {
-    apiGet<any[]>('/api/students')
-      .then((ss) => setStudents(ss.map((s: any) => ({
-        id: s.id, name: `${s.user?.firstName ?? s.firstName ?? ''} ${s.user?.lastName ?? s.lastName ?? ''}`.trim() || s.studentCode,
-      }))))
-      .catch(() => {});
-    apiGet<Rule[]>('/api/conduct/rules').then(setRules).catch(() => {});
-  }, []);
+  const params = new URLSearchParams();
+  if (severityFilter !== 'all') params.set('severity', severityFilter);
+  if (studentFilter !== 'all') params.set('studentId', studentFilter);
+  const records = useApiList<Violation>('/api/conduct/violations' + (params.size ? '?' + params : ''));
+  const violations = records.data;
+  const history = useRequest<StudentSummary>(
+    open && reportStudentId ? '/api/conduct/students/' + reportStudentId + '/summary' : undefined,
+  );
+  const summary = history.data;
 
   // Group rules by article for the picker, filtered by the in-dialog search box.
   const rulesByArticle = useMemo(() => {
@@ -130,51 +146,55 @@ export default function ConductDashboard() {
     return Array.from(map.entries()).sort((a, b) => (a[1][0]?.articleOrder ?? 0) - (b[1][0]?.articleOrder ?? 0));
   }, [rules, ruleSearch]);
 
-  const selectedRules = useMemo(() => reportRuleIds.map((id) => rules.find((r) => r.id === id)).filter((r): r is Rule => !!r), [reportRuleIds, rules]);
+  const selectedRules = useMemo(
+    () => reportRuleIds.map((id) => rules.find((r) => r.id === id)).filter((r): r is Rule => !!r),
+    [reportRuleIds, rules],
+  );
 
   const toggleRule = (id: string) => {
+    if (reportRuleIds.length >= 20 && !reportRuleIds.includes(id)) {
+      toast.error('Choose up to 20 rules per report.');
+      return;
+    }
     setReportRuleIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  // Pull the student's existing counts as soon as they're picked, so staff
-  // see "how many times" before they even submit.
-  useEffect(() => {
-    if (!reportStudentId) { setSummary(null); return; }
-    setSummaryLoading(true);
-    apiGet<StudentSummary>(`/api/conduct/students/${reportStudentId}/summary`)
-      .then(setSummary)
-      .catch(() => setSummary(null))
-      .finally(() => setSummaryLoading(false));
-  }, [reportStudentId]);
-
   const openReport = () => {
-    setReportStudentId('');
+    setReportStudentId(studentFilter === 'all' ? '' : studentFilter);
     setReportRuleIds([]);
     setRuleSearch('');
     setNote('');
     setActionTaken('');
-    setSummary(null);
     setJustLogged(null);
     setOpen(true);
   };
 
   const submitReport = async () => {
-    if (!reportStudentId) { toast.error('Select a student'); return; }
-    if (reportRuleIds.length === 0) { toast.error('Select at least one rule that was broken'); return; }
+    if (!reportStudentId) {
+      toast.error('Select a student');
+      return;
+    }
+    if (reportRuleIds.length === 0) {
+      toast.error('Select at least one rule that was broken');
+      return;
+    }
     setSubmitting(true);
     try {
-      const result = await apiSend<{ violations: LoggedViolation[]; studentTotals: { minor: number; moderate: number; serious: number } }>(
-        '/api/conduct/violations/batch', 'POST', {
-          studentId: reportStudentId,
-          ruleIds: reportRuleIds,
-          note: note.trim() || undefined,
-          actionTaken: actionTaken.trim() || undefined,
-        },
+      const result = await apiSend<{
+        violations: LoggedViolation[];
+        studentTotals: { minor: number; moderate: number; serious: number };
+      }>('/api/conduct/violations/batch', 'POST', {
+        studentId: reportStudentId,
+        ruleIds: reportRuleIds,
+        note: note.trim() || undefined,
+        actionTaken: actionTaken.trim() || undefined,
+      });
+      const studentName = studentLabel(students.find((s) => s.id === reportStudentId));
+      toast.success(
+        `Logged ${result.violations.length} violation${result.violations.length === 1 ? '' : 's'} for ${studentName}.`,
       );
-      const studentName = students.find((s) => s.id === reportStudentId)?.name || 'Student';
-      toast.success(`Logged ${result.violations.length} violation${result.violations.length === 1 ? '' : 's'} for ${studentName}.`);
       setJustLogged({ violations: result.violations, studentName });
-      loadViolations();
+      records.reload();
     } catch (e: any) {
       toast.error(e.message || 'Failed to log violation');
     } finally {
@@ -187,20 +207,10 @@ export default function ConductDashboard() {
     setDownloadingNotice(true);
     try {
       const ids = justLogged.violations.map((v) => v.id).join(',');
-      const res = await fetch(`/api/conduct/violations/notice?ids=${encodeURIComponent(ids)}`, { headers: authHeaders() });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to generate notice');
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Disciplinary-Notice-${justLogged.studentName.replace(/\s+/g, '-')}.pdf`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      await downloadAuthenticatedFile(
+        '/api/conduct/violations/notice?ids=' + encodeURIComponent(ids),
+        'Disciplinary-Notice.pdf',
+      );
     } catch (e: any) {
       toast.error(e.message || 'Failed to download the disciplinary notice');
     } finally {
@@ -213,7 +223,7 @@ export default function ConductDashboard() {
     try {
       await apiSend(`/api/conduct/violations/${v.id}`, 'DELETE');
       toast.success('Record removed');
-      setViolations((prev) => prev.filter((x) => x.id !== v.id));
+      records.reload();
     } catch (e: any) {
       toast.error(e.message || 'Failed to remove record');
     }
@@ -224,7 +234,9 @@ export default function ConductDashboard() {
   // without a separate reporting page.
   const stats = useMemo(() => {
     const byStudent = new Map<string, number>();
-    let minor = 0, moderate = 0, serious = 0;
+    let minor = 0,
+      moderate = 0,
+      serious = 0;
     for (const v of violations) {
       byStudent.set(v.studentId, (byStudent.get(v.studentId) || 0) + 1);
       if (v.severity === 'MINOR') minor += 1;
@@ -243,65 +255,82 @@ export default function ConductDashboard() {
             <ShieldAlert className="h-6 w-6 text-aubergine-600" /> Conduct
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Log rule violations against the school handbook and track how many times each student has broken a rule.
+            Log rule violations against the school handbook and track how many times each student has broken a
+            rule.
           </p>
         </div>
         {canManage && (
-          <Dialog open={open} onOpenChange={(o) => (o ? openReport() : setOpen(false))}>
-            <DialogTrigger render={<Button><Plus className="mr-2 h-4 w-4" /> Report Violation</Button>} />
-            <DialogContent className="max-w-lg">
-              <DialogHeader><DialogTitle>{justLogged ? 'Violation Logged' : 'Report a Rule Violation'}</DialogTitle></DialogHeader>
+          <Dialog open={open} onOpenChange={(o) => !submitting && (o ? openReport() : setOpen(false))}>
+            <DialogTrigger
+              render={
+                <Button disabled={people.loading || catalog.loading || !!people.error || !!catalog.error}>
+                  <Plus className="mr-2 h-4 w-4" /> Report Violation
+                </Button>
+              }
+            />
+            <DialogContent className="sm:max-w-xl [overflow-wrap:anywhere]">
+              <DialogHeader>
+                <DialogTitle>{justLogged ? 'Violation Logged' : 'Report a Rule Violation'}</DialogTitle>
+              </DialogHeader>
 
               {justLogged ? (
                 <div className="space-y-4">
                   <div className="rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-900/20 p-4">
                     <p className="text-sm font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      Logged {justLogged.violations.length} violation{justLogged.violations.length === 1 ? '' : 's'} for {justLogged.studentName}
+                      Logged {justLogged.violations.length} violation
+                      {justLogged.violations.length === 1 ? '' : 's'} for {justLogged.studentName}
                     </p>
                     <ul className="mt-2.5 space-y-1.5">
                       {justLogged.violations.map((v) => (
-                        <li key={v.id} className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-100">
+                        <li
+                          key={v.id}
+                          className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-100"
+                        >
                           <span className="font-mono text-emerald-500 dark:text-emerald-400">{v.ruleCode}</span>
                           <span className="truncate">{v.ruleTitle}</span>
-                          <Badge className={`${severityStyle(v.severity)} border-0 text-[11px] shrink-0`}>{severityLabel(v.severity)}</Badge>
+                          <Badge className={`${severityStyle(v.severity)} border-0 text-[11px] shrink-0`}>
+                            {severityLabel(v.severity)}
+                          </Badge>
                         </li>
                       ))}
                     </ul>
                   </div>
                   <p className="text-xs text-muted-foreground">
-                    Generate a printable Disciplinary Notice — with the rule(s) broken, escalation context, and signature lines — to send home or file.
+                    Generate a printable Disciplinary Notice — with the rule(s) broken, escalation context, and
+                    signature lines — to send home or file.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-4">
                   <div className="space-y-1.5">
-                    <Label>Student</Label>
-                    <Select value={reportStudentId} onValueChange={setReportStudentId}>
-                      <SelectTrigger className="w-full">
-                        <SelectValue placeholder="Select student">
-                          {students.find((s) => s.id === reportStudentId)?.name || 'Select student'}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent>
-                        {students.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
+                    <LifeSelect label="Student" required value={reportStudentId} onChange={setReportStudentId}>
+                      <option value="">{students.length ? 'Select student' : 'No students available'}</option>
+                      {students.map((student) => (
+                        <option key={student.id} value={student.id}>
+                          {studentLabel(student)}
+                        </option>
+                      ))}
+                    </LifeSelect>
                   </div>
 
                   {reportStudentId && (
                     <div className="rounded-lg border border-border bg-muted/50 p-3 text-xs">
-                      {summaryLoading ? (
+                      {history.error ? (
+                        <LoadError message="Could not load prior violations." onRetry={history.retry} />
+                      ) : !summary ? (
                         <span className="text-muted-foreground">Loading history…</span>
                       ) : summary && summary.total > 0 ? (
                         <div className="flex items-center gap-3 flex-wrap">
-                          <span className="font-semibold text-foreground">{summary.total} prior violation{summary.total === 1 ? '' : 's'}:</span>
+                          <span className="font-semibold text-foreground">
+                            {summary.total} prior violation{summary.total === 1 ? '' : 's'}:
+                          </span>
                           <span className="text-muted-foreground">{summary.bySeverity.MINOR} minor</span>
                           <span className="text-muted-foreground">{summary.bySeverity.MODERATE} moderate</span>
                           <span className="text-muted-foreground">{summary.bySeverity.SERIOUS} serious</span>
                         </div>
                       ) : (
-                        <span className="text-emerald-600">No prior violations on record.</span>
+                        <span className="text-success">No prior violations on record.</span>
                       )}
                     </div>
                   )}
@@ -310,7 +339,9 @@ export default function ConductDashboard() {
                     <div className="flex items-center justify-between">
                       <Label>Rules broken *</Label>
                       {reportRuleIds.length > 0 && (
-                        <span className="text-[11px] font-medium text-muted-foreground">{reportRuleIds.length} selected</span>
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {reportRuleIds.length} selected
+                        </span>
                       )}
                     </div>
 
@@ -326,7 +357,7 @@ export default function ConductDashboard() {
                               type="button"
                               onClick={() => toggleRule(r.id)}
                               aria-label={`Remove ${r.code}`}
-                              className="rounded-full p-0.5 hover:bg-aubergine-100 dark:hover:bg-aubergine-800"
+                              className="rounded-full p-1.5 hover:bg-aubergine-100 dark:hover:bg-aubergine-800"
                             >
                               <X className="h-3 w-3" />
                             </button>
@@ -338,6 +369,7 @@ export default function ConductDashboard() {
                     <div className="relative">
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                       <input
+                        aria-label="Search rules"
                         value={ruleSearch}
                         onChange={(e) => setRuleSearch(e.target.value)}
                         placeholder="Search rules by code or title…"
@@ -348,12 +380,14 @@ export default function ConductDashboard() {
                     <div className="max-h-60 overflow-y-auto rounded-lg border border-border divide-y divide-border">
                       {rulesByArticle.length === 0 && (
                         <p className="p-4 text-center text-xs text-muted-foreground">
-                          {rules.length === 0 ? 'No rules found — ask an admin to seed the conduct rule catalog.' : 'No rules match your search.'}
+                          {rules.length === 0
+                            ? 'No rules found — ask an admin to seed the conduct rule catalog.'
+                            : 'No rules match your search.'}
                         </p>
                       )}
                       {rulesByArticle.map(([article, list]) => (
                         <div key={article}>
-                          <div className="sticky top-0 bg-muted/50 px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
+                          <div className="sticky top-0 bg-muted px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-muted-foreground">
                             {article}
                           </div>
                           {list.map((r) => {
@@ -374,11 +408,16 @@ export default function ConductDashboard() {
                                   <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
                                     <span className="font-mono text-xs text-muted-foreground">{r.code}</span>
                                     <span className="font-medium text-foreground">{r.title}</span>
-                                    <Badge className={`${severityStyle(r.severity)} border-0 text-[11px] shrink-0`}>{severityLabel(r.severity)}</Badge>
+                                    <Badge
+                                      className={`${severityStyle(r.severity)} border-0 text-[11px] shrink-0`}
+                                    >
+                                      {severityLabel(r.severity)}
+                                    </Badge>
                                   </span>
                                   {reportStudentId && priorForRule > 0 && (
-                                    <span className="mt-0.5 flex items-center gap-1 text-[11px] text-amber-600">
-                                      <AlertTriangle className="h-3 w-3" /> This will be the {ordinal(priorForRule + 1)} time for this rule
+                                    <span className="mt-0.5 flex items-center gap-1 text-[11px] text-warning">
+                                      <AlertTriangle className="h-3 w-3" /> This will be the{' '}
+                                      {ordinal(priorForRule + 1)} time for this rule
                                     </span>
                                   )}
                                 </span>
@@ -391,19 +430,30 @@ export default function ConductDashboard() {
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label>Note (optional)</Label>
-                    <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="What happened, where, and any context…" rows={3} />
+                    <Label htmlFor="conduct-note">Note (optional)</Label>
+                    <Textarea
+                      id="conduct-note"
+                      maxLength={2000}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder="What happened, where, and any context…"
+                      rows={3}
+                    />
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label>Recommended action / consequence (optional)</Label>
+                    <Label htmlFor="conduct-action">Recommended action / consequence (optional)</Label>
                     <Textarea
+                      id="conduct-action"
+                      maxLength={1000}
                       value={actionTaken}
                       onChange={(e) => setActionTaken(e.target.value)}
                       placeholder="e.g. Verbal warning, after-school detention, parent meeting scheduled…"
                       rows={2}
                     />
-                    <p className="text-[11px] text-muted-foreground">Printed on the Disciplinary Notice under "Recommended Action".</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Printed on the Disciplinary Notice under "Recommended Action".
+                    </p>
                   </div>
                 </div>
               )}
@@ -411,16 +461,27 @@ export default function ConductDashboard() {
               <DialogFooter>
                 {justLogged ? (
                   <>
-                    <Button variant="outline" onClick={() => setOpen(false)}>Done</Button>
+                    <Button variant="outline" onClick={() => setOpen(false)}>
+                      Done
+                    </Button>
                     <Button onClick={downloadNotice} disabled={downloadingNotice}>
-                      {downloadingNotice ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : <FileDown className="h-4 w-4 mr-1" />}
+                      {downloadingNotice ? (
+                        <Loader2 className="h-4 w-4 animate-spin mr-1" />
+                      ) : (
+                        <FileDown className="h-4 w-4 mr-1" />
+                      )}
                       Download Disciplinary Notice
                     </Button>
                   </>
                 ) : (
                   <>
-                    <Button variant="outline" onClick={() => setOpen(false)} disabled={submitting}>Cancel</Button>
-                    <Button onClick={submitReport} disabled={submitting || !reportStudentId || reportRuleIds.length === 0}>
+                    <Button variant="outline" onClick={() => setOpen(false)} disabled={submitting}>
+                      Cancel
+                    </Button>
+                    <Button
+                      onClick={submitReport}
+                      disabled={submitting || !reportStudentId || reportRuleIds.length === 0}
+                    >
                       {submitting ? <Loader2 className="h-4 w-4 animate-spin mr-1" /> : null}
                       {reportRuleIds.length > 1 ? `Log ${reportRuleIds.length} Violations` : 'Log Violation'}
                     </Button>
@@ -432,114 +493,135 @@ export default function ConductDashboard() {
         )}
       </div>
 
-      {/* Report cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-        <StatCard label="Total Records" value={stats.total} tone="slate" />
-        <StatCard label="Minor" value={stats.minor} tone="slate" />
-        <StatCard label="Moderate" value={stats.moderate} tone="amber" />
-        <StatCard label="Serious" value={stats.serious} tone="red" />
-        <StatCard label="Flagged (3+)" value={stats.flagged} tone="aubergine" />
-      </div>
-
-      {/* Filters */}
-      <div className="flex items-center gap-3 flex-wrap">
-        <Select value={studentFilter} onValueChange={setStudentFilter}>
-          <SelectTrigger className="w-[220px] h-9">
-            <SelectValue>{studentFilter === 'all' ? 'All Students' : students.find((s) => s.id === studentFilter)?.name || 'All Students'}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Students</SelectItem>
-            {students.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
-          </SelectContent>
-        </Select>
-        <Select value={severityFilter} onValueChange={setSeverityFilter}>
-          <SelectTrigger className="w-[160px] h-9">
-            <SelectValue>{severityFilter === 'all' ? 'All Severities' : severityLabel(severityFilter)}</SelectValue>
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">All Severities</SelectItem>
-            <SelectItem value="MINOR">Minor</SelectItem>
-            <SelectItem value="MODERATE">Moderate</SelectItem>
-            <SelectItem value="SERIOUS">Serious</SelectItem>
-          </SelectContent>
-        </Select>
-        {stats.flagged > 0 && (
-          <span className="flex items-center gap-1.5 text-xs font-medium text-amber-600">
-            <Users className="h-3.5 w-3.5" /> {stats.flagged} student{stats.flagged === 1 ? '' : 's'} with 3+ violations in view
-          </span>
-        )}
-      </div>
-
-      {/* List */}
-      <div className="bg-card border border-border rounded-sm shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="bg-muted/50 text-muted-foreground uppercase tracking-wider font-semibold text-[11px]">
-              <tr>
-                <th className="px-6 py-3">Student</th>
-                <th className="px-4 py-3">Rule</th>
-                <th className="px-4 py-3 text-center">Severity</th>
-                <th className="px-4 py-3">Date</th>
-                <th className="px-4 py-3">Reported By</th>
-                <th className="px-4 py-3">Note</th>
-                <th className="px-4 py-3 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border">
-              {loading && <tr><td colSpan={7} className="px-6 py-8 text-center text-muted-foreground">Loading…</td></tr>}
-              {!loading && violations.length === 0 && <tr><td colSpan={7} className="px-6 py-8 text-center text-muted-foreground">No conduct records yet.</td></tr>}
-              {!loading && violations.map((v) => (
-                <tr key={v.id} className="hover:bg-muted/50">
-                  <td className="px-6 py-3 font-medium text-foreground">
-                    {v.studentName} <span className="text-xs text-muted-foreground font-mono">{v.studentCode}</span>
-                    {v.className && <span className="block text-xs text-muted-foreground">{v.className}</span>}
-                  </td>
-                  <td className="px-4 py-3 text-muted-foreground">
-                    <span className="font-mono text-xs text-muted-foreground">{v.ruleCode}</span> {v.ruleTitle}
-                    <span className="block text-xs text-muted-foreground">{v.article}</span>
-                  </td>
-                  <td className="px-4 py-3 text-center"><Badge className={`${severityStyle(v.severity)} border-0`}>{severityLabel(v.severity)}</Badge></td>
-                  <td className="px-4 py-3 text-muted-foreground">{new Date(v.occurredAt).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{v.reportedByName}</td>
-                  <td className="px-4 py-3 text-muted-foreground max-w-[240px] truncate" title={v.note || ''}>{v.note || '—'}</td>
-                  <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
-                    <Button aria-label="Download disciplinary notice for this record"
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-muted-foreground hover:text-aubergine-600"
-                      title="Download disciplinary notice for this record"
-                      onClick={async () => {
-                        try {
-                          const r = await fetch(`/api/conduct/violations/notice?ids=${v.id}`, { headers: authHeaders() });
-                          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Failed to generate notice');
-                          const blob = await r.blob();
-                          const url = URL.createObjectURL(blob);
-                          const a = document.createElement('a');
-                          a.href = url;
-                          a.download = `Disciplinary-Notice-${v.studentCode}.pdf`;
-                          document.body.appendChild(a);
-                          a.click();
-                          a.remove();
-                          URL.revokeObjectURL(url);
-                        } catch (e: any) {
-                          toast.error(e.message || 'Failed to download notice');
-                        }
-                      }}
+      {people.error && <LoadError message="Could not load student names." onRetry={people.reload} />}
+      {catalog.error && <LoadError message="Could not load the rule catalog." onRetry={catalog.reload} />}
+      <section className="rounded-lg border bg-card" aria-label="Conduct records">
+        <div className="grid items-end gap-3 p-4 sm:grid-cols-[minmax(0,20rem)_12rem_auto]">
+          <LifeSelect label="Student" value={studentFilter} onChange={setStudentFilter}>
+            <option value="all">All students</option>
+            {students.map((student) => (
+              <option key={student.id} value={student.id}>
+                {studentLabel(student)}
+              </option>
+            ))}
+          </LifeSelect>
+          <LifeSelect label="Severity" value={severityFilter} onChange={setSeverityFilter}>
+            <option value="all">All severities</option>
+            {['MINOR', 'MODERATE', 'SERIOUS'].map((value) => (
+              <option value={value} key={value}>
+                {severityLabel(value)}
+              </option>
+            ))}
+          </LifeSelect>
+          {(studentFilter !== 'all' || severityFilter !== 'all') && (
+            <Button
+              variant="ghost"
+              className="justify-self-start"
+              onClick={() => {
+                setStudentFilter('all');
+                setSeverityFilter('all');
+              }}
+            >
+              Clear filters
+            </Button>
+          )}
+        </div>
+        {records.error ? (
+          <LoadError message={records.error} onRetry={records.reload} />
+        ) : records.loading ? (
+          <p role="status" className="p-4">
+            Loading records…
+          </p>
+        ) : !violations.length ? (
+          <p role="status" className="border-t p-8 text-center text-sm text-muted-foreground">
+            {studentFilter !== 'all' || severityFilter !== 'all'
+              ? 'No records match these filters.'
+              : 'No conduct records yet.'}
+          </p>
+        ) : (
+          <>
+            <div
+              role="status"
+              className="flex flex-wrap gap-x-5 gap-y-1 border-t bg-muted/40 px-4 py-3 text-sm tabular-nums text-muted-foreground"
+            >
+              <strong className="text-foreground">
+                {stats.total === 500 ? 'Latest ' : ''}
+                {stats.total} {stats.total === 1 ? 'record' : 'records'}
+              </strong>
+              <span>{stats.minor} minor</span>
+              <span>{stats.moderate} moderate</span>
+              <span>{stats.serious} serious</span>
+              {stats.flagged > 0 && (
+                <span className="text-warning">
+                  {stats.flagged} {stats.flagged === 1 ? 'student' : 'students'} with 3+ violations in view
+                </span>
+              )}
+            </div>
+            <ul>
+              {violations.map((v) => (
+                <li
+                  key={v.id}
+                  className="grid gap-3 border-t p-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[1fr_1.5fr_1fr_auto]"
+                >
+                  <div>
+                    <p className="font-semibold">{v.studentName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {[v.studentCode, v.className].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="font-medium">
+                      {v.ruleCode} · {v.ruleTitle}
+                    </p>
+                    <p className="text-xs text-muted-foreground">{v.article}</p>
+                    {v.note && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer py-1 font-medium text-primary">
+                          View note and action
+                        </summary>
+                        <p className="whitespace-pre-wrap leading-6">{v.note}</p>
+                      </details>
+                    )}
+                  </div>
+                  <div>
+                    <Badge className={severityStyle(v.severity)}>{severityLabel(v.severity)}</Badge>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {new Date(v.occurredAt).toLocaleDateString('en-GB', { timeZone: SCHOOL_TIME_ZONE })} ·{' '}
+                      {v.reportedByName}
+                    </p>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Button
+                      variant="outline"
+                      aria-label={`Download notice for ${v.studentName}, rule ${v.ruleCode}`}
+                      onClick={() =>
+                        downloadAuthenticatedFile(
+                          '/api/conduct/violations/notice?ids=' + v.id,
+                          'Disciplinary-Notice-' + v.studentCode + '.pdf',
+                        ).catch((err) => toast.error(err.message))
+                      }
                     >
-                      <FileDown className="h-3.5 w-3.5" />
+                      <FileDown />
+                      Notice
                     </Button>
-                    {(isAdmin || v.reportedById === user?.id) && (
-                      <Button aria-label="Delete" size="icon" variant="ghost" className="h-7 w-7 text-rose-500 hover:text-rose-600" onClick={() => removeViolation(v)}>
-                        <Trash2 className="h-3.5 w-3.5" />
+                    {canManage && (isAdmin || v.reportedById === user?.id) && (
+                      <Button
+                        aria-label={`Delete record for ${v.studentName}, rule ${v.ruleCode}`}
+                        variant="ghost"
+                        size="icon"
+                        className="text-destructive"
+                        onClick={() => removeViolation(v)}
+                      >
+                        <Trash2 />
                       </Button>
                     )}
-                  </td>
-                </tr>
+                  </div>
+                </li>
               ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </ul>
+          </>
+        )}
+      </section>
     </div>
   );
 }

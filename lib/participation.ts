@@ -22,6 +22,7 @@ async function dutyRecords(prisma: PrismaClient, studentIds: string[], from: str
   return prisma.dutyAssignment.findMany({
     where: {
       studentId: { in: studentIds },
+      roster: { status: { not: "DRAFT" } },
       scheduledDate: { gte: monthBounds(from).start, lt: monthBounds(to).end },
       dutyDefinition: { type: { in: DUTY_TYPES as any } },
     },
@@ -75,9 +76,9 @@ export async function buildStudentParticipation(prisma: PrismaClient, studentId:
   };
 }
 
-export async function buildParticipationSheet(prisma: PrismaClient, classId: string, month: string) {
+export async function buildParticipationSheet(prisma: PrismaClient, classId: string, month: string, studentId?: string) {
   const students = await prisma.student.findMany({
-    where: { classId, OR: [{ status: "ACTIVE" }, { status: null }] },
+    where: { classId, ...(studentId ? { id: studentId } : {}), OR: [{ status: "ACTIVE" }, { status: null }] },
     select: { id: true, studentCode: true, preferredName: true, boardingType: true, user: { select: { firstName: true, lastName: true } } },
     orderBy: [{ user: { firstName: "asc" } }, { studentCode: "asc" }],
   });

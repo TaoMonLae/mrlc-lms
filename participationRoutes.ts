@@ -154,7 +154,7 @@ export function registerParticipationRoutes(app: Express, ctx: ParticipationRout
       }
       await createAuditLog(jwtUser.userId, jwtUser.email, empty ? "DELETE" : "UPDATE", "PARTICIPATION", studentId,
         `${empty ? "Cleared" : "Saved"} out-of-class participation for ${student.studentCode}, ${monthLabel(month)}.`, req.ip, req.headers["user-agent"] || null);
-      const rows = student.classId ? await buildParticipationSheet(prisma, student.classId, month) : [];
+      const rows = student.classId ? await buildParticipationSheet(prisma, student.classId, month, studentId) : [];
       res.json(rows.find((row) => row.studentId === studentId) ?? null);
     } catch (error) { fail(res, "Error saving participation rating:", error); }
   });

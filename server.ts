@@ -142,7 +142,8 @@ import { extractRarEntry, listRarImageEntries } from "./lib/portableRar";
 import { cleanEbookTitle, findDuplicateEbookSeriesVolume, findDuplicateEbookTitle, normalizedTitleForColumn } from "./lib/ebookTitles";
 import { resolveStoredUpload } from "./lib/storedUploads";
 import { AUDIT_EXPORT_LIMIT, parseAuditLogQuery } from "./lib/auditLogQuery";
-import { schoolDateKey } from "./shared/schoolTime";
+import { createCase, updateCase } from "./shared/studentCases";
+import { schoolDateKey, isDateOnlyKey } from "./shared/schoolTime";
 import { reportDates } from "./shared/schoolReports";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { buildMonthlyFinanceRows } from "./shared/monthlyFinance";
@@ -1216,10 +1217,6 @@ export const schemas = {
     sessionRecords: z.array(z.object({ timetableEntryId: reqStr, records: attendanceRecords })).min(1)
       .refine(rows => new Set(rows.map(row => row.timetableEntryId)).size === rows.length, "Duplicate session in attendance list"),
   }),
-  caseCreate: z.object({
-    studentId: reqStr, title: reqStr, description: reqStr,
-    priority: optStr, category: optStr,
-  }),
   caseNote: z.object({ content: reqStr }),
   fee: z.object({
     studentId: reqStr,
@@ -1900,17 +1897,17 @@ export const schemas = {
     name: reqStr,
     type: z.enum(["COOKING", "RESOURCE_BUYING", "CLEANING", "DISH_WASHING", "GARDENING", "MAINTENANCE", "SECURITY", "EVENT_SETUP", "OTHER"]),
     description: nullableStr,
-    durationMinutes: optNum,
+    durationMinutes: z.number().int().nonnegative().nullable().optional(),
     requiredStudents: z.number().int().positive().optional().default(1),
     pointsAwarded: z.number().int().min(0).optional().default(1),
     isActive: z.boolean().optional().default(true),
     notes: nullableStr,
   }),
   dutyDefinitionUpdate: z.object({
-    name: optStr,
+    name: reqStr.optional(),
     type: z.enum(["COOKING", "RESOURCE_BUYING", "CLEANING", "DISH_WASHING", "GARDENING", "MAINTENANCE", "SECURITY", "EVENT_SETUP", "OTHER"]).optional(),
     description: nullableStr,
-    durationMinutes: optNum,
+    durationMinutes: z.number().int().nonnegative().nullable().optional(),
     requiredStudents: z.number().int().positive().optional(),
     pointsAwarded: z.number().int().min(0).optional(),
     isActive: z.boolean().optional(),
@@ -4942,7 +4939,7 @@ async function startServer() {
     });
     await Promise.all(plans.map((plan) => {
       const studentName = `${plan.student.user?.firstName || ""} ${plan.student.user?.lastName || ""}`.trim() || plan.student.studentCode;
-      const overdue = Boolean(plan.dueDate && plan.dueDate < now);
+      const overdue = Boolean(plan.dueDate && schoolDateKey(plan.dueDate) < schoolDateKey(now));
       return ensureNotification({
         userId,
         type: "INTERVENTION_DUE",
@@ -5026,7 +5023,7 @@ async function startServer() {
           ...(typeof req.query.studentId === "string" ? { studentId: req.query.studentId } : {}),
         },
         include: {
-          student: { include: { user: { select: { firstName: true, lastName: true } }, class: { select: { name: true } } } },
+          student: { select: { id: true, studentCode: true, user: { select: { firstName: true, lastName: true } }, class: { select: { name: true } } } },
           assignedTo: { select: { id: true, firstName: true, lastName: true, role: true } },
           createdBy: { select: { firstName: true, lastName: true } },
         }, orderBy: [{ status: "asc" }, { dueDate: "asc" }, { createdAt: "desc" }],
@@ -5038,9 +5035,24 @@ async function startServer() {
     }
   });
 
-  app.get("/api/interventions/assignees", authMiddleware, requirePermission("view_interventions"), asyncHandler(async (_req, res) => {
+  const interventionAssignees = (classId: string | null): Prisma.UserWhereInput => ({
+    isActive: true,
+    OR: [
+      { role: { in: ["ADMIN", "CASE_WORKER"] } },
+      ...(classId ? [{ role: "TEACHER" as const, teacherProfile: { classes: { some: { classId } } } }] : []),
+    ],
+  });
+
+  app.get("/api/interventions/assignees", authMiddleware, requirePermission("view_interventions"), asyncHandler(async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    const studentId = typeof req.query.studentId === "string" ? req.query.studentId : undefined;
+    const student = studentId ? await prisma.student.findUnique({ where: { id: studentId }, select: { classId: true } }) : null;
+    if (studentId && !student) { res.status(404).json({ error: "Student not found" }); return; }
+    if (student && user.role === "TEACHER" && (!student.classId || !(await getTeacherClassIds(user.userId)).includes(student.classId))) {
+      res.status(403).json({ error: "Forbidden" }); return;
+    }
     const users = await prisma.user.findMany({
-      where: { isActive: true, role: { in: ["ADMIN", "TEACHER", "CASE_WORKER"] } },
+      where: student ? interventionAssignees(student.classId) : { isActive: true, role: { in: ["ADMIN", "TEACHER", "CASE_WORKER"] } },
       select: { id: true, firstName: true, lastName: true, role: true }, orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
     });
     res.json(users);
@@ -5049,15 +5061,22 @@ async function startServer() {
   app.post("/api/interventions", authMiddleware, requirePermission("manage_interventions"), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     const { studentId, title, reason, priority, assignedToId, dueDate, notes } = req.body || {};
+    if (dueDate && (typeof dueDate !== "string" || !isDateOnlyKey(dueDate))) {
+      res.status(400).json({ error: "Choose a valid review date" }); return;
+    }
     if (!studentId || !String(title || "").trim() || !String(reason || "").trim()) {
       res.status(400).json({ error: "Student, title, and reason are required" }); return;
     }
     if (!["LOW", "MEDIUM", "HIGH", "URGENT"].includes(priority || "MEDIUM")) { res.status(400).json({ error: "Invalid priority" }); return; }
     try {
+      const student = await prisma.student.findUnique({ where: { id: studentId }, select: { classId: true } });
+      if (!student) { res.status(404).json({ error: "Student not found" }); return; }
       if (jwtUser.role === "TEACHER") {
-        const student = await prisma.student.findUnique({ where: { id: studentId }, select: { classId: true } });
         const classIds = await getTeacherClassIds(jwtUser.userId);
-        if (!student?.classId || !classIds.includes(student.classId)) { res.status(403).json({ error: "Forbidden: student is not in your class" }); return; }
+        if (!student.classId || !classIds.includes(student.classId)) { res.status(403).json({ error: "Forbidden: student is not in your class" }); return; }
+      }
+      if (assignedToId && !await prisma.user.findFirst({ where: { id: assignedToId, ...interventionAssignees(student.classId) }, select: { id: true } })) {
+        res.status(400).json({ error: "Choose a staff member with access to this student." }); return;
       }
       const row = await prisma.interventionPlan.create({ data: {
         studentId, title: String(title).trim(), reason: String(reason).trim(), priority: priority || "MEDIUM",
@@ -5092,6 +5111,9 @@ async function startServer() {
       if (!allowedStatuses.includes(req.body.status)) { res.status(400).json({ error: "Invalid status" }); return; }
       data.status = req.body.status; data.completedAt = req.body.status === "COMPLETED" ? new Date() : null;
     }
+    if (data.dueDate && (typeof data.dueDate !== "string" || !isDateOnlyKey(data.dueDate))) {
+      res.status(400).json({ error: "Choose a valid review date" }); return;
+    }
     if (data.dueDate) data.dueDate = new Date(data.dueDate);
     try {
       const existing = await prisma.interventionPlan.findUnique({ where: { id: req.params.id }, include: { student: { select: { classId: true } } } });
@@ -5099,6 +5121,9 @@ async function startServer() {
       if (jwtUser.role === "TEACHER") {
         const classIds = await getTeacherClassIds(jwtUser.userId);
         if (!existing.student.classId || !classIds.includes(existing.student.classId)) { res.status(403).json({ error: "Forbidden" }); return; }
+      }
+      if (data.assignedToId && !await prisma.user.findFirst({ where: { id: data.assignedToId, ...interventionAssignees(existing.student.classId) }, select: { id: true } })) {
+        res.status(400).json({ error: "Choose a staff member with access to this student." }); return;
       }
       const row = await prisma.interventionPlan.update({ where: { id: req.params.id }, data });
       await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "INTERVENTION", row.id,
@@ -5119,6 +5144,20 @@ async function startServer() {
   });
 
   // ── Cases (Support/Safeguarding) API ──────────────────────────────────────
+  const studentLifeStudent = {
+    select: { id: true, studentCode: true, preferredName: true, user: { select: { firstName: true, lastName: true } } },
+  };
+
+  app.get("/api/student-life/students", authMiddleware, requirePermission("view_conduct"), asyncHandler(async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    const classIds = user.role === "TEACHER" ? await getTeacherClassIds(user.userId) : null;
+    res.json(await prisma.student.findMany({
+      where: classIds ? { classId: { in: classIds } } : undefined,
+      ...studentLifeStudent,
+      orderBy: [{ user: { firstName: "asc" } }, { studentCode: "asc" }],
+    }));
+  }));
+
   app.get("/api/cases", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "CASE_WORKER") {
@@ -5130,18 +5169,7 @@ async function startServer() {
       const cases = await prisma.caseRecord.findMany({
         where: studentId ? { studentId } : undefined,
         orderBy: { createdAt: "desc" },
-        include: {
-          student: {
-            include: { user: true }
-          },
-          notes: {
-            include: {
-              createdBy: {
-                select: { firstName: true, lastName: true }
-              }
-            }
-          }
-        }
+        include: { student: studentLifeStudent, _count: { select: { notes: true } } },
       });
       res.json(cases);
     } catch (err) {
@@ -5150,7 +5178,7 @@ async function startServer() {
     }
   });
 
-  app.post("/api/cases", authMiddleware, validate(schemas.caseCreate), async (req, res) => {
+  app.post("/api/cases", authMiddleware, validate(createCase), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "ADMIN" && jwtUser.role !== "CASE_WORKER") {
       res.status(403).json({ error: "Forbidden" });
@@ -5171,9 +5199,7 @@ async function startServer() {
           category: category || null,
         },
         include: {
-          student: {
-            include: { user: true }
-          }
+          student: studentLifeStudent,
         }
       });
 
@@ -5190,8 +5216,30 @@ async function startServer() {
       );
 
       res.status(201).json(newCase);
-    } catch (err) {
+    } catch (err: any) {
+      if (err.code === "P2003") { res.status(404).json({ error: "Student not found" }); return; }
       logger.error("Error creating case:", err);
+      res.status(500).json({ error: "Internal Server Error" });
+    }
+  });
+
+  app.patch("/api/cases/:id", authMiddleware, requirePermission("manage_cases"), validate(updateCase), async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    const { updatedAt, ...data } = req.body;
+    try {
+      const row = await prisma.caseRecord.update({
+        where: { id: req.params.id, updatedAt: new Date(updatedAt) },
+        data,
+      });
+      await createAuditLog(user.userId, user.email, "UPDATE", "CASE", row.id,
+        `Case updated to ${row.status} with ${row.priority} priority.`, req.ip, req.headers["user-agent"] || null, "WARNING");
+      res.json(row);
+    } catch (err: any) {
+      if (err.code === "P2025") {
+        res.status(409).json({ error: "This case changed or was deleted. Copy your changes and reopen the case before saving." });
+        return;
+      }
+      logger.error("Error updating case:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
@@ -9280,7 +9328,7 @@ async function startServer() {
       const caseRecord = await prisma.caseRecord.findUnique({
         where: { id: req.params.id },
         include: {
-          student: { include: { user: true } },
+          student: studentLifeStudent,
           notes: { include: { createdBy: { select: { firstName: true, lastName: true } } }, orderBy: { createdAt: "asc" } },
         },
       });
@@ -9307,14 +9355,14 @@ async function startServer() {
       res.json({ success: true });
     } catch (err: any) {
       logger.error("Error deleting case:", err);
-      if (err.code === "P2025") { res.status(404).json({ error: "Case not found" }); return; }
+      if (err.code === "P2025" || err.code === "P2003") { res.status(404).json({ error: "Case not found" }); return; }
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
   app.post("/api/cases/:id/notes", authMiddleware, validate(schemas.caseNote), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "CASE_WORKER" && jwtUser.role !== "TEACHER") {
+    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "CASE_WORKER") {
       res.status(403).json({ error: "Forbidden" }); return;
     }
     const { content } = req.body;
@@ -9327,7 +9375,7 @@ async function startServer() {
       res.status(201).json(note);
     } catch (err: any) {
       logger.error("Error adding case note:", err);
-      if (err.code === "P2025") { res.status(404).json({ error: "Case not found" }); return; }
+      if (err.code === "P2025" || err.code === "P2003") { res.status(404).json({ error: "Case not found" }); return; }
       res.status(500).json({ error: "Internal Server Error" });
     }
   });

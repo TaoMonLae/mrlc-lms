@@ -1,9 +1,10 @@
 import { LoadError } from '../../components/ui/load-error';
+import { studentLabel } from '../../components/StudentLife';
 import { apiGet } from '../../lib/api';
 import React, { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router';
-import { ArrowLeft, Edit2, ShieldAlert, Shield, Clock, CheckCircle2, AlertTriangle, MessageSquare, AlertCircle, Plus, FileText, User, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { ArrowLeft, Edit2, ShieldAlert, Shield, Clock, CheckCircle2, AlertTriangle, MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import {
@@ -14,22 +15,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { usePermissions, useUser } from '../../lib/permissions';
-import { format } from 'date-fns';
+import { usePermissions } from '../../lib/permissions';
+import { SCHOOL_TIME_ZONE } from '../../../shared/schoolTime';
 import { toast } from 'sonner';
 
-// Safely format a date — returns a placeholder instead of throwing on
-// missing/invalid values (date-fns `format` throws on Invalid Date).
-const safeFormat = (value: any, pattern: string) => {
-  if (!value) return '—';
-  const d = new Date(value);
-  return isNaN(d.getTime()) ? '—' : format(d, pattern);
-};
+function caseTime(value?: string) {
+  if (!value || Number.isNaN(Date.parse(value))) return '—';
+  return new Date(value).toLocaleString('en-GB', {timeZone:SCHOOL_TIME_ZONE, dateStyle:'medium', timeStyle:'short'});
+}
 
 export default function CaseDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const { user } = useUser();
+
   const [newNote, setNewNote] = useState('');
   const [loadError, setLoadError] = useState('');
   const [loadRevision, setLoadRevision] = useState(0);
@@ -37,11 +35,11 @@ export default function CaseDetail() {
   const [caseData, setCaseData] = useState<any>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-  const { hasPermission } = usePermissions();
+  const { hasPermission, isAdmin } = usePermissions();
 
   useEffect(() => {
     const controller = new AbortController();
-    setCaseData(null); setLoadError('');
+    setCaseData(null); setLoadError(''); setNewNote(''); setConfirmDelete(false);
     apiGet(`/api/cases/${id}`, { signal: controller.signal }).then(data => {
       if (!data?.id) throw new Error('Case unavailable.');
       if (!controller.signal.aborted) setCaseData(data);
@@ -51,6 +49,7 @@ export default function CaseDetail() {
 
   const getPriorityBadge = (priority: string) => {
     switch (priority) {
+      case 'CRITICAL': return <Badge variant="destructive">Critical</Badge>;
       case 'URGENT': return <Badge variant="destructive" className="py-1 uppercase text-xs">Urgent</Badge>;
       case 'HIGH': return <Badge className="bg-aubergine-100 text-aubergine-800 hover:bg-aubergine-100 dark:bg-aubergine-900/30 dark:text-aubergine-400 border-0 py-1 uppercase text-xs">High</Badge>;
       case 'MEDIUM': return <Badge className="bg-amber-100 text-amber-800 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-400 border-0 py-1 uppercase text-xs">Medium</Badge>;
@@ -85,7 +84,7 @@ export default function CaseDetail() {
         throw new Error(err.error || 'Failed to add note');
       }
       const note = await res.json();
-      setCaseData((prev: any) => prev ? { ...prev, notes: [...(prev.notes || []), note] } : prev);
+      setCaseData((prev: any) => prev?.id === id ? { ...prev, notes: [...(prev.notes || []), note] } : prev);
       toast.success('Note added successfully');
       setNewNote('');
     } catch (e: any) {
@@ -128,18 +127,11 @@ export default function CaseDetail() {
     caseNumber: caseData.caseNumber || `CAS-${String(caseData.id || '').slice(0, 8).toUpperCase()}`,
     title: caseData.title,
     description: caseData.description,
-    type: caseData.type || caseData.category || 'GENERAL',
+    type: caseData.type || caseData.category || 'Uncategorized',
     priority: caseData.priority,
     status: caseData.status,
     studentId: caseData.studentId,
-    studentName:
-      caseData.studentName ||
-      (caseData.student?.user
-        ? `${caseData.student.user.firstName ?? ''} ${caseData.student.user.lastName ?? ''}`.trim()
-        : '') ||
-      'Unknown student',
-    assignedToName: caseData.assignedToName || 'Unassigned',
-    openedByName: caseData.openedByName || '—',
+    studentName: studentLabel(caseData.student),
     openedAt: caseData.openedAt || caseData.createdAt,
     notes: (caseData.notes || []).map((n: any) => ({
       id: n.id,
@@ -149,12 +141,11 @@ export default function CaseDetail() {
         (n.createdBy ? `${n.createdBy.firstName ?? ''} ${n.createdBy.lastName ?? ''}`.trim() : '') ||
         'Staff',
       createdAt: n.createdAt,
-      isPrivate: Boolean(n.isPrivate),
     })),
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto pb-10">
+    <div className="space-y-6 max-w-5xl mx-auto pb-12 [overflow-wrap:anywhere]">
       <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
         <div>
           <Button variant="ghost" size="sm" className="-ml-3 mb-2 text-muted-foreground hover:text-foreground" render={<Link to="/cases" />} nativeButton={false}>
@@ -167,21 +158,21 @@ export default function CaseDetail() {
              </div>
              <div>
                <h1 className="text-2xl font-bold tracking-tight text-foreground">{activeCase.title}</h1>
-               <div className="flex items-center gap-2 mt-2">
+               <div className="flex flex-wrap items-center gap-2 mt-2">
                  <span className="font-mono text-sm text-muted-foreground">{activeCase.caseNumber}</span>
                  <span className="text-slate-300 dark:text-slate-700">•</span>
-                 <Link to={`/students/${activeCase.studentId}`} className="text-sm font-medium text-blue-600 hover:underline dark:text-blue-400">
+                 {isAdmin && activeCase.studentId ? <Link to={`/students/${activeCase.studentId}`} className="text-sm font-medium text-blue-600 hover:underline dark:text-blue-400">
                     {activeCase.studentName}
-                 </Link>
+                 </Link> : activeCase.studentName}
                </div>
              </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-           <Button variant="outline" render={<Link to={`/cases/${id}/edit`} />} nativeButton={false}>
-             <Edit2 className="mr-2 h-4 w-4" /> Edit Details
-           </Button>
+           <Link className={buttonVariants({variant:'outline'})} to={`/cases/${id}/edit`}>
+             <Edit2 className="size-4" /> Edit Details
+           </Link>
            {hasPermission('manage_cases') && (
              <Button
                variant="outline"
@@ -214,13 +205,13 @@ export default function CaseDetail() {
       </Dialog>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
+
         {/* Main Content Area */}
         <div className="lg:col-span-2 space-y-6">
           <div className="bg-card border border-border rounded-sm overflow-hidden shadow-sm p-6">
             <div className="flex justify-between items-start mb-6">
                <div className="space-y-4 w-full">
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {getStatusBadge(activeCase.status)}
                     {getPriorityBadge(activeCase.priority)}
                     <Badge variant="outline" className="text-muted-foreground font-normal uppercase">{activeCase.type}</Badge>
@@ -240,64 +231,33 @@ export default function CaseDetail() {
                 </h3>
              </div>
              <div className="p-6 space-y-8">
-                
-                {/* Timeline Items */}
-                <div className="space-y-6 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 dark:before:via-slate-700 before:to-transparent">
-                  
-                  {activeCase.notes.map((note) => (
-                    <div key={note.id} className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active">
-                      <div className="flex items-center justify-center w-10 h-10 rounded-full border border-white dark:border-slate-900 bg-muted text-muted-foreground shrink-0 md:order-1 md:group-odd:-translate-x-1/2 md:group-even:translate-x-1/2 shadow-sm z-10">
-                        {note.isPrivate ? <AlertCircle className="w-4 h-4 text-amber-500" /> : <FileText className="w-4 h-4" />}
-                      </div>
-                      
-                      <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] p-4 rounded-sm border border-border bg-card shadow-sm relative">
-                        {/* Connecting Arrow */}
-                        <div className="absolute top-[15px] -left-2 w-2 h-2 bg-card border-t border-l border-border transform -rotate-45 md:group-even:hidden"></div>
-                        <div className="absolute top-[15px] -right-2 w-2 h-2 bg-card border-t border-r border-border transform rotate-45 hidden md:group-even:block"></div>
-                        
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-medium text-sm text-foreground">{note.createdByName}</span>
-                          <span className="text-xs text-muted-foreground">{safeFormat(note.createdAt, 'MMM d, h:mm a')}</span>
-                        </div>
-                        {note.isPrivate && (
-                           <span className="inline-block px-2 py-0.5 rounded text-[11px] uppercase font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 mb-2 border border-amber-200 dark:border-amber-800/50">
-                             Internal Only
-                           </span>
-                        )}
-                        <p className="text-sm text-foreground">{note.note}</p>
-                      </div>
+
+                <ol className="divide-y divide-border">
+                  <li className="pb-3 text-sm text-muted-foreground">Case opened · {caseTime(activeCase.openedAt)}</li>
+                  {activeCase.notes.map(note => <li key={note.id} className="space-y-2 py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong className="text-sm">{note.createdByName}</strong>
+                      <time className="text-xs text-muted-foreground">{caseTime(note.createdAt)}</time>
                     </div>
-                  ))}
-
-                  <div className="relative flex items-center justify-between md:justify-normal md:odd:flex-row-reverse group is-active">
-                     <div className="flex items-center justify-center w-10 h-10 rounded-full border border-white dark:border-slate-900 bg-blue-100 text-blue-600 dark:bg-blue-900 dark:text-blue-400 shrink-0 md:order-1 md:group-odd:-translate-x-1/2 md:group-even:translate-x-1/2 shadow-sm z-10">
-                        <User className="w-4 h-4" />
-                      </div>
-                      <div className="w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] p-4 rounded-sm border border-blue-100 bg-blue-50 dark:border-blue-900/50 dark:bg-blue-950/20 relative">
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="font-medium text-sm text-foreground">Case Opened</span>
-                          <span className="text-xs text-muted-foreground">{safeFormat(activeCase.openedAt, 'MMM d, yyyy')}</span>
-                        </div>
-                        <p className="text-sm text-muted-foreground">Opened by {activeCase.openedByName}</p>
-                      </div>
-                  </div>
-
-                </div>
+                    <p className="whitespace-pre-wrap text-sm leading-6">{note.note}</p>
+                  </li>)}
+                </ol>
 
                 <div className="pt-6 border-t border-border space-y-4">
                   <h4 className="text-sm font-medium text-foreground flex items-center">
                     <Plus className="w-4 h-4 mr-1" /> Add New Note
                   </h4>
-                  <Textarea 
+                  <Textarea
                     aria-label="Case note" placeholder="Type your follow-up note or update here..."
                     rows={4}
+                    disabled={isSubmitting}
                     value={newNote}
                     onChange={(e) => setNewNote(e.target.value)}
                   />
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <p className="text-sm text-muted-foreground">Notes are shared with people who can access this case.</p>
-                    <Button 
-                      className="bg-slate-900 hover:bg-slate-800 text-white" 
+                    <Button
+
                       onClick={handleAddNote}
                       disabled={isSubmitting || !newNote.trim()}
                     >
@@ -314,23 +274,15 @@ export default function CaseDetail() {
         <div className="space-y-6">
           <div className="bg-card border border-border rounded-sm shadow-sm p-6 overflow-hidden">
             <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider mb-4 border-b border-border pb-2">Case Details</h3>
-            
+
             <dl className="space-y-4">
               <div>
-                <dt className="text-xs text-muted-foreground">Assigned To</dt>
-                <dd className="font-medium text-foreground">{activeCase.assignedToName || 'Unassigned'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Opened By</dt>
-                <dd className="font-medium text-foreground">{activeCase.openedByName}</dd>
-              </div>
-              <div>
                 <dt className="text-xs text-muted-foreground">Opened On</dt>
-                <dd className="font-medium text-foreground">{safeFormat(activeCase.openedAt, 'MMMM d, yyyy h:mm a')}</dd>
+                <dd className="font-medium text-foreground">{caseTime(activeCase.openedAt)}</dd>
               </div>
             </dl>
           </div>
-          
+
           <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-sm shadow-sm p-6 overflow-hidden text-sm text-amber-800 dark:text-amber-300">
              <AlertTriangle className="w-5 h-5 mb-2" />
              <p className="font-semibold mb-1">Privacy Notice</p>

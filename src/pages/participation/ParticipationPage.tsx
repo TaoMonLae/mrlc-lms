@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ChevronDown, ChevronLeft, ChevronRight, Info, Loader2, MessageSquareText, Pencil, Save, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { apiGet, apiSend } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
 import {
-  CRITERION_LABELS, LEVEL_LABELS, PARTICIPATION_CRITERIA, monthLabel, scoreTotal, shiftMonth,
+  CRITERION_LABELS, LEVEL_LABELS, PARTICIPATION_CRITERIA, isMonthKey, monthLabel, scoreTotal, shiftMonth,
   type DutyAverage, type DutyCriterion, type ManualCriterion, type MonthScores, type ParticipationCriterion, type RubricEntry, type ScoreTotal,
 } from '../../../shared/participation';
 import { formatScore, totalLabel } from '../../components/participation/ParticipationSummary';
@@ -34,8 +34,8 @@ type SheetRow = {
 type Rubric = Record<ParticipationCriterion, RubricEntry>;
 
 const LEVELS = [5, 4, 3, 2, 1] as const;
-const scoreSelectClass = 'h-9 w-full min-w-0 appearance-none border border-input bg-background pl-2 pr-10 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
-const selectClass = 'h-9 w-full min-w-0 border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+const scoreSelectClass = 'h-10 w-full min-w-0 appearance-none rounded-md border border-input bg-background pl-2 pr-6 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+const selectClass = 'h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 const draftFrom = (row: SheetRow): Draft => ({
   english: row.rating?.english ?? null,
@@ -62,7 +62,7 @@ const draftScores = (draft: Draft, duty: Record<DutyCriterion, DutyAverage>): Mo
 const needsReason = (draft: Draft) => (draft.cookingOverride !== null || draft.cleaningOverride !== null) && !draft.overrideReason.trim();
 
 function SelectArrow() {
-  return <ChevronDown className="pointer-events-none absolute right-5 top-[18px] size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />;
+  return <ChevronDown className="pointer-events-none absolute right-2 top-5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />;
 }
 
 function ScoreSelect({ id, label, value, onChange }: { id: string; label: string; value: number | null; onChange: (value: number | null) => void }) {
@@ -73,7 +73,7 @@ function ScoreSelect({ id, label, value, onChange }: { id: string; label: string
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
       <SelectArrow />
-      <p id={`${id}-level`} className="mt-1 truncate text-[11px] leading-4 text-muted-foreground">{value === null ? 'Not rated' : LEVEL_LABELS[value]}</p>
+      <p id={`${id}-level`} className="mt-1 text-xs leading-4 text-muted-foreground">{value === null ? 'Not rated' : LEVEL_LABELS[value]}</p>
     </div>
   );
 }
@@ -87,7 +87,7 @@ function DutySelect({ id, label, duty, value, onChange }: { id: string; label: s
         {LEVELS.map((level) => <option key={level} value={level}>{level}</option>)}
       </select>
       <SelectArrow />
-      <p id={`${id}-note`} className={`mt-1 truncate text-[11px] leading-4 ${value !== null ? 'font-medium text-warning' : 'text-muted-foreground'}`} title={counts}>
+      <p id={`${id}-note`} className={`mt-1 text-xs leading-4 ${value !== null ? 'font-medium text-warning' : 'text-muted-foreground'}`} title={counts}>
         {value !== null ? `Changed from ${duty.value === null ? 'none' : formatScore(duty.value)}` : counts}
       </p>
     </div>
@@ -157,7 +157,7 @@ function RubricEditor({ rubric, canEdit, onSaved }: { rubric: Rubric; canEdit: b
                 <h2 id={`rubric-${criterion}`} className="font-semibold text-foreground">{CRITERION_LABELS[criterion]}</h2>
                 {!isEditing && <p className="mt-1 max-w-3xl text-sm leading-6 text-muted-foreground">{entry.guidance}</p>}
               </div>
-              {canEdit && !isEditing && <Button variant="outline" size="sm" onClick={() => start(criterion)}><Pencil aria-hidden="true" /> Edit</Button>}
+              {canEdit && !isEditing && <Button disabled={!!editing} variant="outline" size="sm" onClick={() => start(criterion)}><Pencil aria-hidden="true" /> Edit</Button>}
             </div>
             {isEditing ? (
               <div className="space-y-4 px-5 py-4">
@@ -205,57 +205,74 @@ export default function ParticipationPage() {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [openRow, setOpenRow] = useState<string | null>(null);
   const [guide, setGuide] = useState<ParticipationCriterion | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [revision, setRevision] = useState(0);
+  const [sheetRevision, setSheetRevision] = useState(0);
+  const [sheetKey, setSheetKey] = useState('');
+  const [search, setSearch] = useState('');
+  const scope = useRef(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   const classId = params.get('class') || '';
   const requestedMonth = params.get('month');
-  const month = requestedMonth && /^\d{4}-\d{2}$/.test(requestedMonth) && (!currentMonth || requestedMonth <= currentMonth) ? requestedMonth : currentMonth;
+  const month = isMonthKey(requestedMonth) && requestedMonth <= currentMonth ? requestedMonth : currentMonth;
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoadError(null);
     Promise.all([
-      apiGet<{ currentMonth: string; classes: ClassOption[] }>('/api/participation/classes'),
-      apiGet<Rubric>('/api/participation/rubric'),
+      apiGet<{ currentMonth: string; classes: ClassOption[] }>('/api/participation/classes', { signal }),
+      apiGet<Rubric>('/api/participation/rubric', { signal }),
     ]).then(([classData, rubricData]) => {
-      if (cancelled) return;
+      if (signal.aborted) return;
       setClasses(classData.classes);
       setCurrentMonth(classData.currentMonth);
       setRubric(rubricData);
-    }).catch((error) => {
-      if (!cancelled) setLoadError(error.message || 'Classes could not be loaded.');
+      if (!classData.classes.length) setLoading(false);
+    }).catch(error => {
+      if (!signal.aborted) setLoadError(error.message || 'Classes could not be loaded.');
     });
-    return () => { cancelled = true; };
-  }, []);
+    return () => controller.abort();
+  }, [revision]);
 
+  const selectedClass = classes?.find(item => item.id === classId);
   useEffect(() => {
-    if (classes && classes.length > 0 && !classId) {
-      setParams((current) => { const next = new URLSearchParams(current); next.set('class', (classes.find((item) => item.students > 0) ?? classes[0]).id); return next; }, { replace: true });
+    if (classes?.length && !selectedClass) {
+      const nextId = (classes.find(item => item.students > 0) ?? classes[0]).id;
+      setParams(current => { const next = new URLSearchParams(current); next.set('class', nextId); return next; }, {replace:true});
     }
-  }, [classes, classId, setParams]);
+  }, [classes, selectedClass, setParams]);
 
-  const loadSheet = useCallback(async () => {
-    if (!classId || !month || !currentMonth) return;
+  const key = selectedClass && month ? selectedClass.id + '/' + month : '';
+  useEffect(() => {
+    if (!key) return;
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setLoadError(null);
-    try {
-      const data = await apiGet<{ rows: SheetRow[] }>(`/api/participation/sheet?classId=${encodeURIComponent(classId)}&month=${month}`);
-      setRows(data.rows);
-      setDrafts(Object.fromEntries(data.rows.map((row) => [row.studentId, draftFrom(row)])));
-      setRowErrors({});
-      setOpenRow(null);
-    } catch (error: any) {
-      setLoadError(error.message || 'Scores could not be loaded.');
-      setRows([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [classId, month, currentMonth]);
+    setRows([]);
+    setDrafts({});
+    setSearch('');
+    setRowErrors({});
+    setOpenRow(null);
+    setSaving(false);
+    apiGet<{rows: SheetRow[]}>('/api/participation/sheet?' + new URLSearchParams({classId, month}), {signal})
+      .then(data => {
+        if (signal.aborted) return;
+        setSheetKey(key);
+        setRows(data.rows);
+        setDrafts(Object.fromEntries(data.rows.map(row => [row.studentId, draftFrom(row)])));
+      }).catch(error => {
+        if (!signal.aborted) setLoadError(error.message || 'Scores could not be loaded.');
+      }).finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => { controller.abort(); scope.current += 1; };
+  }, [classId, month, key, sheetRevision]);
 
-  useEffect(() => { void loadSheet(); }, [loadSheet]);
-
+  const ready = !!key && sheetKey === key && !loading && !loadError;
+  const visible = rows.filter(row => (row.name + ' ' + row.studentCode).toLowerCase().includes(search.trim().toLowerCase()));
   const changed = useMemo(() => rows.filter((row) => drafts[row.studentId] && !sameDraft(drafts[row.studentId], draftFrom(row))), [rows, drafts]);
 
   useEffect(() => {
@@ -268,7 +285,7 @@ export default function ParticipationPage() {
   const confirmLeave = () => changed.length === 0 || window.confirm(`You have unsaved scores for ${changed.length} ${changed.length === 1 ? 'student' : 'students'}. Leave without saving?`);
 
   const setParam = (key: string, value: string) => {
-    if (!confirmLeave()) return;
+    if (saving || !confirmLeave()) return;
     setParams((current) => { const next = new URLSearchParams(current); next.set(key, value); return next; });
   };
 
@@ -278,10 +295,18 @@ export default function ParticipationPage() {
   };
 
   const saveAll = async () => {
+    if (!ready || saving) return;
+    const requestScope = scope.current;
     const missingReason = changed.filter((row) => needsReason(drafts[row.studentId]));
     if (missingReason.length) {
       setRowErrors(Object.fromEntries(missingReason.map((row) => [row.studentId, 'Give a reason for changing the duty score.'])));
+      setSearch('');
       setOpenRow(missingReason[0].studentId);
+      requestAnimationFrame(() => {
+        const suffix = '-reason-' + missingReason[0].studentId;
+        const field = ['table', 'card'].map(prefix => document.getElementById(prefix + suffix)).find(element => element?.getClientRects().length);
+        field?.focus();
+      });
       toast.error('Add a reason where a duty score was changed.');
       return;
     }
@@ -296,11 +321,14 @@ export default function ParticipationPage() {
           overrideReason: draft.overrideReason.trim() || null,
           comment: draft.comment.trim() || null,
         });
-        if (result) saved[row.studentId] = result;
+        if (!result || result.studentId !== row.studentId) throw new Error('Could not confirm the saved rating. Check the student’s class.');
+        saved[row.studentId] = result;
       } catch (error: any) {
         errors[row.studentId] = error.message || 'Could not save.';
       }
     }
+    if (scope.current !== requestScope) return;
+    if (Object.keys(errors).length) setSearch('');
     setRows((current) => current.map((row) => saved[row.studentId] ?? row));
     setDrafts((current) => ({ ...current, ...Object.fromEntries(Object.entries(saved).map(([id, row]) => [id, draftFrom(row)])) }));
     setRowErrors(errors);
@@ -311,20 +339,19 @@ export default function ParticipationPage() {
   };
 
   const canEditRubric = user?.role === 'ADMIN';
-  const selectedClass = classes?.find((item) => item.id === classId);
   const atLatest = !!currentMonth && month >= currentMonth;
 
-  const rowEditor = (row: SheetRow, draft: Draft) => (
+  const rowEditor = (row: SheetRow, draft: Draft, prefix: string) => (
     <div className="grid gap-4 md:grid-cols-2">
       <div className="space-y-1.5">
-        <Label htmlFor={`comment-${row.studentId}`}>Comment <span className="font-normal text-muted-foreground">(the student and family can read this)</span></Label>
-        <Textarea id={`comment-${row.studentId}`} value={draft.comment} maxLength={600} className="min-h-16"
+        <Label htmlFor={`${prefix}-comment-${row.studentId}`}>Comment <span className="font-normal text-muted-foreground">(the student and family can read this)</span></Label>
+        <Textarea id={`${prefix}-comment-${row.studentId}`} value={draft.comment} maxLength={600} className="min-h-16"
           placeholder="One strength and one next step, for example: Always first to help in the kitchen. Next: speak English at meals."
           onChange={(event) => update(row.studentId, { comment: event.target.value })} />
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor={`reason-${row.studentId}`}>Reason for changing a duty score{(draft.cookingOverride !== null || draft.cleaningOverride !== null) && <span className="text-destructive"> *</span>}</Label>
-        <Input id={`reason-${row.studentId}`} value={draft.overrideReason} maxLength={300}
+        <Label htmlFor={`${prefix}-reason-${row.studentId}`}>Reason for changing a duty score{(draft.cookingOverride !== null || draft.cleaningOverride !== null) && <span className="text-destructive"> *</span>}</Label>
+        <Input id={`${prefix}-reason-${row.studentId}`} value={draft.overrideReason} maxLength={300}
           disabled={draft.cookingOverride === null && draft.cleaningOverride === null}
           placeholder={draft.cookingOverride === null && draft.cleaningOverride === null ? 'Only needed when you change Cooking or Cleaning' : 'For example: was sick for two duties'}
           aria-invalid={rowErrors[row.studentId] ? true : undefined}
@@ -344,33 +371,35 @@ export default function ParticipationPage() {
   };
 
   return (
-    <div className="mx-auto max-w-[1480px] space-y-6">
+    <div className="@container mx-auto max-w-[1480px] space-y-5">
       <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="text-3xl font-semibold tracking-[-0.035em] text-foreground">Out-of-class participation</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">Out-of-class participation</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-muted-foreground">
-            Score each student once a month from 1 to 5 in six areas of school life. Cooking and cleaning come from duty ratings. The term average prints on the report card, separate from academic grades.
+            Rate six areas from 1 to 5 each month. Term averages appear separately from academic grades on report cards.
           </p>
         </div>
-        <div role="tablist" aria-label="Participation views" className="inline-flex shrink-0 border border-border bg-card p-1">
+        <div role="group" aria-label="Participation views" className="inline-flex flex-wrap shrink-0 rounded-lg border border-border bg-card p-1">
           {(['score', 'guide'] as const).map((key) => (
-            <button key={key} role="tab" type="button" aria-selected={tab === key}
+            <button key={key} type="button" aria-pressed={tab === key}
               onClick={() => setParams((current) => { const next = new URLSearchParams(current); if (key === 'guide') next.set('tab', 'guide'); else next.delete('tab'); return next; })}
-              className={`min-h-9 px-4 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${tab === key ? 'bg-academic-navy-deep text-white' : 'text-muted-foreground hover:text-foreground'}`}>
+              className={`min-h-10 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${tab === key ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}>
               {key === 'score' ? 'Score students' : 'Scoring guide'}
             </button>
           ))}
         </div>
       </header>
 
-      {tab === 'guide' ? (
+      {!classes && loadError ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">
+        {loadError}<Button variant="outline" onClick={() => setRevision(n => n+1)}>Try again</Button>
+      </div> : tab === 'guide' ? (
         rubric ? <RubricEditor rubric={rubric} canEdit={canEditRubric} onSaved={setRubric} /> : <p className="text-sm text-muted-foreground" role="status">Loading the scoring guide…</p>
       ) : (
         <>
-          <section aria-label="Choose class and month" className="flex flex-col gap-4 border border-border bg-card p-4 sm:flex-row sm:items-end">
-            <div className="min-w-0 flex-1 space-y-1.5 sm:max-w-sm">
+          <section aria-label="Choose class and month" className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4 sm:flex-row sm:items-end">
+            <div className="min-w-0 flex-1 space-y-1.5">
               <Label htmlFor="participation-class">Class</Label>
-              <select id="participation-class" className={`${selectClass} h-10`} value={classId} disabled={!classes?.length} onChange={(event) => setParam('class', event.target.value)}>
+              <select id="participation-class" className={`${selectClass} h-10`} value={classId} disabled={saving || !classes?.length} onChange={(event) => setParam('class', event.target.value)}>
                 {!classes && <option value="">Loading…</option>}
                 {classes?.length === 0 && <option value="">No classes assigned to you</option>}
                 {classes?.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.level}</option>)}
@@ -378,10 +407,10 @@ export default function ParticipationPage() {
             </div>
             <div className="space-y-1.5">
               <span id="participation-month-label" className="text-sm font-medium leading-none text-foreground">Month</span>
-              <div className="flex items-center" role="group" aria-labelledby="participation-month-label">
-                <Button variant="outline" size="icon" aria-label="Previous month" disabled={!month} onClick={() => setParam('month', shiftMonth(month, -1))}><ChevronLeft aria-hidden="true" /></Button>
-                <p className="min-w-40 px-3 text-center text-sm font-semibold text-foreground" aria-live="polite">{month ? monthLabel(month) : '…'}</p>
-                <Button variant="outline" size="icon" aria-label="Next month" disabled={!month || atLatest} onClick={() => setParam('month', shiftMonth(month, 1))}><ChevronRight aria-hidden="true" /></Button>
+              <div className="flex items-center justify-between" role="group" aria-labelledby="participation-month-label">
+                <Button variant="outline" size="icon" aria-label="Previous month" disabled={saving || !month} onClick={() => setParam('month', shiftMonth(month, -1))}><ChevronLeft aria-hidden="true" /></Button>
+                <p className="sm:min-w-40 px-2 text-center text-sm font-semibold text-foreground" aria-live="polite">{month ? monthLabel(month) : '…'}</p>
+                <Button variant="outline" size="icon" aria-label="Next month" disabled={saving || !month || atLatest} onClick={() => setParam('month', shiftMonth(month, 1))}><ChevronRight aria-hidden="true" /></Button>
               </div>
             </div>
           </section>
@@ -391,9 +420,9 @@ export default function ParticipationPage() {
           {loadError ? (
             <div role="alert" className="flex flex-wrap items-center gap-3 border border-destructive/40 bg-card p-4 text-sm">
               <p className="text-destructive">{loadError}</p>
-              <Button variant="outline" size="sm" onClick={() => void loadSheet()}>Try again</Button>
+              <Button variant="outline" size="sm" onClick={() => setSheetRevision(n => n+1)}>Try again</Button>
             </div>
-          ) : loading && rows.length === 0 ? (
+          ) : loading || (classes?.length && !ready) ? (
             <p className="border border-border bg-card p-10 text-center text-sm text-muted-foreground" role="status">Loading students…</p>
           ) : classes?.length === 0 ? (
             <p className="border border-border bg-card p-10 text-center text-sm text-muted-foreground">You are not assigned to a class yet. Ask an administrator to add you to your class.</p>
@@ -401,33 +430,39 @@ export default function ParticipationPage() {
             <p className="border border-border bg-card p-10 text-center text-sm text-muted-foreground">{selectedClass ? `${selectedClass.name} has no active students.` : 'Choose a class.'}</p>
           ) : (
             <>
-              <div className={`hidden border border-border bg-card md:block ${loading ? 'opacity-60' : ''}`} aria-busy={loading}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Input type="search" aria-label="Find a student" placeholder="Find by name or student code" className="max-w-sm" value={search} onChange={event => setSearch(event.target.value)} />
+                <p className="text-sm text-muted-foreground" role="status">{visible.length} of {rows.length} students</p>
+              </div>
+              {!visible.length && <Button variant="outline" onClick={() => setSearch('')}>Clear search</Button>}
+              {visible.length > 0 && <fieldset disabled={saving} className="min-w-0">
+              <div className="hidden rounded-lg border border-border bg-card @[930px]:block">
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[960px] table-fixed text-left text-sm">
+                  <table className="w-full table-fixed text-left text-sm">
                     <caption className="sr-only">Participation scores for {selectedClass?.name}, {monthLabel(month)}. Choose a column name to see its scoring guide.</caption>
                     <colgroup>
-                      <col className="w-[190px]" />
+                      <col className="w-[152px]" />
                       {PARTICIPATION_CRITERIA.map((criterion) => <col key={criterion} />)}
-                      <col className="w-[96px]" />
-                      <col className="w-[52px]" />
+                      <col className="w-[80px]" />
+                      <col className="w-[44px]" />
                     </colgroup>
                     <thead className="border-b border-border bg-muted text-xs text-muted-foreground">
                       <tr>
                         <th scope="col" className="sticky left-0 z-[1] bg-muted px-4 py-2.5 font-semibold">Student</th>
                         {PARTICIPATION_CRITERIA.map((criterion) => (
-                          <th key={criterion} scope="col" className="px-2 py-2.5 font-semibold">
+                          <th key={criterion} scope="col" className="px-1.5 py-2.5 font-semibold">
                             <button type="button" onClick={() => setGuide(guide === criterion ? null : criterion)} aria-expanded={guide === criterion}
-                              className="inline-flex items-center gap-1 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                              className="inline-flex min-h-8 max-w-full items-center gap-1 text-left [overflow-wrap:anywhere] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                               {CRITERION_LABELS[criterion]} <Info className="size-3.5 shrink-0" aria-hidden="true" />
                             </button>
                           </th>
                         ))}
-                        <th scope="col" className="px-2 py-2.5 font-semibold">Total</th>
+                        <th scope="col" className="px-1.5 py-2.5 font-semibold">Total</th>
                         <th scope="col" className="px-2 py-2.5"><span className="sr-only">Comment</span></th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border">
-                      {rows.map((row) => {
+                      {visible.map((row) => {
                         const draft = drafts[row.studentId];
                         if (!draft) return null;
                         const total = scoreTotal(draftScores(draft, row.duty));
@@ -436,13 +471,13 @@ export default function ParticipationPage() {
                         const open = openRow === row.studentId;
                         return [
                           <tr key={row.studentId} className={`align-top ${error ? 'bg-destructive/5' : dirty ? 'bg-warning/5' : ''}`}>
-                            <th scope="row" className="sticky left-0 z-[1] bg-card px-4 py-3 font-medium text-foreground">
-                              <Link to={`/participation/students/${row.studentId}`} className="hover:underline">{row.name}</Link>
+                            <th scope="row" className="sticky left-0 z-[1] bg-card [overflow-wrap:anywhere] px-3 py-3 font-medium text-foreground">
+                              <Link onClick={event => { if (saving || !confirmLeave()) event.preventDefault(); }} to={`/participation/students/${row.studentId}`} className="hover:underline">{row.name}</Link>
                               <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{row.studentCode}{row.boarding ? ' · Boarding' : ''}</span>
                               {dirty && <span className="mt-1 block text-[11px] font-medium text-warning">Not saved</span>}
                               {error && <span className="mt-1 block text-[11px] font-medium text-destructive">{error}</span>}
                             </th>
-                            {PARTICIPATION_CRITERIA.map((criterion) => <td key={criterion} className="px-2 py-3">{scoreControls(row, draft, criterion, 'grid')}</td>)}
+                            {PARTICIPATION_CRITERIA.map((criterion) => <td key={criterion} className="px-1.5 py-3">{scoreControls(row, draft, criterion, 'grid')}</td>)}
                             <td className="px-2 py-3">
                               <span className="font-semibold tabular-nums text-foreground">{totalLabel(total)}</span>
                               {total.rated > 0 && !total.complete && <span className="block text-[11px] text-muted-foreground">{total.rated} of 6 rated</span>}
@@ -456,7 +491,7 @@ export default function ParticipationPage() {
                           </tr>,
                           open ? (
                             <tr key={`${row.studentId}-editor`} id={`row-editor-${row.studentId}`} className="bg-muted/30">
-                              <td colSpan={9} className="px-4 py-4">{rowEditor(row, draft)}</td>
+                              <td colSpan={9} className="px-4 py-4">{rowEditor(row, draft, 'table')}</td>
                             </tr>
                           ) : null,
                         ];
@@ -466,8 +501,8 @@ export default function ParticipationPage() {
                 </div>
               </div>
 
-              <ul className="space-y-3 md:hidden">
-                {rows.map((row) => {
+              <ul className="space-y-3 @[930px]:hidden">
+                {visible.map((row) => {
                   const draft = drafts[row.studentId];
                   if (!draft) return null;
                   const total = scoreTotal(draftScores(draft, row.duty));
@@ -476,14 +511,14 @@ export default function ParticipationPage() {
                   return (
                     <li key={row.studentId} className={`border bg-card p-4 ${error ? 'border-destructive/60' : dirty ? 'border-warning' : 'border-border'}`}>
                       <div className="flex items-baseline justify-between gap-3">
-                        <div className="min-w-0">
-                          <Link to={`/participation/students/${row.studentId}`} className="font-semibold text-foreground hover:underline">{row.name}</Link>
+                        <div className="min-w-0 [overflow-wrap:anywhere]">
+                          <Link onClick={event => { if (saving || !confirmLeave()) event.preventDefault(); }} to={`/participation/students/${row.studentId}`} className="font-semibold text-foreground hover:underline">{row.name}</Link>
                           <p className="text-xs text-muted-foreground">{row.studentCode}{dirty ? ' · Not saved' : ''}</p>
                         </div>
                         <p className="shrink-0 font-semibold tabular-nums text-foreground">{totalLabel(total)}</p>
                       </div>
                       {error && <p className="mt-2 text-xs font-medium text-destructive">{error}</p>}
-                      <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
+                      <div className="mt-3 grid grid-cols-2 sm:grid-cols-3 gap-x-3 gap-y-3">
                         {PARTICIPATION_CRITERIA.map((criterion) => (
                           <div key={criterion} className="min-w-0 space-y-1">
                             <Label htmlFor={`card-${criterion}-${row.studentId}`} className="text-xs">{CRITERION_LABELS[criterion]}</Label>
@@ -491,14 +526,15 @@ export default function ParticipationPage() {
                           </div>
                         ))}
                       </div>
-                      <details className="mt-3 border-t border-border pt-3" open={!!error}>
+                      <details className="mt-3 border-t border-border pt-3" open={openRow === row.studentId} onToggle={event => { if (event.currentTarget.open) setOpenRow(row.studentId); else setOpenRow(previous => previous === row.studentId ? null : previous); }}>
                         <summary className="cursor-pointer text-sm font-medium text-primary">Comment and reason</summary>
-                        <div className="mt-3">{rowEditor(row, draft)}</div>
+                        <div className="mt-3">{rowEditor(row, draft, 'card')}</div>
                       </details>
                     </li>
                   );
                 })}
               </ul>
+              </fieldset>}
             </>
           )}
 
@@ -510,8 +546,8 @@ export default function ParticipationPage() {
         </>
       )}
 
-      {tab === 'score' && rows.length > 0 && (
-        <div className="sticky bottom-0 z-20 border border-foreground bg-card py-3 pl-4 pr-4 sm:pr-20">
+      {tab === 'score' && ready && rows.length > 0 && (
+        <div className="sticky bottom-0 z-20 rounded-lg border border-border bg-card py-3 pl-3 pr-16 sm:pr-20">
           <div className="flex items-center justify-between gap-3">
             <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
               {changed.length ? `${changed.length} ${changed.length === 1 ? 'student has' : 'students have'} unsaved scores.` : rows.length ? `All scores for ${monthLabel(month)} are saved.` : ''}

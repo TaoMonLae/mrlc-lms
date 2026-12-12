@@ -1,5 +1,7 @@
 import { LoadError } from '../../components/ui/load-error';
-import React, { useEffect, useState } from 'react';
+import { useRequest } from '../../hooks/useRequest';
+import { dateLabel } from '../../components/StudentLife';
+import { useState } from 'react';
 import { Link } from 'react-router';
 import { ArrowLeft, Trophy } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -25,34 +27,25 @@ function studentLabel(student: LeaderboardEntry['student']) {
 }
 
 export default function DutyPerformancePage() {
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-
+  const [query, setQuery] = useState('');
+  const { data, error, retry } = useRequest<{ leaderboard: LeaderboardEntry[]; period: {startDate:string; endDate:string} }>(
+    '/api/duty-performance/leaderboard?' + query
+  );
+  const loading = !data && !error;
+  const leaderboard = data?.leaderboard ?? [];
+  const invalid = Boolean(startDate && endDate && startDate > endDate);
   const fetchLeaderboard = () => {
-    setLoading(true); setError('');
-    const token = sessionStorage.getItem('auth_token');
     const params = new URLSearchParams();
     if (startDate) params.set('startDate', startDate);
     if (endDate) params.set('endDate', endDate);
-
-    fetch(`/api/duty-performance/leaderboard?${params.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async r => { if (!r.ok) throw new Error('Could not load duty performance. Please retry.'); return r.json(); })
-      .then((data) => setLeaderboard(Array.isArray(data.leaderboard) ? data.leaderboard : []))
-      .catch(err => setError(err.message))
-      .finally(() => setLoading(false));
+    if (params.toString() === query) retry();
+    else setQuery(params.toString());
   };
 
-  useEffect(fetchLeaderboard, []);
-
-  if (error) return <LoadError title="Duty Performance" message={error} onRetry={fetchLeaderboard} />;
-
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-12">
       <div className="flex items-center gap-4">
         <Button aria-label="Back" variant="ghost" size="sm" render={<Link to="/duties" />} nativeButton={false}>
           <ArrowLeft className="h-4 w-4" />
@@ -66,21 +59,34 @@ export default function DutyPerformancePage() {
       </div>
 
       <Card>
-        <CardContent className="pt-6 flex flex-col sm:flex-row gap-4 items-end">
+        <CardContent className="pt-6 flex flex-col sm:flex-row gap-4 sm:items-end">
           <div className="space-y-2 flex-1">
-            <Label>Start Date</Label>
-            <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Label htmlFor="start">Start Date</Label>
+            <Input id="start" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
           </div>
           <div className="space-y-2 flex-1">
-            <Label>End Date</Label>
-            <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <Label htmlFor="end">End Date</Label>
+            <Input id="end" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
           </div>
-          <Button onClick={fetchLeaderboard}>Apply</Button>
+          <Button disabled={invalid || loading} onClick={fetchLeaderboard}>Apply</Button>
         </CardContent>
       </Card>
 
-      <Card>
+      {invalid && <p role="alert" className="text-sm text-destructive">Choose an end date on or after the start date.</p>}
+      {data?.period && <p role="status" className="text-sm text-muted-foreground">Showing {dateLabel(data.period.startDate)} – {dateLabel(data.period.endDate)}</p>}
+      {error ? <LoadError message={error} onRetry={retry}/> : <Card>
         <CardContent className="p-0">
+          {!loading && leaderboard.length > 0 && <ol className="divide-y md:hidden">
+            {leaderboard.map((entry,index) => <li key={entry.student.id} className="space-y-1 p-4 text-sm tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{index+1}. {studentLabel(entry.student)}</span>
+                <strong className="shrink-0">{entry.totalPoints} pts</strong>
+              </div>
+              <p className="text-muted-foreground">{entry.totalCompleted} of {entry.totalAssigned} completed ({Math.round(entry.completionRate)}%)</p>
+              <p className="text-muted-foreground">Average rating {entry.averageRating?.toFixed(1) ?? '—'}</p>
+            </li>)}
+          </ol>}
+          <div className={leaderboard.length ? 'hidden md:block' : ''}>
           <Table>
             <TableHeader>
               <TableRow>
@@ -119,8 +125,9 @@ export default function DutyPerformancePage() {
               )}
             </TableBody>
           </Table>
+          </div>
         </CardContent>
-      </Card>
+      </Card>}
     </div>
   );
 }
