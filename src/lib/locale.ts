@@ -88,7 +88,7 @@ export function getTimezones(): Option[] {
 export function formatMoney(
   amount: number,
   currency: string | undefined | null,
-  opts: { decimals?: boolean } = {},
+  opts: { decimals?: boolean; code?: boolean } = {},
 ): string {
   const code = (currency || 'USD').toUpperCase();
   const fractionDigits = opts.decimals === false ? 0 : 2;
@@ -97,7 +97,7 @@ export function formatMoney(
     return new Intl.NumberFormat('en', {
       style: 'currency',
       currency: code,
-      currencyDisplay: 'narrowSymbol',
+      currencyDisplay: opts.code ? 'code' : 'narrowSymbol',
       minimumFractionDigits: fractionDigits,
       maximumFractionDigits: fractionDigits,
     }).format(value);

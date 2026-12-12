@@ -1,3 +1,4 @@
+import { feeAmounts } from "./shared/feeStatement";
 import express from "express";
 import PDFDocument from "pdfkit";
 import QRCode from "qrcode";
@@ -63,8 +64,7 @@ export function registerFeesPdfRoutes(deps: Deps): void {
       const discount = fee.discountAmount || 0;
       const gross = (fee.amount || 0) + discount;
       const isWaived = fee.status === "WAIVED";
-      const paidAmount = isWaived ? 0 : (fee.paidAmount ?? (fee.status === "PAID" ? fee.amount : 0));
-      const balance = isWaived ? 0 : Math.max(0, (fee.amount || 0) - paidAmount);
+      const { paidAmount, balance } = feeAmounts(fee);
       const paymentDate = new Date(fee.paidDate || fee.createdAt);
       const verifyUrl = `${req.protocol}://${req.get("host")}/verify/payment/${fee.id}`;
 

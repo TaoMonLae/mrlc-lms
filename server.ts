@@ -147,7 +147,8 @@ import { resolveStoredUpload } from "./lib/storedUploads";
 import { AUDIT_EXPORT_LIMIT, parseAuditLogQuery } from "./lib/auditLogQuery";
 import { createCase, updateCase } from "./shared/studentCases";
 import { schoolDateKey, isDateOnlyKey } from "./shared/schoolTime";
-import { reportDates } from "./shared/schoolReports";
+import { feeTotals } from "./shared/feeStatement";
+import { attendanceSummary, reportDates } from "./shared/schoolReports";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { buildMonthlyFinanceRows } from "./shared/monthlyFinance";
 import {
@@ -9805,9 +9806,9 @@ async function startServer() {
     try {
       const s = await getStudentForReq(req);
       if (!s) { res.status(404).json({ error: "Student profile not found" }); return; }
-      const profile = await prisma.schoolProfile.findFirst();
-      const att = await prisma.attendance.findMany({ where: { studentId: s.id } });
-      const present = att.filter((a) => a.status === "PRESENT").length;
+      const att = await prisma.attendance.findMany({
+        where: { studentId: s.id, timetableEntryId: null }, select: { status: true },
+      });
       res.json({
         name: fullName(s.user),
         studentId: s.studentCode,
@@ -9822,7 +9823,7 @@ async function startServer() {
         gender: s.gender || "—",
         enrollmentDate: s.enrollmentDate ? s.enrollmentDate.toISOString().slice(0, 10) : "—",
         guardian: { name: s.guardianName || "—", relationship: "Guardian", phone: s.guardianPhone || "—", email: "" },
-        attendanceRate: att.length ? round1((present / att.length) * 100) : 0,
+        attendanceRate: att.length ? attendanceSummary(att).percentage : null,
         academicYear: s.class?.academicYear || "",
       });
     } catch (err) {
@@ -9836,30 +9837,35 @@ async function startServer() {
     try {
       const s = await getStudentForReq(req);
       if (!s) { res.status(404).json({ error: "Student profile not found" }); return; }
-      const where: any = { studentId: s.id };
       const range = monthRange(month);
-      if (range) where.date = { gte: range.start, lt: range.end };
+      if (month !== undefined && !range) {
+        res.status(400).json({ error: "Choose a month in YYYY-MM format." });
+        return;
+      }
+      const mode = req.query.mode ?? "daily";
+      if (mode !== "daily" && mode !== "sessions") {
+        res.status(400).json({ error: "Choose daily or session attendance." });
+        return;
+      }
       const att = await prisma.attendance.findMany({
-        where, include: { class: true }, orderBy: { date: "desc" },
+        where: {
+          studentId: s.id,
+          timetableEntryId: mode === "sessions" ? { not: null } : null,
+          ...(range && { date: { gte: range.start, lt: range.end } }),
+        },
+        select: {
+          id: true, date: true, status: true, remarks: true, class: { select: { name: true } },
+          timetableEntry: { select: { subjectName: true, startTime: true } },
+        },
+        orderBy: [{ date: "desc" }, { timetableEntry: { startTime: "asc" } }, { id: "asc" }],
       });
       const records = att.map((a) => ({
-        id: a.id,
-        date: a.date.toISOString().slice(0, 10),
-        status: a.status,
-        subject: a.class?.name || "Class",
-        time: "",
+        id: a.id, date: schoolDateKey(a.date), status: a.status,
+        subject: a.timetableEntry?.subjectName || a.class.name,
+        time: a.timetableEntry?.startTime || "",
         remarks: a.remarks || "",
       }));
-      const present = att.filter((a) => a.status === "PRESENT").length;
-      const absent = att.filter((a) => a.status === "ABSENT").length;
-      const late = att.filter((a) => a.status === "LATE").length;
-      res.json({
-        records,
-        summary: {
-          total: att.length, present, absent, late,
-          percentage: att.length ? round1((present / att.length) * 100) : 0,
-        },
-      });
+      res.json({ records, summary: attendanceSummary(att) });
     } catch (err) {
       logger.error("Error building student attendance:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -9984,15 +9990,30 @@ async function startServer() {
       const s = await getStudentForReq(req);
       if (!s) { res.status(404).json({ error: "Student profile not found" }); return; }
       const profile = await prisma.schoolProfile.findFirst();
-      const [att, attempts, fees, classmates, readiness] = await Promise.all([
-        prisma.attendance.findMany({ where: { studentId: s.id } }),
+      const currency = profile?.currency || "MYR";
+      const [att, attempts, fees, classmates, readiness, exams] = await Promise.all([
+        prisma.attendance.findMany({ where: { studentId: s.id, timetableEntryId: null }, select: { status: true } }),
         prisma.examAttempt.findMany({ where: { studentId: s.id, isCompleted: true }, include: { exam: { include: { subject: true, resultPolicy: true } } }, orderBy: { completedAt: "desc" } }),
-        prisma.feePayment.findMany({ where: { studentId: s.id } }),
+        buildStudentTransactionRows(s.id, currency),
         s.classId ? prisma.student.count({ where: { classId: s.classId } }) : Promise.resolve(0),
         prisma.gedReadiness.findMany({ where: { studentId: s.id } }),
+        prisma.exam.findMany({
+          where: {
+            status: { in: ["PUBLISHED", "ACTIVE", "SCHEDULED"] },
+            OR: [
+              { assignments: { some: { studentId: s.id, status: { not: "INVALIDATED" } } } },
+              ...(s.classId ? [{ classId: s.classId, assignments: { none: {} } }] : []),
+            ],
+          },
+          select: {
+            id: true, title: true, type: true, date: true, status: true, subject: { select: { name: true } },
+            availableFrom: true, availableUntil: true, allowLateStart: true, attemptLimit: true,
+            attempts: { where: { studentId: s.id }, select: { id: true, state: true, invalidatedAt: true } },
+            assignments: { where: { studentId: s.id }, select: { availableFromOverride: true, availableUntilOverride: true, attemptLimitOverride: true } },
+          },
+        }),
       ]);
-      const present = att.filter((a) => a.status === "PRESENT").length;
-      const attendanceRate = att.length ? round1((present / att.length) * 100) : 0;
+      const attendanceRate = att.length ? attendanceSummary(att).percentage : null;
       const readinessBySubject: Record<string, any> = {};
       for (const r of readiness) readinessBySubject[r.subject] = { status: r.status };
       const now = Date.now();
@@ -10001,31 +10022,32 @@ async function startServer() {
       const examAverage = graded.length
         ? round1(graded.reduce((acc, a) => acc + ((a.score! / a.total) * 100), 0) / graded.length)
         : 0;
-      const billed = fees.reduce((acc, f) => acc + f.amount, 0);
-      const paid = fees.filter((f) => f.status === "PAID").reduce((acc, f) => acc + f.amount, 0);
-      const upcoming = s.classId
-        ? await prisma.exam.findMany({
-            where: { classId: s.classId, status: { in: ["PUBLISHED", "ACTIVE", "SCHEDULED"] }, OR: [{ availableFrom: { gte: new Date() } }, { availableFrom: null, date: { gte: new Date() } }] },
-            include: { subject: true }, orderBy: { date: "asc" }, take: 5,
-          })
-        : [];
+      const feeBalances = feeTotals(fees, currency).map(({ currency, balance }) => ({ currency, balance }));
+      const upcoming = exams.flatMap((exam) => {
+        const schedule = examAvailability(exam, exam.assignments[0], exam.attempts, now);
+        const opensAt = schedule.availableFrom ? new Date(schedule.availableFrom) : null;
+        const start = opensAt ?? exam.date;
+        if (start.getTime() <= now || schedule.closed || schedule.attemptsUsed >= schedule.attemptLimit) return [];
+        return [{
+          id: exam.id, title: exam.title, subject: exam.subject?.name || exam.title, type: exam.type,
+          date: schoolDateKey(start), opensAt: opensAt?.toISOString() ?? null, time: "",
+        }];
+      }).sort((a, b) => a.date.localeCompare(b.date) || (a.opensAt ?? "").localeCompare(b.opensAt ?? ""));
       res.json({
         className: s.class?.name || "Unassigned",
-        currency: profile?.currency || "MYR",
+        academicYear: s.class?.academicYear,
+        currency,
         stats: {
-          attendanceRate, examAverage, feeBalance: Math.max(0, billed - paid),
+          attendanceRate, examAverage, feeBalances,
+          feeBalance: feeBalances.find(row => row.currency === currency)?.balance ?? 0,
           classSize: classmates,
         },
-        upcomingExams: upcoming.map((e) => ({
-          id: e.id, subject: e.subject?.name || e.title,
-          date: e.date.toISOString().slice(0, 10),
-          time: "", type: e.type,
-        })),
+        upcomingExams: upcoming.slice(0, 5),
         recentResults: graded.slice(0, 5).map((a) => ({
-          id: a.id, subject: a.exam.subject?.name || a.exam.title,
+          id: a.id, title: a.exam.title, subject: a.exam.subject?.name || a.exam.title,
           score: `${a.score}/${a.total}`,
           grade: letterGrade(round1(((a.score || 0) / a.total) * 100)),
-          date: (a.completedAt || a.createdAt).toISOString().slice(0, 10),
+          date: schoolDateKey(a.completedAt || a.createdAt),
         })),
         gedReadiness: GED_SUBJECTS.map((sub) => ({
           subject: sub,

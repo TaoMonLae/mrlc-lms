@@ -98,6 +98,7 @@ export default function FamilyAttendance({ overview, onChanged, askAbout }: Prop
             <div className="border-t border-border px-5 py-4 sm:border-t-0"><dt className="text-sm text-muted-foreground">Late</dt><dd className="mt-1 text-xl font-semibold tabular-nums text-foreground">{stats.late}</dd></div>
             <div className="border-t border-border px-5 py-4 sm:border-t-0"><dt className="text-sm text-muted-foreground">Absent</dt><dd className="mt-1 text-xl font-semibold tabular-nums text-foreground">{stats.absent}</dd></div>
           </dl>
+          <p className="border-t border-border px-5 py-3 text-sm text-muted-foreground">Present or late on {stats.present + stats.late} of {stats.total} recorded days · {stats.excused} excused</p>
         </Panel>
 
         <Panel title={monthLabel} id="calendar-title" action={<div className="flex gap-1">

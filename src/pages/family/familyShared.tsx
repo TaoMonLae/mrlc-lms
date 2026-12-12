@@ -1,3 +1,4 @@
+import { attendanceSummary } from "@/shared/schoolReports";
 import type { ReactNode } from "react";
 import type { ParticipationSummaryData } from "../../components/participation/ParticipationSummary";
 
@@ -89,10 +90,8 @@ export const weekdayOf = (key: string) => weekdays[(new Date(keyToUtc(key)).getU
 export const labelOf = <T extends { key: string; label: string }>(list: readonly T[], key: string) => list.find((item) => item.key === key)?.label || key;
 
 export function attendanceStats(records: AttendanceRecord[]) {
-  const count = (status: AttendanceRecord["status"]) => records.filter((record) => record.status === status).length;
-  const present = count("PRESENT"), late = count("LATE"), absent = count("ABSENT"), excused = count("EXCUSED");
-  const counted = present + late + absent;
-  return { present, late, absent, excused, total: records.length, rate: counted ? Math.round(((present + late) / counted) * 100) : null };
+  const { percentage, ...counts } = attendanceSummary(records);
+  return { ...counts, rate: counts.total ? percentage : null };
 }
 
 export function Panel({ title, action, children, className = "", id }: { title?: ReactNode; action?: ReactNode; children: ReactNode; className?: string; id?: string }) {

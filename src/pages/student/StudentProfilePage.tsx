@@ -1,88 +1,52 @@
-import React, { useEffect, useState } from 'react';
-import { apiGet } from '../../lib/api';
+import { useRequest } from '../../hooks/useRequest';
+import { LoadError } from '../../components/ui/load-error';
+import { Link } from 'react-router';
 import {
   User,
   Mail,
-  Phone,
-  MapPin,
   Calendar,
   ShieldCheck,
   Users,
   BookOpen,
-  Briefcase,
   AlertCircle,
   Printer
 } from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Separator } from '@/components/ui/separator';
 import { HoloProfileHeader } from '@/src/components/profile/HoloProfileHeader';
 import { OfficialStudentCard } from '@/src/components/students/OfficialStudentCard';
-
-function sanitizeText(text: string): string {
-  if (!text) return text;
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#x27;");
-}
 
 interface StudentProfile {
   name: string; studentId: string; role: string; status: string; class: string;
   profilePhotoUrl?: string | null;
   email: string; phone: string; address: string; birthDate: string; gender: string;
   enrollmentDate: string; guardian: { name: string; relationship: string; phone: string; email: string };
-  attendanceRate: number; academicYear: string;
+  attendanceRate: number | null; academicYear: string;
 }
 
-// Client-side fallback only, for the rare case the backend doesn't have a
-// class assigned yet (and so returns no academicYear of its own).
-const fallbackAcademicYear = `${new Date().getFullYear()}-${String(new Date().getFullYear() + 1).slice(-2)}`;
-
 export default function StudentProfilePage() {
-  const [student, setStudent] = useState<StudentProfile>({
-    name: '', studentId: '', role: 'Student', status: 'Active', class: '',
-    email: '', phone: '', address: '', birthDate: '', gender: '',
-    enrollmentDate: '', guardian: { name: '', relationship: '', phone: '', email: '' },
-    attendanceRate: 0, academicYear: '',
-  });
-  const [loadError, setLoadError] = useState(false);
-
-  const handlePrint = () => {
-    window.print();
-  };
-
-  useEffect(() => {
-    apiGet<StudentProfile>('/api/student/profile')
-      .then((r) => r && setStudent(r))
-      .catch(() => setLoadError(true));
-  }, []);
+  const { data: student, error, retry } = useRequest<StudentProfile>('/api/student/profile');
+  if (error) return <LoadError title="My profile" message="Could not load your profile." onRetry={retry} />;
+  if (!student) return <p role="status">Loading your profile…</p>;
+  const handlePrint = () => window.print();
 
   return (
     <div className="max-w-4xl mx-auto space-y-8 pb-10">
       {/* Print Button - Hidden in print */}
       <div className="flex justify-end no-print">
         <Button variant="outline" onClick={handlePrint}>
-          <Printer className="mr-2 h-4 w-4" /> Print PDF
+          <Printer className="mr-2 h-4 w-4" /> Print profile
         </Button>
       </div>
 
-      {loadError && (
-        <div className="no-print rounded-sm border border-rose-200 bg-rose-50 dark:bg-rose-900/10 dark:border-rose-900/30 p-4 text-sm text-rose-700 dark:text-rose-300">
-          Couldn't load your profile right now. Please refresh the page or contact the administrative office if this keeps happening.
-        </div>
-      )}
-
       <div className="flex flex-col md:flex-row items-center md:items-start gap-8">
         <HoloProfileHeader
-          name={sanitizeText(student.name)}
+          name={student.name}
           title={student.class || 'Student'}
           handle={student.studentId}
-          status={sanitizeText(student.status)}
+          status={student.status}
           photoUrl={student.profilePhotoUrl}
-          onPhotoUploaded={(url) => setStudent((prev) => ({ ...prev, profilePhotoUrl: url }))}
+          onPhotoUploaded={retry}
           targetType="student"
           canEditPhoto={false}
           enableEffects={false}
@@ -94,7 +58,7 @@ export default function StudentProfilePage() {
           <div className="flex flex-wrap justify-center md:justify-start gap-4 text-sm font-medium text-muted-foreground">
             <span className="flex items-center gap-1.5"><ShieldCheck className="h-4 w-4" /> {student.studentId}</span>
             <span className="flex items-center gap-1.5"><BookOpen className="h-4 w-4" /> {student.class}</span>
-            <span className="flex items-center gap-1.5"><Calendar className="h-4 w-4" /> Joined {student.enrollmentDate ? new Date(student.enrollmentDate).getFullYear() : '—'}</span>
+            <span className="flex items-center gap-1.5"><Calendar className="h-4 w-4" /> Joined {student.enrollmentDate?.slice(0, 4) || '—'}</span>
           </div>
         </div>
       </div>
@@ -178,8 +142,8 @@ export default function StudentProfilePage() {
             <CardContent className="space-y-4">
               <div>
                 <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="text-muted-foreground font-medium">Attendance Rate</span>
-                  <span className="text-emerald-600 font-bold">{student.attendanceRate}%</span>
+                  <Link to="/student/attendance" className="text-primary font-medium hover:underline">Daily attendance</Link>
+                  <span className="text-foreground font-semibold">{student.attendanceRate == null ? 'No records' : student.attendanceRate + '%'}</span>
                 </div>
                 <div className="h-1.5 w-full bg-muted rounded-full overflow-hidden">
                   <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${Math.min(100, Math.max(0, student.attendanceRate))}%` }} />
@@ -194,7 +158,7 @@ export default function StudentProfilePage() {
               <div>
                 <div className="flex items-center justify-between text-xs mb-2 border-t border-border pt-3">
                   <span className="text-muted-foreground font-medium font-bold uppercase tracking-tighter">Academic Year</span>
-                  <span className="text-foreground font-bold">{student.academicYear || fallbackAcademicYear}</span>
+                  <span className="text-foreground font-bold">{student.academicYear || 'Unassigned'}</span>
                 </div>
               </div>
             </CardContent>
@@ -206,11 +170,10 @@ export default function StudentProfilePage() {
 }
 
 function InfoItem({ label, value }: { label: string; value: string }) {
-  const sanitizedValue = value ? sanitizeText(value) : value;
   return (
     <div className="space-y-1">
-      <p className="text-[11px] uppercase font-bold tracking-widest text-muted-foreground leading-none mb-1.5">{sanitizeText(label)}</p>
-      <p className="text-sm font-semibold text-foreground">{sanitizedValue}</p>
+      <p className="text-[11px] uppercase font-bold tracking-widest text-muted-foreground leading-none mb-1.5">{label}</p>
+      <p className="text-sm font-semibold text-foreground">{value || '—'}</p>
     </div>
   );
 }

@@ -67,6 +67,12 @@ export function countAttendance(counts: ReturnType<typeof attendanceCounts>, sta
   counts[statusFields[status]]++;
 }
 
+export function attendanceSummary(records: { status: keyof typeof statusFields }[]) {
+  const counts = attendanceCounts();
+  for (const record of records) countAttendance(counts, record.status);
+  return { ...counts, percentage: attendanceRate(counts.present + counts.late, counts.total) };
+}
+
 type SessionSubject = { subjectId: string | null; subjectName: string | null; subjectColor: string | null };
 
 export function sessionSubject(entry: SessionSubject) {

@@ -1,0 +1,44 @@
+@media screen {
+  .student-statement .finance-register tbody tr.filtered-fee {
+    display: none;
+  }
+}
+
+@media print {
+  body:has(.student-statement) :is([data-slot="sidebar-wrapper"], .mrlc-app-shell, [data-slot="sidebar-inset"], #main-content, #main-content > div, .student-statement) {
+    display: block;
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+    padding: 0;
+    container-type: normal;
+    background: white;
+    color: black;
+  }
+  .mrlc-app-shell:has(.student-statement) > :not([data-slot="sidebar-inset"]),
+  [data-slot="sidebar-inset"]:has(.student-statement) > :not(#main-content),
+  #main-content:has(.student-statement) > div > :not(.student-statement) {
+    display: none !important;
+  }
+  .student-statement, .student-statement * {
+    color: black !important;
+    background: white !important;
+  }
+  .student-statement section[aria-labelledby] {
+    break-inside: auto !important;
+  }
+  .student-statement .finance-register {
+    table-layout: fixed;
+    font-size: 9pt;
+  }
+  .student-statement .finance-register :is(td, th) {
+    white-space: normal;
+    padding: 6pt;
+  }
+  .student-statement th:first-child {
+    width: 27%;
+  }
+  .student-statement tr {
+    break-inside: avoid;
+  }
+}

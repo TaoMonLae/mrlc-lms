@@ -141,9 +141,9 @@ export default function FamilyPortal() {
           </div>
 
           <nav aria-label="Family Portal sections" className="sticky top-0 z-20 -mx-4 border-b border-border bg-background px-4 sm:-mx-6 sm:px-6 print:hidden">
-            <ul className="flex gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {views.map((item) => <li key={item.key} className="shrink-0">
-                <button type="button" onClick={() => goTo(item.key)} ref={view === item.key ? (node) => node?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined} aria-current={view === item.key ? "page" : undefined} className={`relative inline-flex min-h-12 items-center gap-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full ${view === item.key ? "text-foreground after:bg-primary" : "text-muted-foreground hover:text-foreground after:bg-transparent"}`}>
+            <ul className="grid grid-cols-3 gap-1 sm:flex sm:flex-wrap">
+              {views.map((item) => <li key={item.key} className="min-w-0">
+                <button type="button" onClick={() => goTo(item.key)} aria-current={view === item.key ? "page" : undefined} className={`relative inline-flex min-h-11 w-full items-center justify-center gap-1 px-1 text-sm wrap-anywhere sm:gap-2 sm:px-3 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full ${view === item.key ? "text-foreground after:bg-primary" : "text-muted-foreground hover:text-foreground after:bg-transparent"}`}>
                   {item.label}
                   {item.key === "messages" && unread > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-destructive px-1.5 text-[11px] font-semibold leading-5 text-destructive-foreground tabular-nums" aria-label={`${unread} new`}>{unread}</span>}
                 </button>

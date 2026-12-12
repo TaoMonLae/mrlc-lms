@@ -1,6 +1,7 @@
 // Extracted from server.ts. Route order is preserved: registerFinanceRoutes is called where these routes used to be registered.
 import type { Express } from "express";
 import type { PrismaClient } from "@prisma/client";
+import { feeAmounts } from "./shared/feeStatement";
 import { feeMonthRange, feeYearRange, normalizeFeeMonth } from "./shared/feePeriods";
 import { assignStructure, collectAssignment, collectSchoolFee, financeTransaction, syncDonationCampaign, reviewExpense, recordExpensePayment } from "./lib/financeOperations";
 import { isAfterSchoolToday } from "./shared/schoolTime";
@@ -36,10 +37,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     const studentUser = fee.student?.user;
     const studentName = `${studentUser?.firstName ?? ""} ${studentUser?.lastName ?? ""}`.trim() || "Unknown";
     const paidDate = fee.paidDate ?? fee.createdAt;
-    const paidAmount = fee.status === "WAIVED"
-      ? 0
-      : (fee.paidAmount ?? (fee.status === "PAID" ? fee.amount : 0));
-    const balance = fee.status === "WAIVED" ? 0 : Math.max(0, (fee.amount ?? 0) - paidAmount);
+    const { paidAmount, balance } = feeAmounts(fee);
 
     return {
       ...fee,
@@ -254,7 +252,13 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     try {
       const fee = await prisma.feePayment.findUnique({
         where: { id },
-        include: { student: { select: feeStudent } }
+        include: {
+          student: { select: feeStudent },
+          collections: {
+            select: { id: true, amount: true, currency: true, paymentDate: true, paymentMethod: true },
+            orderBy: [{ paymentDate: "desc" }, { createdAt: "desc" }],
+          },
+        }
       });
       const profile = await prisma.schoolProfile.findFirst();
       if (!fee) {

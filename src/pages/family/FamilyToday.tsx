@@ -1,3 +1,4 @@
+import { feeTotals } from "@/shared/feeStatement";
 import { useMemo, useState } from "react";
 import { AlertCircle, BookOpen, CalendarClock, ChevronRight, Clock, MessageSquareText, Wallet, GraduationCap, CalendarCheck2, Check } from "lucide-react";
 import {
@@ -24,9 +25,9 @@ export default function FamilyToday({ overview, goTo }: Props) {
     if (dueSoon.length) items.push({ id: "soon", icon: Clock, title: dueSoon.length === 1 ? "1 piece of class work is due soon" : `${dueSoon.length} pieces of class work are due soon`, detail: "Due within the next 3 days.", view: "progress", tone: "info" });
     const fees = overview.fees.filter((fee) => fee.balance > 0 && daysBetween(today, dayKey(fee.dueDate)) <= 7);
     if (fees.length) {
-      const total = fees.reduce((sum, fee) => sum + fee.balance, 0);
+      const total = feeTotals(fees).map(row => money(row.balance, row.currency)).join(" · ");
       const overdue = fees.some((fee) => daysBetween(today, dayKey(fee.dueDate)) < 0);
-      items.push({ id: "fees", icon: Wallet, title: overdue ? "A fee is past its due date" : "A fee is due this week", detail: `${money(total, fees[0].currency)} to review.`, view: "fees", tone: overdue ? "alert" : "info" });
+      items.push({ id: "fees", icon: Wallet, title: overdue ? "A fee is past its due date" : "A fee is due this week", detail: `${total} to review.`, view: "fees", tone: overdue ? "alert" : "info" });
     }
     const booked = overview.readiness.filter((row) => row.status === "TEST_SCHEDULED");
     if (booked.length) items.push({ id: "booked", icon: GraduationCap, title: "A GED test is booked", detail: booked.map((row) => labelOf(gedSubjects.map((s) => ({ key: s.key, label: s.short })), row.subject)).join(", "), view: "progress", tone: "info" });

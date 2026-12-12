@@ -1,186 +1,125 @@
-import React, { useEffect, useState } from 'react';
-import { apiGet } from '../../lib/api';
-import {
-  CalendarCheck,
-  ChevronLeft, 
-  ChevronRight, 
-  Filter, 
-  Download,
-  AlertCircle,
-  CheckCircle2,
-  XCircle,
-  Clock
-} from 'lucide-react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
+import { useState } from 'react';
+import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { 
-  Select, 
-  SelectContent, 
-  SelectItem, 
-  SelectTrigger, 
-  SelectValue 
-} from '@/components/ui/select';
+import { useRequest } from '../../hooks/useRequest';
+import { LoadError } from '../../components/ui/load-error';
+import { exportReportToCsv } from '../../lib/exportReport';
+import { displayDeadline, useSchoolToday } from '../../lib/workDeadlines';
+import type { attendanceSummary } from '@/shared/schoolReports';
 
-interface AttendanceRecord { id?: string; date: string; status: string; subject: string; time?: string; remarks?: string; reason?: string; delay?: string; }
-interface AttendanceSummary { total: number; present: number; absent: number; late: number; percentage: number; }
+const statuses = {
+  PRESENT: 'Present',
+  LATE: 'Late',
+  ABSENT: 'Absent',
+  EXCUSED: 'Excused',
+};
 
-const monthOptions = Array.from({ length: 3 }, (_, i) => {
-  const date = new Date();
-  date.setMonth(date.getMonth() - i);
-  const value = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-  const label = date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  return { value, label };
-});
+type Attendance = {
+  records: { id: string; date: string; status: keyof typeof statuses; subject: string; time: string; remarks: string }[];
+  summary: ReturnType<typeof attendanceSummary>;
+};
 
-export default function StudentAttendance() {
-  const [month, setMonth] = useState(monthOptions[0]?.value || '');
-  const [attendanceData, setAttendanceData] = useState<AttendanceRecord[]>([]);
-  const [summary, setSummary] = useState<AttendanceSummary>({ total: 0, present: 0, absent: 0, late: 0, percentage: 0 });
-
-  useEffect(() => {
-    apiGet<{ records: AttendanceRecord[]; summary: AttendanceSummary }>('/api/student/attendance')
-      .then((d) => {
-        setAttendanceData(d?.records ?? []);
-        setSummary(d?.summary ?? { total: 0, present: 0, absent: 0, late: 0, percentage: 0 });
-      })
-      .catch(() => {
-        setAttendanceData([]);
-        setSummary({ total: 0, present: 0, absent: 0, late: 0, percentage: 0 });
-      });
-  }, []);
-
-  return (
-    <div className="space-y-8 pb-10">
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-            <CalendarCheck className="h-6 w-6 text-aubergine-600" />
-            My Attendance
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">Track your daily presence and punctuality.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm">
-            <Download className="mr-2 h-4 w-4" /> Export Report
-          </Button>
-        </div>
-      </div>
-
-      {/* Summary Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-        <StatCard title="Present" value={summary.present} total={summary.total} color="emerald" icon={<CheckCircle2 className="h-5 w-5" />} />
-        <StatCard title="Absent" value={summary.absent} total={summary.total} color="rose" icon={<XCircle className="h-5 w-5" />} />
-        <StatCard title="Late" value={summary.late} total={summary.total} color="amber" icon={<Clock className="h-5 w-5" />} />
-        <StatCard title="Percentage" value={`${summary.percentage}%`} label="Overall" color="indigo" icon={<CalendarCheck className="h-5 w-5" />} />
-      </div>
-
-      {/* Main List */}
-      <Card className="border-border shadow-sm overflow-hidden">
-        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
-          <div>
-            <CardTitle className="text-lg">Attendance History</CardTitle>
-            <CardDescription>View detailed records for the selected period</CardDescription>
-          </div>
-          <div className="flex items-center gap-2">
-            <Select value={month} onValueChange={setMonth}>
-              <SelectTrigger className="w-[180px] h-9">
-                <SelectValue placeholder="Select month" />
-              </SelectTrigger>
-              <SelectContent>
-                {monthOptions.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </CardHeader>
-        <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left">
-              <thead className="bg-muted/50 text-muted-foreground font-bold text-[11px] uppercase tracking-widest border-b border-border">
-                <tr>
-                  <th className="px-6 py-4">Date & Time</th>
-                  <th className="px-6 py-4">Subject</th>
-                  <th className="px-6 py-4 text-center">Status</th>
-                  <th className="px-6 py-4">Remarks</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {attendanceData.map((record, idx) => (
-                  <tr key={idx} className="hover:bg-muted/50 transition-colors group">
-                    <td className="px-6 py-4">
-                      <p className="text-sm font-bold text-foreground">{new Date(record.date).toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })}</p>
-                      <p className="text-[11px] text-muted-foreground font-medium flex items-center gap-1 mt-0.5 uppercase tracking-tighter">
-                        <Clock className="h-3 w-3" /> {record.time}
-                      </p>
-                    </td>
-                    <td className="px-6 py-4">
-                      <span className="text-sm font-semibold text-foreground">{record.subject}</span>
-                    </td>
-                    <td className="px-6 py-4">
-                      <div className="flex justify-center">
-                        <Badge className={`
-                          h-6 px-2 text-[11px] font-bold uppercase tracking-widest border-none
-                          ${record.status === 'PRESENT' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400' : 
-                            record.status === 'ABSENT' ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400' : 
-                            'bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400'}
-                        `}>
-                          {record.status}
-                        </Badge>
-                      </div>
-                    </td>
-                    <td className="px-6 py-4">
-                      <p className="text-xs text-muted-foreground italic max-w-[200px] truncate">
-                        {record.remarks || record.reason || record.delay || '-'}
-                      </p>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* Info Warning */}
-      <div className="bg-aubergine-50 dark:bg-aubergine-900/10 p-4 rounded-sm border border-aubergine-100 dark:border-aubergine-900/30 flex gap-4">
-        <AlertCircle className="h-5 w-5 text-aubergine-600 shrink-0 mt-0.5" />
-        <div className="text-xs text-aubergine-800 dark:text-aubergine-400 leading-relaxed">
-          <p className="font-bold uppercase tracking-widest mb-1 text-[11px]">Attendance Policy</p>
-          <p>Maintenance of 75% attendance is mandatory to appear for end-of-year examinations. If you have been absent due to medical reasons, please submit your medical certificate to the school office within 3 days.</p>
-        </div>
-      </div>
-    </div>
-  );
+function shiftMonth(month: string, offset: number) {
+  const date = new Date(month + '-01T00:00:00Z');
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 7);
 }
 
-function StatCard({ title, value, total, label, color, icon }: any) {
-  const colors: any = {
-    emerald: "bg-emerald-50 text-emerald-600 border-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-400 dark:border-emerald-900/50",
-    rose: "bg-rose-50 text-rose-600 border-rose-100 dark:bg-rose-900/20 dark:text-rose-400 dark:border-rose-900/50",
-    amber: "bg-amber-50 text-amber-600 border-amber-100 dark:bg-amber-900/20 dark:text-amber-400 dark:border-amber-900/50",
-    indigo: "bg-aubergine-50 text-aubergine-600 border-aubergine-100 dark:bg-aubergine-900/20 dark:text-aubergine-400 dark:border-aubergine-900/50"
+function monthLabel(month: string) {
+  return new Date(month + '-01').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+}
+
+export default function StudentAttendance() {
+  const currentMonth = useSchoolToday().slice(0, 7);
+  const [selection, setSelection] = useState('');
+  const [mode, setMode] = useState('daily');
+  const month = selection || currentMonth;
+  const { data, error, retry } = useRequest<Attendance>('/api/student/attendance?month=' + month + '&mode=' + mode);
+  const { records, summary } = data ?? {};
+  const sessions = mode === 'sessions';
+  const months = Array.from({ length: 12 }, (_, index) => shiftMonth(currentMonth, -index));
+  if (!months.includes(month)) months.push(month);
+  const subjectLabel = sessions ? 'Subject' : 'Class';
+  const exportRecords = () => {
+    if (!records?.length) return;
+    exportReportToCsv('attendance-' + mode + '-' + month, {
+      columns: ['Date', ...(sessions ? ['Start time'] : []), subjectLabel, 'Status', 'Remarks'],
+      rows: records.map(row => [row.date, ...(sessions ? [row.time] : []), row.subject, statuses[row.status], row.remarks]),
+    });
   };
 
   return (
-    <Card className="border-none shadow-sm">
-      <CardContent className="p-6">
-        <div className="flex items-center justify-between mb-4">
-          <div className={`p-2 rounded-lg ${colors[color]}`}>
-            {icon}
-          </div>
-          <span className="text-[11px] text-muted-foreground font-bold uppercase tracking-widest">{title}</span>
+    <div className="mx-auto max-w-6xl space-y-5 pb-12">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold tracking-tight">My Attendance</h1>
+        <Button variant="outline" onClick={exportRecords} disabled={!records?.length}><Download aria-hidden />Export CSV</Button>
+      </header>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1">
+          <Button variant="outline" size="icon" aria-label="Previous month" onClick={() => setSelection(shiftMonth(month, -1))}>
+            <ChevronLeft aria-hidden />
+          </Button>
+          <select aria-label="Attendance month" value={month} onChange={event => setSelection(event.target.value)}
+            className="h-11 min-w-0 rounded-sm border border-input bg-card px-2 font-semibold focus-visible:ring-2 focus-visible:ring-ring">
+            {months.map(value => <option key={value} value={value}>{monthLabel(value)}</option>)}
+          </select>
+          <Button variant="outline" size="icon" aria-label="Next month" disabled={month >= currentMonth} onClick={() => setSelection(shiftMonth(month, 1))}>
+            <ChevronRight aria-hidden />
+          </Button>
         </div>
-        <div className="flex items-end justify-between">
-          <div>
-            <p className="text-2xl font-bold text-foreground mt-1 uppercase tracking-tight">{value}</p>
-            <p className="text-[11px] text-muted-foreground mt-1 font-bold uppercase tracking-tighter">
-              {total ? `Out of ${total} days` : label}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {month !== currentMonth && <Button variant="ghost" onClick={() => setSelection('')}>This month</Button>}
+          <select aria-label="Attendance type" value={mode} onChange={event => setMode(event.target.value)}
+            className="h-11 rounded-sm border border-input bg-card px-3 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring">
+            <option value="daily">Daily attendance</option>
+            <option value="sessions">Class sessions</option>
+          </select>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+      {error || (data !== undefined && (!summary || !Array.isArray(records))) ? (
+        <LoadError message="Could not load attendance. Check your connection and try again." onRetry={retry} />
+      ) : !data ? <p role="status">Loading attendance…</p> : !records.length ? (
+        <p role="status" className="rounded-lg border border-border bg-card p-5">
+          No {sessions ? 'class sessions' : 'daily attendance records'} for {monthLabel(month)}.
+        </p>
+      ) : <>
+        <section className="rounded-lg border border-border bg-card" aria-label="Attendance summary">
+          <dl className="grid grid-cols-2 gap-4 p-4 sm:grid-cols-5 sm:p-5">
+            {[
+              ['Attendance rate', summary.percentage + '%'], ['Present', summary.present], ['Late', summary.late],
+              ['Absent', summary.absent], ['Excused', summary.excused],
+            ].map(([label, value]) => (
+              <div key={label} className="first:col-span-2 sm:first:col-span-1">
+                <dt className="text-sm text-muted-foreground">{label}</dt>
+                <dd className="mt-1 text-xl font-semibold tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="border-t border-border px-4 py-3 text-sm text-muted-foreground sm:px-5">
+            Present or late for {summary.present + summary.late} of {summary.total} {sessions ? 'sessions' : 'days'} recorded.
+          </p>
+        </section>
+        <section aria-label="Attendance history" className="rounded-lg border border-border bg-card text-sm">
+          <div aria-hidden className="hidden grid-cols-[10rem_1fr_7rem_1.5fr] gap-4 border-b border-border px-5 py-3 font-medium text-muted-foreground md:grid">
+            <span>Date</span><span>{subjectLabel}</span><span>Status</span><span>Remarks</span>
+          </div>
+          <ul className="divide-y divide-border">
+            {records.map(row => (
+              <li key={row.id} className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 p-4 wrap-anywhere md:grid-cols-[10rem_1fr_7rem_1.5fr] md:px-5">
+                <p className="font-medium tabular-nums">{displayDeadline(row.date)}{row.time && ' · ' + row.time}</p>
+                <p className="col-start-1 md:col-start-auto">{row.subject}</p>
+                <p className={'col-start-2 row-start-1 font-semibold md:col-auto md:row-auto ' +
+                  (row.status === 'ABSENT' ? 'text-destructive' : row.status === 'PRESENT' ? 'text-success' : '')}>{statuses[row.status]}</p>
+                <p className="col-span-2 whitespace-pre-wrap text-muted-foreground md:col-auto">{row.remarks || <span className="hidden md:inline">—</span>}</p>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </>}
+      <section className="space-y-1 text-sm text-muted-foreground">
+        <h2 className="font-semibold text-foreground">Attendance policy</h2>
+        <p>Maintenance of 75% attendance is mandatory to appear for end-of-year examinations. If you have been absent due to medical reasons, please submit your medical certificate to the school office within 3 days.</p>
+      </section>
+    </div>
   );
 }

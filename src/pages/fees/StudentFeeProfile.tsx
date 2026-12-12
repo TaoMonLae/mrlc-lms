@@ -1,3 +1,4 @@
+import { feeAmounts, feeTotals } from "@/shared/feeStatement";
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { usePermissions } from '../../lib/permissions';
@@ -54,7 +55,7 @@ export default function StudentFeeProfile() {
   useEffect(() => setPayTarget(null), [id]);
 
   if (error) return <LoadError title="Fee Profile" message={error} onRetry={reload} />;
-  const currencies = [...new Set(payments.map(row => row.currency || currency))];
+  const totals = feeTotals(payments, currency);
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-10">
@@ -84,15 +85,12 @@ export default function StudentFeeProfile() {
         </div>
       ) : (
         <>
-        {currencies.map(code => {
-          const active = payments.filter(p => p.status !== 'WAIVED' && (p.currency || currency) === code);
-          const total = active.reduce((sum, row) => sum + row.amount, 0);
-          const paid = active.reduce((sum, row) => sum + row.paidAmount, 0);
-          return <RegisterSummary key={code} loading={loading} items={[
-            ['Total due', formatMoney(total, code)], ['Paid', formatMoney(paid, code)],
-            ['Outstanding', formatMoney(Math.max(0, total - paid), code)],
-          ]} />;
-        })}
+        {totals.map(({ currency: code, billed, paid, balance }) => (
+          <RegisterSummary key={code} loading={loading} items={[
+            ['Total due', formatMoney(billed, code)], ['Paid', formatMoney(paid, code)],
+            ['Outstanding', formatMoney(balance, code)],
+          ]} />
+        ))}
       <div className="bg-card rounded-sm border border-border shadow-sm overflow-hidden mt-8">
         <div className="p-6 border-b border-border flex justify-between items-center">
            <h2 className="text-lg font-semibold text-foreground">Payment History</h2>
@@ -113,8 +111,7 @@ export default function StudentFeeProfile() {
             </thead>
             <tbody className="divide-y divide-border">
               {payments.map((payment) => {
-                const paid = payment.status === 'WAIVED' ? 0 : (payment.paidAmount ?? (payment.status === 'PAID' ? payment.amount : 0));
-                const bal = payment.status === 'WAIVED' ? 0 : (payment.balance ?? Math.max(0, (payment.amount || 0) - paid));
+                const { paidAmount: paid, balance: bal } = feeAmounts(payment);
                 const isRealCharge = !payment.id.startsWith('assignment-');
                 return (
                 <tr key={payment.id} className="hover:bg-muted/50 transition-colors">

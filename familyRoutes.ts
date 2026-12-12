@@ -237,7 +237,7 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       readiness, attempts, timetable, events, classTeachers, xpEvents, videoEvents, submissions, absences, preference, account, calendarEntries,
     ] = await Promise.all([
       when(attendanceOk, () => prisma.attendance.findMany({
-        where: { studentId: student.id, date: { gte: daysFrom(now, -92) } },
+        where: { studentId: student.id, timetableEntryId: null, date: { gte: daysFrom(now, -92) } },
         select: { id: true, date: true, status: true, remarks: true },
         orderBy: { date: "desc" }, take: 200,
       })),
@@ -261,12 +261,12 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       when(feesOk, () => prisma.feePayment.findMany({
         where: { studentId: student.id },
         select: { id: true, description: true, amount: true, paidAmount: true, status: true, dueDate: true, paidDate: true, receiptNumber: true, currency: true },
-        orderBy: { dueDate: "desc" }, take: 50,
+        orderBy: { dueDate: "desc" },
       })),
       when(feesOk, () => prisma.feeAssignment.findMany({
-        where: { studentId: student.id, feePaymentId: null, status: { not: "PAID" } },
-        select: { id: true, totalAmount: true, outstandingAmount: true, status: true, dueDate: true, feeItem: { select: { name: true } } },
-        orderBy: { dueDate: "asc" }, take: 30,
+        where: { studentId: student.id, feePayment: null, status: { notIn: ["PAID", "WAIVED"] } },
+        select: { id: true, totalAmount: true, outstandingAmount: true, status: true, dueDate: true, feeItem: { select: { name: true, currency: true } } },
+        orderBy: { dueDate: "asc" },
       })),
       prisma.announcement.findMany({
         where: {

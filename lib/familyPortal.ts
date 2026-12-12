@@ -1,3 +1,4 @@
+import { feeAmounts } from "../shared/feeStatement";
 /** Pure Family Portal rules: dates, adult-learner access and overview shaping. No database access. */
 
 import { schoolDateKey } from "../shared/schoolTime";
@@ -87,26 +88,24 @@ type FeePaymentRow = {
   id: string; description: string | null; amount: number; paidAmount: number; status: string;
   dueDate: Date; paidDate: Date | null; receiptNumber: string | null; currency: string;
 };
-type FeeAssignmentRow = { id: string; totalAmount: number; outstandingAmount: number; status: string; dueDate: Date; feeItem: { name: string } };
+type FeeAssignmentRow = { id: string; totalAmount: number; outstandingAmount: number; status: string; dueDate: Date; feeItem: { name: string; currency?: string } };
 
 /** Recorded payments plus fee assignments that have no payment yet, as one list. */
 export function toFamilyFees(payments: FeePaymentRow[], openAssignments: FeeAssignmentRow[], schoolCurrency = "MYR") {
   return [
     ...payments.map((fee) => {
-      const waived = fee.status === "WAIVED";
       return {
         id: fee.id, description: fee.description || "School fee", amount: fee.amount,
-        paidAmount: waived ? 0 : fee.paidAmount,
-        balance: waived ? 0 : Math.max(0, fee.amount - fee.paidAmount),
+        ...feeAmounts(fee),
         status: fee.status, dueDate: fee.dueDate, paidDate: fee.paidDate,
         receiptNumber: fee.receiptNumber, currency: fee.currency,
       };
     }),
-    ...openAssignments.map((fee) => ({
+    ...openAssignments.filter((fee) => fee.status !== "WAIVED" && fee.status !== "PAID").map((fee) => ({
       id: `assignment-${fee.id}`, description: fee.feeItem.name, amount: fee.totalAmount,
       paidAmount: fee.totalAmount - fee.outstandingAmount, balance: fee.outstandingAmount,
       status: fee.status, dueDate: fee.dueDate, paidDate: null as Date | null,
-      receiptNumber: null as string | null, currency: schoolCurrency,
+      receiptNumber: null as string | null, currency: fee.feeItem.currency || schoolCurrency,
     })),
   ];
 }

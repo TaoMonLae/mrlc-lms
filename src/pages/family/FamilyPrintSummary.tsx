@@ -1,8 +1,9 @@
+import { feeTotals } from "@/shared/feeStatement";
 import { type Overview, can, attendanceStats, gedSubjects, readinessSteps, dateLabel, money } from "./familyShared";
 
 export default function FamilyPrintSummary({ overview, schoolName }: { overview: Overview; schoolName: string }) {
   const stats = attendanceStats(overview.attendance);
-  const balance = overview.fees.reduce((sum, fee) => sum + fee.balance, 0);
+  const totals = feeTotals(overview.fees);
   const cell = "border border-solid px-2 py-1.5 text-left align-top";
   const ink = { borderColor: "#000" };
   return <div className="official-doc hidden text-[11pt] leading-snug text-black print:block">
@@ -34,7 +35,7 @@ export default function FamilyPrintSummary({ overview, schoolName }: { overview:
     </>}
     {can(overview, "FEES") && <>
     <h2 className="mt-5 text-[13pt] font-bold">Fees</h2>
-    <p className="mt-1">Balance to pay: {money(balance, overview.fees[0]?.currency || "MYR")}</p>
+    {totals.length ? totals.map(row => <p key={row.currency} className="mt-1">Balance to pay {money(row.balance, row.currency)}</p>) : <p>No fee records.</p>}
     </>}
     {overview.access.scopes.length < 3 && <p className="mt-5 text-[10pt]">Some sections are not shown because {overview.student.name} is 18 or older and has not chosen to share them.</p>}
   </div>;
