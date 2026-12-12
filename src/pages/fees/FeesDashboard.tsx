@@ -130,9 +130,10 @@ export default function FeesDashboard() {
           <h1 className="text-2xl font-bold tracking-tight text-foreground">Fees & Payments</h1>
           <p className="text-sm text-muted-foreground mt-1">Manage student fees and track payments · {periodLabel}</p>
         </div>
-        <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto">
+        <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:justify-end">
           {hasPermission('manage_fees') && (
             <>
+              <Button variant="outline" render={<Link to="/reports/fees" />} nativeButton={false}>Fee report</Button>
               <Button variant="outline" className="w-full sm:w-auto" onClick={exportCsv} disabled={filteredFees.length === 0}>
                 <Download className="mr-2 h-4 w-4" /> Export Report
               </Button>

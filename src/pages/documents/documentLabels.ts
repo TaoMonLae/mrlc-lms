@@ -1,3 +1,5 @@
+import { SCHOOL_TIME_ZONE } from '@/shared/schoolTime';
+
 // Short labels for the staff Documents register (the printed sheet uses the
 // full titles in shared/officialDocuments.ts).
 export const DOCUMENT_TYPE_LABELS: Record<string, string> = {
@@ -27,5 +29,28 @@ export function documentTypeNoun(type: string, count: number): string {
 export const DOCUMENT_STATUS_LABELS: Record<string, string> = {
   ACTIVE: 'Active',
   CANCELLED: 'Cancelled',
+  EXPIRED: 'Expired',
   REISSUED: 'Reissued',
 };
+
+export type DocumentSummary = {
+  id: string;
+  documentNumber: string;
+  verifyToken: string;
+  type: string;
+  status: string;
+  term: string | null;
+  issueDate: string;
+  expiryDate?: string | null;
+};
+
+export function documentStatus(doc: Pick<DocumentSummary, 'status' | 'expiryDate'>) {
+  return doc.status === 'ACTIVE' && doc.expiryDate && Date.parse(doc.expiryDate) < Date.now()
+    ? 'EXPIRED'
+    : doc.status;
+}
+
+const documentDate = new Intl.DateTimeFormat('en-GB', { timeZone: SCHOOL_TIME_ZONE, dateStyle: 'medium' });
+export function formatDocumentDate(value?: string | null) {
+  return value && Number.isFinite(Date.parse(value)) ? documentDate.format(new Date(value)) : '—';
+}

@@ -2727,7 +2727,7 @@ model GeneratedDocument {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@unique([studentId, type, term, status])
+  @@index([studentId, type, term, status])
   @@index([studentId])
   @@index([type])
   @@index([status])

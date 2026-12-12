@@ -28,7 +28,6 @@ const StudentEdit = lazy(() => import("./pages/students/StudentEdit"));
 const SessionAttendanceReport = lazy(() => import("./pages/reports/SessionAttendanceReport"));
 const AttendanceAnalytics = lazy(() => import("./pages/analytics/AttendanceAnalytics"));
 const BulkAttendance = lazy(() => import("./pages/teacher/BulkAttendance"));
-const AttendanceReportsPage = lazy(() => import("./pages/attendance/AttendanceReports"));
 
 const ExamNew = lazy(() => import("./pages/exams/ExamNew"));
 const ExamProfile = lazy(() => import("./pages/exams/ExamProfile"));
@@ -301,7 +300,6 @@ const ClassDetails = lazy(() => import("./pages/teacher/ClassDetails"));
 const TeacherAttendance = lazy(() => import("./pages/teacher/TeacherAttendance"));
 const TeacherExams = lazy(() => import("./pages/teacher/TeacherExams"));
 const TeacherLibrary = lazy(() => import("./pages/teacher/TeacherLibrary"));
-const TeacherReports = lazy(() => import("./pages/teacher/TeacherReports"));
 const TeacherTimetable = lazy(() => import("./pages/teacher/TeacherTimetable"));
 const TeacherVideos = lazy(() => import("./pages/teacher/TeacherVideos"));
 const LessonPlanner = lazy(() => import("./pages/teacher/LessonPlanner"));
@@ -440,7 +438,7 @@ export default function App() {
 		                  <Route path="/teacher/bulk-attendance" element={<BulkAttendance />} />
                   <Route path="/teacher/exams" element={<TeacherExams />} />
                   <Route path="/teacher/library" element={<TeacherLibrary />} />
-                  <Route path="/teacher/reports" element={<TeacherReports />} />
+                  <Route path="/teacher/reports" element={<ReportsDashboard />} />
                   <Route path="/teacher/timetable" element={<TeacherTimetable />} />
                   <Route path="/teacher/videos" element={<TeacherVideos />} />
                   <Route path="/teacher/planner" element={<LessonPlanner />} />
@@ -572,7 +570,7 @@ export default function App() {
 
                   {/* Attendance - Admin can only view reports, teachers record via /teacher/attendance */}
 	                  <Route path="/attendance" element={<Navigate to="/attendance/reports" replace />} />
-                  <Route path="/attendance/reports" element={<AttendanceReportsPage />} />
+                  <Route path="/attendance/reports" element={<AttendanceReport />} />
 
 		                  <Route path="/attendance/session-reports" element={<SessionAttendanceReport />} />
                   
@@ -794,10 +792,14 @@ export default function App() {
                   <Route path="/reports/attendance" element={<AttendanceReport />} />
 
 		                  <Route path="/analytics/attendance" element={<AttendanceAnalytics />} />
-                  <Route path="/reports/fees" element={<FeesReport />} />
                   <Route path="/reports/students" element={<StudentProfileReport />} />
                   <Route path="/reports/exams" element={<ExamResultsReport />} />
                   <Route path="/reports/classes" element={<ClassPerformanceReport />} />
+                </Route>
+                <Route element={<ProtectedRoute requiredPermission="manage_fees" />}>
+                  <Route path="/reports/fees" element={<FeesReport />} />
+                </Route>
+                <Route element={<ProtectedRoute requiredPermission="manage_all" />}>
                   <Route path="/reports/monthly-summary" element={<MonthlySummaryReport />} />
                 </Route>
 

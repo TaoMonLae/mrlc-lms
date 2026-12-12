@@ -25,6 +25,7 @@ import { apiSend } from '../../lib/api';
 import { getErrorMessage } from '../../lib/errors';
 import { useAuth } from '../../providers/AuthProvider';
 import { usePermissions } from '@/src/lib/permissions';
+import { studentAttendanceSummary } from '../../../shared/schoolReports';
 import { studentCouncilRoleLabel } from '../../../shared/studentCouncil';
 import { StudentProfileTabsList } from '../../components/students/StudentProfileTabsList';
 
@@ -46,6 +47,7 @@ export default function StudentProfile() {
   const [casesData, setCasesData] = React.useState<any[] | null>(null);
 
   React.useEffect(() => {
+    setAttendanceData(null);
     const fetchStudentData = async () => {
       if (!id) return;
       try {
@@ -67,19 +69,7 @@ export default function StudentProfile() {
           });
           if (attendanceRes.ok) {
             const attendanceReport = await attendanceRes.json();
-            const studentAttendance = Array.isArray(attendanceReport?.rows)
-              ? attendanceReport.rows.find((a: any) => a.studentId === id)
-              : null;
-            if (studentAttendance) {
-              setAttendanceData({
-                rate: studentAttendance.rate,
-                total: studentAttendance.total,
-                present: studentAttendance.present,
-                absent: studentAttendance.absent,
-                late: studentAttendance.late,
-                excused: studentAttendance.excused,
-              });
-            }
+            setAttendanceData(studentAttendanceSummary(attendanceReport?.rows ?? [], id));
           }
         } catch (err) {
           console.error('Error fetching attendance:', err);
@@ -382,7 +372,7 @@ export default function StudentProfile() {
                     </p>
                     <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Attendance Rate</p>
                     {attendanceData && (
-                      <p className="text-[11px] text-muted-foreground mt-1">{attendanceData.present} of {attendanceData.total} days</p>
+                      <p className="text-[11px] text-muted-foreground mt-1">{attendanceData.present + attendanceData.late} of {attendanceData.total} days</p>
                     )}
                   </div>
                 </div>
@@ -424,13 +414,14 @@ export default function StudentProfile() {
             <TabsContent value="attendance" className="p-6 m-0 border-none min-h-[300px] focus-visible:outline-none focus-visible:ring-0">
               {attendanceData ? (
                 <div className="space-y-6">
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-4">
                     {[
                       { label: 'Attendance Rate', value: `${attendanceData.rate}%` },
                       { label: 'Total Records', value: attendanceData.total },
                       { label: 'Present', value: attendanceData.present },
                       { label: 'Late', value: attendanceData.late },
                       { label: 'Absent', value: attendanceData.absent },
+                      { label: 'Excused', value: attendanceData.excused },
                     ].map((item) => (
                       <div key={item.label} className="rounded-lg border border-border p-4">
                         <p className="text-2xl font-bold text-foreground">{item.value}</p>
@@ -438,7 +429,7 @@ export default function StudentProfile() {
                       </div>
                     ))}
                   </div>
-                  <p className="text-sm text-muted-foreground">Attendance summary is calculated from saved attendance records.</p>
+                  <p className="text-sm text-muted-foreground">Daily attendance counts present and late days across all recorded classes.</p>
                 </div>
               ) : (
                 <div className="min-h-[240px] flex items-center justify-center text-center text-muted-foreground">
