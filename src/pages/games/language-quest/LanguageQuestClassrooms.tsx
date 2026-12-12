@@ -522,8 +522,8 @@ export default function LanguageQuestClassrooms() {
                 </div>
 
                 <div className="mt-5 grid gap-4 sm:grid-cols-2">
-                  <div className="rounded-2xl bg-gradient-to-br from-violet-700 to-fuchsia-600 p-4 text-white">
-                    <p className="text-xs font-black uppercase tracking-[0.18em] text-white/70">Learner join code</p>
+                  <div className="rounded-2xl bg-[var(--lq-deep-indigo)] p-4 text-white">
+                    <p className="text-xs font-black uppercase tracking-[0.18em] text-white/90">Learner join code</p>
                     <p className="mt-2 font-mono text-2xl font-black tracking-[0.2em]">{selectedSummary.joinCode}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       <Button size="sm" variant="outline" onClick={copyJoinCode} className="border-white/25 bg-white/15 text-white hover:bg-white/25 hover:text-white">
@@ -533,7 +533,7 @@ export default function LanguageQuestClassrooms() {
                         <Link2 className="mr-2 h-4 w-4" /> Copy invite link
                       </Button>
                     </div>
-                    <p className="mt-3 text-xs leading-5 text-white/70">The invite opens the learner classroom tab with this code ready to join.</p>
+                    <p className="mt-3 text-xs leading-5 text-white/90">The invite opens the learner classroom tab with this code ready to join.</p>
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
                     <label>
