@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { MonCalendarDay } from '../../components/timetable/MonCalendarDay';
 import {
   Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter,
   DialogHeader, DialogTitle,
@@ -272,12 +273,13 @@ export default function TimetablePage() {
               {TIMETABLE_DAYS.map((day, index) => {
                 const isToday = isSameLocalDate(weekDates[index], new Date());
                 return (
-                  <div key={day} className={`border-r border-border px-3 py-3 last:border-r-0 ${isToday ? 'bg-academic-gold/22' : ''}`}>
+                  <div key={day} className={`flex min-w-0 flex-col border-r border-border px-3 py-3 last:border-r-0 ${isToday ? 'bg-academic-gold/22' : ''}`}>
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{day.slice(0, 3)}</span>
                       <span className={`font-mono text-sm font-semibold tabular-nums ${isToday ? 'text-academic-gold-foreground' : ''}`}>{formatTimetableDay(weekDates[index])}</span>
                     </div>
-                    <p className="mt-2 text-[11px] text-muted-foreground">{weekEntries[index].length} item{weekEntries[index].length === 1 ? '' : 's'}</p>
+                    <MonCalendarDay date={weekDates[index]} />
+                    <p className="mt-auto text-[11px] text-muted-foreground">{weekEntries[index].length} item{weekEntries[index].length === 1 ? '' : 's'}</p>
                   </div>
                 );
               })}
@@ -311,20 +313,26 @@ export default function TimetablePage() {
         </div>
 
         <div className="lg:hidden print:hidden">
-          {loading ? <div className="px-5 py-12 text-center text-sm text-muted-foreground">Reading timetable ledger…</div> : allVisible.length === 0 ? <EmptyWeek canManage={canManage} /> : TIMETABLE_DAYS.map((day, index) => {
+          {loading ? <div className="px-5 py-12 text-center text-sm text-muted-foreground">Reading timetable ledger…</div> : TIMETABLE_DAYS.map((day, index) => {
             const entries = [...weekEntries[index]].sort((a, b) => a.startTime.localeCompare(b.startTime));
-            if (!entries.length) return null;
             const isToday = isSameLocalDate(weekDates[index], new Date());
             return (
               <section key={day} className="border-b border-foreground last:border-b-0">
-                <header className={`flex items-center justify-between px-4 py-3 ${isToday ? 'bg-academic-gold/22' : 'bg-muted/35'}`}>
-                  <div><p className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{day}</p><p className="mt-0.5 text-sm font-semibold">{formatTimetableDay(weekDates[index])}</p></div>
-                  <span className="font-mono text-xs text-muted-foreground">{entries.length} scheduled</span>
+                <header className={`grid grid-cols-[6rem_1fr] items-center gap-3 px-4 py-3 ${isToday ? 'bg-academic-gold/22' : 'bg-muted/35'}`}>
+                  <div>
+                    <p className="text-sm font-semibold">{day}</p>
+                    <p className="text-sm">{formatTimetableDay(weekDates[index])}</p>
+                  </div>
+                  <div>
+                    <MonCalendarDay date={weekDates[index]} />
+                    <p className="text-xs text-muted-foreground">{entries.length} scheduled</p>
+                  </div>
                 </header>
                 <div className="divide-y divide-border">{entries.map((entry) => <ScheduleBlock key={entry.id} entry={entry} viewType={viewType} canManage={canManage} mobile onDelete={setDeleteTarget} />)}</div>
               </section>
             );
           })}
+          {!loading && allVisible.length === 0 && <EmptyWeek canManage={canManage} />}
         </div>
       </section>
 

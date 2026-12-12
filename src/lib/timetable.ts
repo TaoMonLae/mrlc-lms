@@ -163,11 +163,9 @@ export function formatTimetableRange(start: Date, end: Date) {
     day: 'numeric',
     year: sameYear ? undefined : 'numeric',
   });
-  const last = end.toLocaleDateString('en-US', {
-    month: sameMonth ? undefined : 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  const last = sameMonth
+    ? `${end.getDate()}, ${end.getFullYear()}`
+    : end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   return `${first} – ${last}`;
 }
 

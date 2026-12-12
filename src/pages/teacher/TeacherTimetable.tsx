@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import { MonCalendarDay } from '../../components/timetable/MonCalendarDay';
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
@@ -176,28 +177,38 @@ export default function TeacherTimetable() {
           </div>
         )}
 
-        {loading ? (
-          <div className="grid min-h-96 place-items-center"><div className="text-center"><RefreshCw className="mx-auto h-5 w-5 animate-spin text-academic-teal" /><p className="mt-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Reading teaching ledger</p></div></div>
-        ) : allVisible.length === 0 ? (
-          <div className="grid min-h-80 place-items-center px-6 py-12 text-center"><div className="max-w-sm"><CalendarDays className="mx-auto h-7 w-7 text-academic-teal" /><h2 className="mt-4 text-lg font-semibold">No sessions in this week</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">The date window and filters contain no teaching records.</p></div></div>
-        ) : (
-          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Teaching timetable grid">
-            <div className={view === 'week' ? 'min-w-[980px] print:min-w-0' : 'min-w-0'}>
-              <div className="grid border-b border-foreground bg-muted/35" style={{ gridTemplateColumns: `70px repeat(${displayedDays.length}, minmax(0, 1fr))` }}>
-                <div className="border-r border-foreground px-3 py-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Time</div>
-                {displayedDays.map((day, position) => {
-                  const index = displayedIndexes[position];
-                  const today = isSameLocalDate(weekDates[index], new Date());
-                  return <div key={day} className={`border-r border-border px-3 py-3 last:border-r-0 ${today ? 'bg-academic-gold/22' : ''}`}><div className="flex items-baseline justify-between"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{day.slice(0, 3)}</span><span className="font-mono text-sm font-semibold">{formatTimetableDay(weekDates[index])}</span></div><p className="mt-2 text-[11px] text-muted-foreground">{displayedEntries[position].length} sessions</p></div>;
-                })}
-              </div>
+        <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Teaching timetable grid">
+          <div className={view === 'week' ? 'min-w-[980px] print:min-w-0' : 'min-w-0'}>
+            <div className="grid border-b border-foreground bg-muted/35" style={{ gridTemplateColumns: `70px repeat(${displayedDays.length}, minmax(0, 1fr))` }}>
+              <div className="border-r border-foreground px-3 py-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Time</div>
+              {displayedDays.map((day, position) => {
+                const index = displayedIndexes[position];
+                const today = isSameLocalDate(weekDates[index], new Date());
+                return (
+                  <div key={day} className={`flex min-w-0 flex-col border-r border-border px-3 py-3 last:border-r-0 ${today ? 'bg-academic-gold/22' : ''}`}>
+                    <div className="flex items-baseline justify-between">
+                      <span className="font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">{day.slice(0, 3)}</span>
+                      <span className="font-mono text-sm font-semibold">{formatTimetableDay(weekDates[index])}</span>
+                    </div>
+                    <MonCalendarDay date={weekDates[index]} />
+                    <p className="mt-auto text-[11px] text-muted-foreground">{displayedEntries[position].length} sessions</p>
+                  </div>
+                );
+              })}
+            </div>
+            {!loading && allVisible.length > 0 && (
               <div className="grid" style={{ gridTemplateColumns: `70px repeat(${displayedDays.length}, minmax(0, 1fr))` }}>
                 <div className="relative border-r border-foreground" style={{ height: gridHeight }}>{hours.map((hour) => <span key={hour} className="absolute right-3 -translate-y-1/2 font-mono text-[11px] text-muted-foreground" style={{ top: (hour - minHour) * 60 }}>{String(hour).padStart(2, '0')}:00</span>)}</div>
                 {displayedDays.map((day, position) => <div key={day} className="relative border-r border-border last:border-r-0" style={{ height: gridHeight }}>{hours.slice(1).map((hour) => <span key={hour} className="absolute inset-x-0 border-t border-border/65" style={{ top: (hour - minHour) * 60 }} />)}{layoutTimetableDay(displayedEntries[position]).map(({ entry, lane, lanes }) => { const top = (toMinutes(entry.startTime) - minHour * 60) * PX_PER_MINUTE; const height = Math.max(40, (toMinutes(entry.endTime) - toMinutes(entry.startTime)) * PX_PER_MINUTE - 2); return <button key={entry.id} type="button" onClick={() => entry.classId && navigate(`/teacher/classes/${entry.classId}`)} disabled={!entry.classId} className={`absolute overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 text-left transition-colors hover:bg-accent/45 disabled:cursor-default ${teachingTone(entry)}`} style={{ top, height, left: `${lane * (100 / lanes)}%`, width: `${100 / lanes}%` }}><p className="font-mono text-[11px] text-muted-foreground">{entry.startTime}–{entry.endTime}</p><p className={`mt-1 truncate text-xs font-semibold ${entry.status === 'CANCELLED' ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</p>{height >= 70 && <><p className="mt-1 truncate text-[11px] text-muted-foreground">{entry.className || 'School item'}</p><p className="mt-1 flex items-center gap-1 truncate text-[11px] text-muted-foreground"><MapPin className="h-3 w-3" />{entry.room || 'No room'}</p></>}</button>; })}</div>)}
               </div>
-            </div>
+            )}
           </div>
-        )}
+        </div>
+        {loading ? (
+          <div className="grid min-h-96 place-items-center"><div className="text-center"><RefreshCw className="mx-auto h-5 w-5 animate-spin text-academic-teal" /><p className="mt-3 font-mono text-[11px] uppercase tracking-[0.1em] text-muted-foreground">Reading teaching ledger</p></div></div>
+        ) : allVisible.length === 0 ? (
+          <div className="grid min-h-80 place-items-center px-6 py-12 text-center"><div className="max-w-sm"><CalendarDays className="mx-auto h-7 w-7 text-academic-teal" /><h2 className="mt-4 text-lg font-semibold">No sessions in this week</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">The date window and filters contain no teaching records.</p></div></div>
+        ) : null}
       </section>
 
       <div className="grid gap-5 lg:grid-cols-[minmax(300px,.65fr)_minmax(0,1.35fr)] print:hidden">

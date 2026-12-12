@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   csvCell,
+  formatTimetableRange,
   layoutTimetableDay,
   occursOn,
   type TimetableEntry,
@@ -94,4 +95,10 @@ test('orphaned timetable teacher copies are removed without deleting the schedul
   assert.equal(normalized.teacherName, null);
   assert.equal(normalized.substituteTeacherId, 'teacher-1');
   assert.equal(normalized.substituteTeacherName, 'Tao Mon Lae');
+});
+
+test('weekly date ranges include the ending day across month and year boundaries', () => {
+  assert.equal(formatTimetableRange(new Date(2025, 1, 10), new Date(2025, 1, 16)), 'Feb 10 – 16, 2025');
+  assert.equal(formatTimetableRange(new Date(2025, 1, 24), new Date(2025, 2, 2)), 'Feb 24 – Mar 2, 2025');
+  assert.equal(formatTimetableRange(new Date(2025, 11, 29), new Date(2026, 0, 4)), 'Dec 29, 2025 – Jan 4, 2026');
 });

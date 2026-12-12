@@ -442,6 +442,13 @@
    with proper Myanmar metrics and give every text element more vertical room.
    These rules are unlayered on purpose so they win over Tailwind utilities. */
 
+[lang='mnw'].mon-calendar-text {
+  font-family: 'Padauk', 'Noto Sans Myanmar', 'Myanmar Text', 'Myanmar Sangam MN', sans-serif;
+  line-height: 1.9;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+}
+
 html[lang='my'] body,
 html[lang='mnw'] body {
   font-family: 'Padauk', 'Noto Sans Myanmar', 'Myanmar Text', 'Myanmar Sangam MN',
