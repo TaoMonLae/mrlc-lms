@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-30T09:05:33Z",
+  "generatedAt": "2026-12-12T15:57:46Z",
   "title": "Design System: MRLC LMS — Blue & Slate",
   "extensions": {
     "colorMeta": {
@@ -569,7 +569,7 @@
       "refersTo": "button-primary",
       "description": "The one action that moves the task forward.",
       "html": "<button class=\"ds-btn-primary\">Save attendance</button>",
-      "css": ".ds-btn-primary { display:inline-flex; align-items:center; gap:8px; height:40px; padding:0 14px; border:1px solid var(--primary, #2457bd); border-radius:0.3rem; background:var(--primary, #2457bd); color:var(--primary-foreground, #ffffff); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, border-color .15s; } .ds-btn-primary:hover { background:color-mix(in srgb, var(--primary, #2457bd) 90%, transparent); } .ds-btn-primary:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
+      "css": ".ds-btn-primary { display:inline-flex; align-items:center; justify-content:center; background-clip:padding-box; gap:8px; height:40px; padding:0 14px; border:1px solid var(--primary, #2457bd); border-radius:0.3rem; background:var(--primary, #2457bd); color:var(--primary-foreground, #ffffff); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, border-color .15s, color .15s, transform .15s; } .ds-btn-primary:hover { background-color:color-mix(in srgb, var(--primary, #2457bd) 90%, transparent); border-color:color-mix(in srgb, var(--primary, #2457bd) 90%, transparent); } .ds-btn-primary:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 35%, transparent); } .ds-btn-primary:active:not([aria-haspopup]) { transform:translateY(1px); } .ds-btn-primary:disabled { opacity:.5; pointer-events:none; }"
     },
     {
       "name": "Outline Button",
@@ -577,7 +577,7 @@
       "refersTo": "button-outline",
       "description": "Neutral secondary action; inverts to ink on hover.",
       "html": "<button class=\"ds-btn-outline\">Export</button>",
-      "css": ".ds-btn-outline { display:inline-flex; align-items:center; height:40px; padding:0 14px; border:1px solid color-mix(in srgb, var(--foreground, #172438) 25%, transparent); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, color .15s, border-color .15s; } .ds-btn-outline:hover { background:var(--foreground, #172438); color:var(--background, #f4f6fa); border-color:var(--foreground, #172438); } .ds-btn-outline:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
+      "css": ".ds-btn-outline { display:inline-flex; align-items:center; justify-content:center; background-clip:padding-box; height:40px; padding:0 14px; border:1px solid color-mix(in srgb, var(--foreground, #172438) 25%, transparent); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, border-color .15s, color .15s, transform .15s; } .ds-btn-outline:hover { background:var(--foreground, #172438); color:var(--background, #f4f6fa); border-color:var(--foreground, #172438); } .ds-btn-outline:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 35%, transparent); } .ds-btn-outline:active:not([aria-haspopup]) { transform:translateY(1px); } .ds-btn-outline:disabled { opacity:.5; pointer-events:none; }"
     },
     {
       "name": "Secondary Button",
@@ -585,15 +585,15 @@
       "refersTo": "button-secondary",
       "description": "Low-emphasis action on a slate tint.",
       "html": "<button class=\"ds-btn-secondary\">Filter</button>",
-      "css": ".ds-btn-secondary { display:inline-flex; align-items:center; height:40px; padding:0 14px; border:1px solid transparent; border-radius:0.3rem; background:var(--secondary, #e8edf4); color:var(--secondary-foreground, #283b55); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; } .ds-btn-secondary:hover { background:color-mix(in srgb, var(--secondary, #e8edf4) 80%, transparent); } .ds-btn-secondary:focus-visible { outline:none; box-shadow:0 0 0 3px color-mix(in srgb, var(--ring, #2457bd) 50%, transparent); }"
+      "css": ".ds-btn-secondary { display:inline-flex; align-items:center; justify-content:center; background-clip:padding-box; height:40px; padding:0 14px; border:1px solid transparent; border-radius:0.3rem; background:var(--secondary, #e8edf4); color:var(--secondary-foreground, #283b55); font:600 0.875rem/1.25rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; cursor:pointer; transition:background-color .15s, border-color .15s, color .15s, transform .15s; } .ds-btn-secondary:hover { background:color-mix(in srgb, var(--secondary, #e8edf4) 80%, transparent); } .ds-btn-secondary:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 35%, transparent); } .ds-btn-secondary:active:not([aria-haspopup]) { transform:translateY(1px); } .ds-btn-secondary:disabled { opacity:.5; pointer-events:none; }"
     },
     {
       "name": "Text Input",
       "kind": "input",
       "refersTo": "input",
       "description": "Field with a darker outline than content borders.",
-      "html": "<input class=\"ds-input\" placeholder=\"Search students\">",
-      "css": ".ds-input { height:40px; width:260px; padding:4px 12px; border:1px solid var(--input, #8291a6); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:400 1rem/1.5rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; transition:border-color .15s, box-shadow .15s; } .ds-input::placeholder { color:var(--muted-foreground, #526176); } .ds-input:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 30%, transparent); }"
+      "html": "<input class=\"ds-input\" aria-label=\"Search students\" placeholder=\"Search students\">",
+      "css": ".ds-input { height:40px; width:260px; padding:4px 12px; border:1px solid var(--input, #8291a6); border-radius:0.3rem; background:var(--card, #ffffff); color:var(--foreground, #172438); font:400 1rem/1.5rem 'IBM Plex Sans Variable', 'Geist Variable', system-ui, sans-serif; transition:border-color .15s, box-shadow .15s; } .ds-input::placeholder { color:var(--muted-foreground, #526176); } .ds-input:focus-visible { outline:none; border-color:var(--ring, #2457bd); box-shadow:0 0 0 2px color-mix(in srgb, var(--ring, #2457bd) 30%, transparent); } .ds-input:disabled { opacity:.5; pointer-events:none; background:color-mix(in srgb, var(--input, #8291a6) 50%, transparent); } .ds-input[aria-invalid=\"true\"] { border-color:var(--destructive, #b42335); box-shadow:0 0 0 2px color-mix(in srgb, var(--destructive, #b42335) 20%, transparent); } @media (min-width:768px) { .ds-input { font-size:.875rem; line-height:1.25rem; } }"
     },
     {
       "name": "Status Badge",

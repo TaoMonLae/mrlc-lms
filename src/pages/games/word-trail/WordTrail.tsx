@@ -25,6 +25,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
+import { GameLaunch } from "../GameLaunch";
 import { apiGet, apiSend } from "@/src/lib/api";
 import {
   WORD_TRAIL_LAST_POSITION,
@@ -209,7 +210,6 @@ function Lobby({
   onStart,
   onResume,
   onAbandon,
-  onBack,
 }: {
   data: WordTrailHomePayload;
   starting: boolean;
@@ -217,13 +217,12 @@ function Lobby({
   onStart: () => void;
   onResume: () => void;
   onAbandon: () => void;
-  onBack: () => void;
 }) {
   const cards = [
-    { label: "Games won", value: data.stats.wins, icon: Trophy, color: "text-amber-300" },
-    { label: "Best score", value: data.stats.bestScore, icon: Star, color: "text-yellow-300" },
-    { label: "Accuracy", value: `${data.stats.accuracy}%`, icon: Medal, color: "text-sky-300" },
-    { label: "Best streak", value: data.stats.bestStreak, icon: Flame, color: "text-orange-300" },
+    { label: "Games won", value: data.stats.wins, icon: Trophy },
+    { label: "Best score", value: data.stats.bestScore, icon: Star },
+    { label: "Accuracy", value: `${data.stats.accuracy}%`, icon: Medal },
+    { label: "Best streak", value: data.stats.bestStreak, icon: Flame },
   ];
   const active = data.activeGame;
   const recent = data.recentGame;
@@ -232,60 +231,27 @@ function Lobby({
     : 0;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 pb-12">
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-emerald-700 via-teal-700 to-sky-700 p-6 text-white shadow-xl sm:p-9">
-        <div className="absolute -right-20 -top-24 h-72 w-72 rounded-full bg-white/10 blur-2xl" aria-hidden="true" />
-        <div className="absolute -bottom-24 left-1/3 h-64 w-64 rounded-full bg-lime-300/10 blur-3xl" aria-hidden="true" />
-        <div className="relative">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-3 text-white/80 hover:bg-white/10 hover:text-white"
-            onClick={onBack}
-          >
-            <ArrowLeft className="h-4 w-4" /> Back
-          </Button>
-          <div className="mt-6 grid gap-8 lg:grid-cols-[1.25fr_1fr] lg:items-end">
-            <div>
-              <Badge className="border-white/20 bg-white/15 text-white">
-                <Sparkles className="mr-1 h-3.5 w-3.5" /> English Word board game
-              </Badge>
-              <h1 className="mt-4 text-4xl font-black tracking-tight sm:text-6xl">Word Trail</h1>
-              <p className="mt-4 max-w-2xl text-sm leading-6 text-emerald-50 sm:text-base">
-                Roll the die, solve an English word challenge, and race your compass
-                across a board full of stars, bridges, rockets, and surprises.
-              </p>
-              <div className="mt-6 flex flex-wrap gap-3">
-                <Button
-                  size="lg"
-                  className="bg-white font-black text-emerald-800 hover:bg-emerald-50"
-                  disabled={starting || abandoning}
-                  onClick={active ? onResume : onStart}
-                >
-                  {starting
-                    ? <Loader2 className="h-5 w-5 animate-spin" />
-                    : active
-                      ? <Play className="h-5 w-5" />
-                      : <Dices className="h-5 w-5" />}
-                  {active ? "Continue game" : "Start Word Trail"}
-                </Button>
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              {cards.map((card) => (
-                <div key={card.label} className="rounded-2xl border border-white/15 bg-white/10 p-4 backdrop-blur">
-                  <card.icon className={`h-5 w-5 ${card.color}`} />
-                  <p className="mt-2 text-2xl font-black">{card.value}</p>
-                  <p className="text-xs font-bold uppercase tracking-wider text-emerald-100/75">{card.label}</p>
-                </div>
-              ))}
-            </div>
+    <GameLaunch
+      game="trail"
+      description="Roll the die, solve English word challenges, and move your compass across a board full of stars, bridges, and surprises."
+      action={
+        <Button className="gl-submit" disabled={starting || abandoning} onClick={active ? onResume : onStart}>
+          {starting ? <Loader2 className="size-5 animate-spin" /> : active ? <Play size={18} /> : <Dices size={18} />}
+          {active ? "Continue game" : "Start Word Trail"}
+        </Button>
+      }
+    >
+      <dl className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label="Word Trail statistics">
+        {cards.map(({ label, value, icon: Icon }) => (
+          <div className="gl-panel" key={label}>
+            <dt className="flex items-center gap-2 text-sm font-semibold text-muted-foreground"><Icon size={17} aria-hidden="true" /> {label}</dt>
+            <dd className="mt-1 text-2xl font-bold tabular-nums">{value}</dd>
           </div>
-        </div>
-      </section>
+        ))}
+      </dl>
 
       {active && (
-        <Card className="rounded-3xl border-emerald-200 bg-gradient-to-r from-emerald-50 to-sky-50 p-5 dark:border-emerald-900 dark:from-emerald-950/40 dark:to-sky-950/30 sm:p-6">
+        <Card className="mb-6 rounded-3xl border-emerald-200 bg-gradient-to-r from-emerald-50 to-sky-50 p-5 dark:border-emerald-900 dark:from-emerald-950/40 dark:to-sky-950/30 sm:p-6">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
               <div className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-emerald-600 text-white">
@@ -330,7 +296,7 @@ function Lobby({
       )}
 
       {!active && recent && (recent.status === "WON" || recent.status === "LOST") && (
-        <Card className="rounded-3xl p-5 dark:bg-surface-indigo sm:p-6">
+        <Card className="mb-6 rounded-3xl p-5 dark:bg-surface-indigo sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-xs font-black uppercase tracking-wider text-slate-400">Last game</p>
@@ -412,7 +378,7 @@ function Lobby({
           </div>
         </Card>
       </div>
-    </div>
+    </GameLaunch>
   );
 }
 
@@ -673,7 +639,6 @@ export default function WordTrailPage() {
         onStart={startGame}
         onResume={() => home.activeGame && setGame(home.activeGame)}
         onAbandon={() => abandonGame(home.activeGame?.id)}
-        onBack={() => navigate(-1)}
       />
     );
   }

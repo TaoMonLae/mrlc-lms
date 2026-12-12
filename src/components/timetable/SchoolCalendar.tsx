@@ -19,6 +19,8 @@ import { AgendaList, DayAgenda, WeekStrip } from './CalendarAgenda';
 import { CalendarMonth, CompactMonth } from './CalendarMonth';
 import { FilterPanel, MiniMonth } from './CalendarRail';
 import { CalendarTimeGrid } from './CalendarTimeGrid';
+import { MonCalendarDay } from './MonCalendarDay';
+import { PrintableTimetable } from './PrintableTimetable';
 import { metaFor, occurrenceNote, occurrenceTone } from './calendarMeta';
 
 export type CalendarActions = (occurrence: Occurrence, close: () => void) => ReactNode;
@@ -162,7 +164,10 @@ export function SchoolCalendar({
       <>
         <CompactMonth days={days} cursor={cursor} selected={cursor} onSelect={(date) => navigate({ date })} />
         <div className="border-t border-border">
-          <h3 className="bg-muted/40 px-4 py-2 text-sm font-semibold">{formatOccurrenceDate(cursor)}</h3>
+          <div className="flex flex-wrap items-center gap-x-3 bg-muted/40 px-4 py-2">
+            <h3 className="text-sm font-semibold">{formatOccurrenceDate(cursor)}</h3>
+            <MonCalendarDay date={cursor} />
+          </div>
           {selectedDay && <DayAgenda day={selectedDay} describe={(occurrence) => describe(occurrence, true)} onOpen={open} />}
         </div>
       </>
@@ -170,13 +175,20 @@ export function SchoolCalendar({
       <CalendarMonth days={days} cursor={cursor} onOpen={open} onPickDay={pickDay} />
     );
   } else if (shownView === 'list') {
-    body = total === 0 ? <div className="px-6 py-14 text-center">{emptyMessage}</div> : (
-      <AgendaList days={days} describe={(occurrence) => describe(occurrence, true)} onOpen={open} onPickDay={pickDay} />
+    body = (
+      <AgendaList
+        days={days}
+        describe={(occurrence) => describe(occurrence, true)}
+        onOpen={open}
+        onPickDay={pickDay}
+        emptyMessage={total === 0 ? emptyMessage : undefined}
+      />
     );
   } else if (narrow) {
     body = (
       <>
         <WeekStrip days={stripDays} selected={cursor} onSelect={(date) => navigate({ date })} />
+        <div className="border-b border-border px-4 py-1"><MonCalendarDay date={cursor} /></div>
         {selectedDay && (
           <DayAgenda
             day={selectedDay}
@@ -208,7 +220,6 @@ export function SchoolCalendar({
       </aside>
 
       <section className="timetable-print-area min-w-0 overflow-hidden rounded-sm border border-border bg-card print:overflow-visible print:border-0" aria-label="School calendar">
-        <style media="print">{'@page { size: A4 landscape; margin: 10mm; }'}</style>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 py-2.5 print:hidden">
           <Button variant="outline" size="sm" onClick={() => navigate({ date: startOfDay(new Date()) })} disabled={atToday}>Today</Button>
           <div className="flex items-center">
@@ -242,9 +253,10 @@ export function SchoolCalendar({
             </div>
           </div>
         </div>
-        <p className="hidden px-1 pb-3 text-sm print:block"><span className="font-semibold">{printTitle}</span> · {title}{summaryText ? ` · ${summaryText}` : ''}</p>
         {body}
       </section>
+
+      <PrintableTimetable days={days} view={shownView} title={title} printTitle={printTitle} summary={summaryText} loading={loading} error={error} />
 
       <Sheet open={filtersOpen} onOpenChange={setFiltersOpen}>
         <SheetContent side={narrow ? 'bottom' : 'right'} className="max-h-[88dvh] gap-0 rounded-t-lg p-0 sm:rounded-none">

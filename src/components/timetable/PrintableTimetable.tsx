@@ -1,6 +1,7 @@
 import { createPortal } from 'react-dom';
 import { scheduleTypeOf, type CalendarView, type DayBucket, type Occurrence } from '@/src/lib/calendarModel';
 import { timetableEntryTitle, toMinutes } from '@/src/lib/timetable';
+import { MonCalendarDay } from './MonCalendarDay';
 
 function slotKey(item: Occurrence) {
   return item.entry.startTime + '–' + item.entry.endTime;
@@ -75,6 +76,7 @@ export function PrintableTimetable({ days, view, title, printTitle, summary, loa
       <table className="mrlc-print-table">
         <thead><tr><th className="mrlc-print-slot" scope="col">Time</th>{days.map(day => <th key={day.key} scope="col">
           {day.date.toLocaleDateString('en-GB', { weekday: 'long' })}<br />{day.date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}
+          <MonCalendarDay date={day.date} printable />
         </th>)}</tr></thead>
         <tbody>
           {hasHolidays && <tr><th scope="row">All day</th>{days.map(day => <td key={day.key}>{day.holidays.map(item => <PrintItem key={item.key} item={item} />)}</td>)}</tr>}
@@ -85,7 +87,10 @@ export function PrintableTimetable({ days, view, title, printTitle, summary, loa
     ) : (
       <table className="mrlc-print-table">
         <thead><tr><th className="mrlc-print-date-col" scope="col">Date</th><th scope="col">Schedule</th></tr></thead>
-        <tbody>{days.map(day => <tr key={day.key}><th scope="row">{day.date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</th><td>
+        <tbody>{days.map(day => <tr key={day.key}><th scope="row">
+          {day.date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+          <MonCalendarDay date={day.date} printable />
+        </th><td>
           {[...day.holidays, ...day.items].map(item => <PrintItem key={item.key} item={item} showTime />)}
           {!day.holidays.length && !day.items.length && <span className="mrlc-print-empty">—</span>}
         </td></tr>)}</tbody>

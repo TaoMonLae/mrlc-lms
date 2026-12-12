@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { isSameLocalDate, timetableEntryTitle } from '@/src/lib/timetable';
 import { scheduleTypeOf, type DayBucket, type Occurrence } from '@/src/lib/calendarModel';
 import { isStruck, metaFor, occurrenceNote, occurrenceTone, TYPE_META } from './calendarMeta';
+import { MonCalendarDay } from './MonCalendarDay';
 
 type OpenHandler = (occurrence: Occurrence, anchor: HTMLElement) => void;
 
@@ -80,12 +81,13 @@ export function DayAgenda({
 }
 
 export function AgendaList({
-  days, describe, onOpen, onPickDay,
+  days, describe, onOpen, onPickDay, emptyMessage,
 }: {
   days: DayBucket[];
   describe: (occurrence: Occurrence) => string;
   onOpen: OpenHandler;
   onPickDay: (date: Date) => void;
+  emptyMessage?: ReactNode;
 }) {
   const today = new Date();
   return (
@@ -95,21 +97,25 @@ export function AgendaList({
         const count = day.items.filter((occurrence) => !occurrence.closedBy).length + day.holidays.length;
         return (
           <section key={day.key} aria-labelledby={`agenda-${day.key}`} className="border-b border-border last:border-b-0">
-            <h3 id={`agenda-${day.key}`} className="flex items-center gap-2 bg-muted/40 px-4 py-2 text-sm">
-              <button type="button" onClick={() => onPickDay(day.date)} className="rounded-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-ring">
-                {day.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short' })}
-              </button>
+            <div className="flex flex-wrap items-center gap-x-3 bg-muted/40 px-4 py-2 text-sm">
+              <h3 id={`agenda-${day.key}`}>
+                <button type="button" onClick={() => onPickDay(day.date)} className="rounded-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-ring">
+                  {day.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'short' })}
+                </button>
+              </h3>
               {isToday && <span className="rounded-sm bg-primary px-1.5 py-0.5 text-[11px] font-semibold text-primary-foreground">Today</span>}
+              <MonCalendarDay date={day.date} />
               <span className="ml-auto text-xs text-muted-foreground tabular-nums">{count ? `${count} ${count === 1 ? 'item' : 'items'}` : ''}</span>
-            </h3>
-            {count || day.items.length ? (
+            </div>
+            {!emptyMessage && (count || day.items.length ? (
               <DayAgenda day={day} describe={describe} onOpen={onOpen} />
             ) : (
               <p className="px-4 py-3 text-sm text-muted-foreground">Nothing scheduled.</p>
-            )}
+            ))}
           </section>
         );
       })}
+      {emptyMessage && <div className="px-6 py-8 text-center">{emptyMessage}</div>}
     </div>
   );
 }

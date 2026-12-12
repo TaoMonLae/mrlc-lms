@@ -1,10 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { useNavigate } from "react-router";
-import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Trophy, BookOpen, Zap, Users, Settings, RefreshCw } from "lucide-react";
+import { Link } from "react-router";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { ArrowRight, Trophy, BookOpen, Zap, RefreshCw } from "lucide-react";
 import Leaderboard from "./Leaderboard";
 import VocabularyManager from "./VocabularyManager";
 import { fetchOrMock } from "../../../../lib/api";
@@ -32,7 +31,6 @@ const MOCK_LEADERBOARD: LeaderboardEntry[] = [
 ];
 
 export default function GameSelect() {
-  const navigate = useNavigate();
   const [activeTab, setActiveTab] = React.useState<TabType>("games");
   const [timeRange, setTimeRange] = React.useState<"TODAY" | "WEEK" | "MONTH" | "ALL_TIME">("WEEK");
   const [loading, setLoading] = React.useState(false);
@@ -82,135 +80,44 @@ export default function GameSelect() {
     };
   }, [activeTab, refreshLeaderboard]);
 
-  const gameModes = [
-    {
-      id: "classic",
-      title: "Multiplayer Neon Snake",
-      description: "Enter a live 3D neon arena, collect energy, grow longer, and outmaneuver other players.",
-      icon: <Zap className="size-8 text-yellow-500" />,
-      color: "from-cyan-500/10 to-fuchsia-500/10",
-      difficulty: "Multiplayer",
-    },
-    {
-      id: "vocabulary",
-      title: "Vocabulary Snake",
-      description: "Learn while playing! Each food item is a vocabulary word from your dictionary.",
-      icon: <BookOpen className="size-8 text-blue-500" />,
-      color: "from-blue-500/10 to-purple-500/10",
-      difficulty: "Medium",
-      comingSoon: false,
-    },
-    {
-      id: "leaderboard",
-      title: "Class Competition",
-      description: "Compete with classmates! Weekly tournaments and class rankings.",
-      icon: <Users className="size-8 text-green-500" />,
-      color: "from-green-500/10 to-emerald-500/10",
-      difficulty: "Competitive",
-      comingSoon: false,
-    },
-  ];
-
   return (
-    <div className="space-y-6">
-      {/* Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-gray-700">
-        <Button
-          variant={activeTab === "games" ? "default" : "ghost"}
-          onClick={() => setActiveTab("games")}
-          className="rounded-b-none bg-gray-800/50 text-white hover:bg-gray-700/50"
-        >
-          <Zap className="size-4 mr-2" />
-          Game Modes
-        </Button>
-        <Button
-          variant={activeTab === "vocabulary" ? "default" : "ghost"}
-          onClick={() => setActiveTab("vocabulary")}
-          className="rounded-b-none bg-gray-800/50 text-white hover:bg-gray-700/50"
-        >
-          <BookOpen className="size-4 mr-2" />
-          Vocabulary
-        </Button>
-        <Button
-          variant={activeTab === "leaderboard" ? "default" : "ghost"}
-          onClick={() => setActiveTab("leaderboard")}
-          className="rounded-b-none bg-gray-800/50 text-white hover:bg-gray-700/50"
-        >
-          <Trophy className="size-4 mr-2" />
-          Leaderboard
-        </Button>
+    <div className="space-y-5">
+      <div className="gh-filters" role="group" aria-label="Snake sections">
+        <button type="button" aria-pressed={activeTab === "games"} onClick={() => setActiveTab("games")}><Zap size={17} /> Game modes</button>
+        <button type="button" aria-pressed={activeTab === "vocabulary"} onClick={() => setActiveTab("vocabulary")}><BookOpen size={17} /> Vocabulary</button>
+        <button type="button" aria-pressed={activeTab === "leaderboard"} onClick={() => setActiveTab("leaderboard")}><Trophy size={17} /> Leaderboard</button>
       </div>
-
-      {/* Tab Content */}
       {activeTab === "games" && (
-        <div>
-          <h2 className="text-xl font-semibold mb-4 text-white">Choose Game Mode</h2>
-          <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 max-w-6xl mx-auto">
-          {gameModes.map((mode) => (
-            <Card
-              key={mode.id}
-              className={`p-4 bg-gradient-to-br ${mode.color} hover:shadow-lg transition-shadow border border-gray-700/50 shadow-xl`}
-            >
-              <div className="flex flex-col gap-3 h-full">
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2 mb-2">
-                      <div className="p-1.5 rounded-md bg-gray-800/50">
-                        {mode.icon}
-                      </div>
-                      <h3 className="text-lg font-semibold text-white">{mode.title}</h3>
-                    </div>
-                    <p className="text-sm text-gray-300 mb-3 leading-relaxed">
-                      {mode.description}
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs px-2 py-1 rounded-full bg-primary/20 text-white border border-primary/30">
-                        {mode.difficulty}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex-1" />
-
-                <Button
-                  onClick={() => {
-                    if (mode.id === "leaderboard") {
-                      // This card is a shortcut to the leaderboard, not a game.
-                      setActiveTab("leaderboard");
-                    } else if (mode.id === "vocabulary") {
-                      navigate("/games/snake/play?mode=vocabulary");
-                    } else {
-                      navigate("/games/snake/play?mode=classic");
-                    }
-                  }}
-                  disabled={mode.comingSoon}
-                  className="w-full py-3 text-sm font-semibold bg-gray-800/50 text-white border-gray-600 hover:bg-gray-700/50"
-                  size="default"
-                >
-                  {mode.comingSoon
-                    ? "Coming Soon"
-                    : mode.id === "leaderboard"
-                      ? "View Leaderboard"
-                      : "Play Now"}
-                </Button>
-              </div>
-            </Card>
-          ))}
-        </div>
-      </div>
+        <section className="gl-section" aria-labelledby="snake-mode">
+          <h2 id="snake-mode">Choose a mode</h2>
+          <div className="gl-columns">
+            <article className="gl-panel">
+              <Zap size={25} className="text-primary" aria-hidden="true" />
+              <h3 className="mt-3 text-lg font-bold">Multiplayer Neon Snake</h3>
+              <p className="mt-1 text-muted-foreground">Collect energy, grow longer, and outmaneuver other players in a live 3D arena.</p>
+              <Link to="/games/snake/play?mode=classic" className={buttonVariants({ className: "gl-submit mt-4" })}>Play Neon Snake <ArrowRight size={17} /></Link>
+            </article>
+            <article className="gl-panel">
+              <BookOpen size={25} className="text-primary" aria-hidden="true" />
+              <h3 className="mt-3 text-lg font-bold">Vocabulary Snake</h3>
+              <p className="mt-1 text-muted-foreground">Each piece of food is a vocabulary word from your dictionary.</p>
+              <Link to="/games/snake/play?mode=vocabulary" className={buttonVariants({ className: "gl-submit mt-4" })}>Play Vocabulary Snake <ArrowRight size={17} /></Link>
+            </article>
+          </div>
+        </section>
       )}
 
       {activeTab === "vocabulary" && (
-        <VocabularyManager teacherView={true} />
+        <div className="gl-legacy-panel"><VocabularyManager teacherView={true} /></div>
       )}
 
       {activeTab === "leaderboard" && (
-        <div>
+        <div className="gl-legacy-panel">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-xl font-semibold text-white">Class Leaderboard</h2>
             <div className="flex gap-2">
               <Button
+                aria-pressed={boardMode === "CLASSIC"}
                 variant={boardMode === "CLASSIC" ? "default" : "outline"}
                 size="sm"
                 onClick={() => setBoardMode("CLASSIC")}
@@ -218,6 +125,7 @@ export default function GameSelect() {
                 <Zap className="size-4 mr-1" /> Neon
               </Button>
               <Button
+                aria-pressed={boardMode === "VOCABULARY"}
                 variant={boardMode === "VOCABULARY" ? "default" : "outline"}
                 size="sm"
                 onClick={() => setBoardMode("VOCABULARY")}

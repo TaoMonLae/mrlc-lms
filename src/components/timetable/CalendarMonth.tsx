@@ -5,6 +5,7 @@ import {
   holidaySegments, isRunning, laneCount, scheduleTypeOf, SCHEDULE_TYPES, type DayBucket, type Occurrence,
 } from '@/src/lib/calendarModel';
 import { isStruck, metaFor, occurrenceTone, TYPE_META } from './calendarMeta';
+import { MonCalendarDay } from './MonCalendarDay';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const VISIBLE_ITEMS = 3;
@@ -72,6 +73,7 @@ export function CalendarMonth({
                     {day.date.getDate()}
                   </button>
                   {lanes > 0 && <div aria-hidden="true" style={{ height: lanes * 24 - 2 }} />}
+                  <MonCalendarDay date={day.date} />
                   {shown.map((occurrence) => {
                     const Icon = metaFor(occurrence.entry).icon;
                     const title = timetableEntryTitle(occurrence.entry);

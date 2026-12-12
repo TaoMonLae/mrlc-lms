@@ -5,6 +5,7 @@ import {
   holidaySegments, hourWindow, laneCount, layoutOccurrences, type DayBucket, type Occurrence,
 } from '@/src/lib/calendarModel';
 import { isStruck, metaFor, occurrenceNote, occurrenceTone } from './calendarMeta';
+import { MonCalendarDay } from './MonCalendarDay';
 
 const PX_PER_MINUTE = 1.1;
 const GUTTER = '3.5rem';
@@ -38,16 +39,13 @@ export function CalendarTimeGrid({
   const nowTop = nowMinutes >= start * 60 && nowMinutes <= end * 60 ? (nowMinutes - start * 60) * PX_PER_MINUTE : null;
   const segments = holidaySegments(days);
   const lanes = laneCount(segments);
-  const columns = days.map((day, index) => {
-    const weekend = index >= 5 && mode === 'week';
-    return weekend && day.items.length === 0 ? 'minmax(0,0.4fr)' : 'minmax(0,1fr)';
-  }).join(' ');
+  const columns = `repeat(${days.length}, minmax(0, 1fr))`;
   const template = `${GUTTER} ${columns}`;
   const detailed = mode === 'day';
 
   return (
     <div className="overflow-x-auto" role="region" aria-label={mode === 'day' ? 'Day schedule' : 'Week schedule'} tabIndex={-1}>
-      <div className={cn(mode === 'week' && 'min-w-[44rem] print:min-w-0')}>
+      <div className={cn(mode === 'week' && 'min-w-[49rem]')}>
         <div className="grid border-b border-border" style={{ gridTemplateColumns: template }}>
           <div aria-hidden="true" />
           {days.map((day) => {
@@ -66,18 +64,22 @@ export function CalendarTimeGrid({
                 </span>
               </>
             );
-            return mode === 'week' ? (
-              <button
-                key={day.key}
-                type="button"
-                onClick={() => onPickDay(day.date)}
-                className="flex min-w-0 flex-col items-start gap-0.5 border-l border-border px-2 py-1.5 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-                aria-label={`Open ${day.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} in day view`}
-              >
-                {label}
-              </button>
-            ) : (
-              <div key={day.key} className="flex items-center gap-2 border-l border-border px-3 py-2">{label}</div>
+            return (
+              <div key={day.key} className={cn('min-w-0 border-l border-border px-2 py-1.5', detailed && 'flex items-center gap-4')}>
+                {detailed ? (
+                  <div className="flex items-center gap-2">{label}</div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onPickDay(day.date)}
+                    className="flex w-full items-center justify-between rounded-sm hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
+                    aria-label={`Open ${day.date.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })} in day view`}
+                  >
+                    {label}
+                  </button>
+                )}
+                <MonCalendarDay date={day.date} />
+              </div>
             );
           })}
         </div>
