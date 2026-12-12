@@ -1,3 +1,4 @@
+import { QuestionReports } from '@/src/components/games/LanguageQuestReports';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import {
@@ -73,15 +74,17 @@ export default function LanguageQuestManage() {
   const isAdmin = user?.role === 'ADMIN';
   const [courses, setCourses] = useState<ManagedCourse[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
 
   const load = () => {
     setLoading(true);
-    apiGet<ManagedCourse[]>('/api/language-quest/manage/courses')
+    setLoadError('');
+    apiGet<ManagedCourse[]>('/api/language-quest/manage/courses', { timeoutMs: 20000 })
       .then((rows) => setCourses(Array.isArray(rows) ? rows : []))
-      .catch((error: any) => toast.error(error?.message || 'Could not load your courses'))
+      .catch(error => setLoadError(error?.message || 'Could not load your courses'))
       .finally(() => setLoading(false));
   };
 
@@ -156,7 +159,9 @@ export default function LanguageQuestManage() {
         </Button>
       </div>
 
-      {isAdmin && (
+      <QuestionReports />
+
+      {isAdmin && !loading && !loadError && (
         <section className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-4 ${pendingCount ? 'border-amber-300 bg-amber-50 dark:border-amber-500/30 dark:bg-amber-500/10' : 'border-emerald-200 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10'}`}>
           <div className="flex items-center gap-3">
             <div className={`grid h-10 w-10 place-items-center rounded-xl ${pendingCount ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-200' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-200'}`}>
@@ -175,6 +180,12 @@ export default function LanguageQuestManage() {
 
       {loading ? (
         <div className="grid min-h-[320px] place-items-center"><div className="h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-600" /></div>
+      ) : loadError ? (
+        <section className="py-12 text-center">
+          <h2 className="text-xl font-bold">Courses couldn’t load</h2>
+          <p role="alert" className="my-4 text-sm">{loadError}</p>
+          <Button onClick={load}>Try again</Button>
+        </section>
       ) : courses.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 p-12 text-center dark:border-slate-700">
           <BookOpen className="mx-auto h-12 w-12 text-slate-300" />
@@ -200,7 +211,7 @@ export default function LanguageQuestManage() {
                       {course.official && <Badge variant="secondary">Official</Badge>}
                       <Badge variant="outline">{course.category}</Badge>
                     </div>
-                    <h2 className="mt-2 truncate text-lg font-bold text-slate-900 dark:text-white">{course.title}</h2>
+                    <h2 className="mt-2 text-lg [overflow-wrap:anywhere] font-bold text-slate-900 dark:text-white">{course.title}</h2>
                     <p className="text-xs text-slate-400">{course.language}</p>
                   </div>
                 </div>
@@ -212,9 +223,9 @@ export default function LanguageQuestManage() {
                   </div>
                 )}
                 <div className="mt-4 grid grid-cols-3 divide-x divide-slate-200 rounded-xl bg-slate-50 py-3 text-center dark:divide-surface-indigo dark:bg-surface-raised/40">
-                  <div><p className="font-black text-slate-800 dark:text-white">{course.unitCount}</p><p className="text-[10px] uppercase text-slate-400">Units</p></div>
-                  <div><p className="font-black text-slate-800 dark:text-white">{course.lessonCount}</p><p className="text-[10px] uppercase text-slate-400">Lessons</p></div>
-                  <div><p className="font-black text-slate-800 dark:text-white">{course.challengeCount}</p><p className="text-[10px] uppercase text-slate-400">Questions</p></div>
+                  <div><p className="font-black text-slate-800 dark:text-white">{course.unitCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Units</p></div>
+                  <div><p className="font-black text-slate-800 dark:text-white">{course.lessonCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Lessons</p></div>
+                  <div><p className="font-black text-slate-800 dark:text-white">{course.challengeCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Questions</p></div>
                 </div>
 
                 {isAdmin && course.reviewRequired && course.reviewStatus === 'PENDING' && (
@@ -224,6 +235,7 @@ export default function LanguageQuestManage() {
                       <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">Open the course to inspect its lessons, then approve it or send focused feedback.</p>
                     </div>
                     <Textarea
+                      aria-label={`Feedback for ${course.title}`}
                       rows={2}
                       maxLength={1000}
                       value={reviewNotes[course.id] || ''}

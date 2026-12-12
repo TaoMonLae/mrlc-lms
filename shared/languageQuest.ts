@@ -1,3 +1,21 @@
+import { containsHanCharacters, isChineseLanguage } from "./languageQuestLanguage";
+
+export function languageQuestListeningText(challenge: {
+  type: string;
+  question: string;
+  options: readonly { text: string; audioText?: string | null; correct: boolean }[];
+}, language: string): string | undefined {
+  if (challenge.type !== "MINIMAL_PAIR_LISTENING" && challenge.type !== "DICTATION") return;
+  const target = challenge.options.find(option => option.correct);
+  if (!target) return;
+  if (target.audioText?.trim()) return target.audioText.trim();
+  if (challenge.type === "MINIMAL_PAIR_LISTENING" && isChineseLanguage(language)
+    && containsHanCharacters(challenge.question) && !containsHanCharacters(target.text)) {
+    return languageQuestPracticePrompt(challenge.question);
+  }
+  return target.text;
+}
+
 export const LANGUAGE_QUEST_MAX_HEARTS = 5;
 export const LANGUAGE_QUEST_FIRST_CLEAR_POINTS = 10;
 export const LANGUAGE_QUEST_PRACTICE_POINTS = 2;

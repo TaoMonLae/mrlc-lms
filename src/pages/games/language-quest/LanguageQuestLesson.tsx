@@ -1,3 +1,6 @@
+import { useAuth } from '@/src/providers/AuthProvider';
+import { ReportQuestion } from '@/src/components/games/LanguageQuestReports';
+import { cacheQuestShell, readLesson, removeLesson, saveLesson, sameLesson, type AnswerResult, type LessonCheckpoint, type PendingAnswer } from '@/src/lib/languageQuestSessions';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 import confetti from 'canvas-confetti';
@@ -54,20 +57,11 @@ function SoundToggleButton({ soundEnabled, onToggle }: { soundEnabled: boolean; 
       onClick={onToggle}
       aria-label={soundEnabled ? 'Mute lesson sounds' : 'Unmute lesson sounds'}
       title={soundEnabled ? 'Mute sounds' : 'Unmute sounds'}
-      className="text-slate-400 hover:text-slate-600"
+      className="size-11 text-slate-600 hover:text-slate-800 dark:text-slate-300"
     >
       {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
     </Button>
   );
-}
-
-interface AnswerResult {
-  correct: boolean;
-  correctOptionId: string;
-  correctAnswer: string;
-  pointsAwarded: number;
-  profile: LanguageQuestProfile;
-  unlockedRewardIds: string[];
 }
 
 const CHALLENGE_GUIDANCE: Partial<Record<LanguageQuestChallenge['type'], { title: string; description: string }>> = {
@@ -137,10 +131,68 @@ async function lessonAnswerMatches(answer: string, modelText: string): Promise<b
   return languageQuestAnswerMatches(answer, modelText);
 }
 
-export default function LanguageQuestLesson() {
+interface TeacherPreview {
+  draft: { title: string; language: string; accentColor: string; lesson: unknown };
+  exit: () => void;
+}
+
+const previewEndpoint = '/api/language-quest/manage/preview';
+
+export default function LanguageQuestLesson({ teacherPreview }: { teacherPreview?: TeacherPreview }) {
+  const { user } = useAuth();
+  const route = useParams<{ lessonId: string }>();
+  const lessonId = teacherPreview ? 'preview' : route.lessonId;
+  if (!lessonId || !user) return null;
+  return <>
+    {teacherPreview && (
+      <aside className="mx-auto flex max-w-3xl flex-wrap items-center justify-between gap-2 border-b py-3 text-sm">
+        <p><strong>Learner preview</strong> · XP, hearts and progress stay unchanged.</p>
+        <Button variant="outline" onClick={teacherPreview.exit}>Back to editor</Button>
+      </aside>
+    )}
+    <LessonPlayer key={user.id + ':' + lessonId} userId={user.id} lessonId={lessonId} teacherPreview={teacherPreview} />
+  </>;
+}
+
+function LessonPlayer({ teacherPreview, userId, lessonId }: { teacherPreview?: TeacherPreview; userId: string; lessonId: string }) {
+  const [pending, setPending] = useState<PendingAnswer[]>([]);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [syncError, setSyncError] = useState('');
+  const [storageFailed, setStorageFailed] = useState(false);
+  const [resumed, setResumed] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [previewDraft] = useState(teacherPreview?.draft);
+  const loadLesson = async (signal?: AbortSignal, replay = false) => {
+    if (previewDraft) return apiSend<LanguageQuestLessonPayload>(previewEndpoint, 'POST', previewDraft, { signal });
+    const cached = readLesson(userId, lessonId);
+    if (cached && !navigator.onLine) return cached.lesson;
+    try {
+      return await apiGet<LanguageQuestLessonPayload>('/api/language-quest/lessons/' + lessonId, { signal, timeoutMs: 15000 });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (error instanceof ApiError && error.status < 500) {
+        if ([403, 404].includes(error.status)) removeLesson(userId, lessonId);
+        throw error;
+      }
+      if (!cached || replay) throw error;
+      setOnline(false);
+      return cached.lesson;
+    }
+  };
+
+  useEffect(() => {
+    const reconnect = () => { setOnline(true); setSyncError(''); };
+    const disconnect = () => setOnline(false);
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', disconnect);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('offline', disconnect);
+    };
+  }, []);
   const { explanationLanguage, lq } = useLanguageQuestSupport();
   const { soundEnabled, setSoundEnabled, reducedMotion, voiceProvider } = useLanguageQuestPreferences();
-  const { lessonId } = useParams<{ lessonId: string }>();
   const [lesson, setLesson] = useState<LanguageQuestLessonPayload | null>(null);
   const [quizChallenges, setQuizChallenges] = useState<LanguageQuestChallenge[]>([]);
   const [loading, setLoading] = useState(true);
@@ -151,6 +203,8 @@ export default function LanguageQuestLesson() {
   const [dictationAnswer, setDictationAnswer] = useState('');
   const [answer, setAnswer] = useState<AnswerResult | null>(null);
   const [checking, setChecking] = useState(false);
+  const [missedAnswers, setMissedAnswers] = useState<Record<string, string>>({});
+  const [replaying, setReplaying] = useState(false);
   const [sessionPoints, setSessionPoints] = useState(0);
   const [profile, setProfile] = useState<LanguageQuestProfile | null>(null);
   const [phase, setPhase] = useState<'concept' | 'learn' | 'vocabulary' | 'spelling' | 'sentence' | 'quiz'>('learn');
@@ -180,40 +234,26 @@ export default function LanguageQuestLesson() {
   };
 
   useEffect(() => {
-    if (!lessonId) return;
     const controller = new AbortController();
     setLoading(true);
-    setLesson(null);
-    setPreviewLoading(true);
-    setPreview(null);
-    setPhase('learn');
-    setPreviewIndex(0);
-    setVocabularyIndex(0);
-    setVocabularySelectedText(null);
-    setVocabularyFeedback(null);
-    setIndex(0);
-    setQuizChallenges([]);
-    setSelectedId(null);
-    setOrderedIds([]);
-    setMatchedPairs([]);
-    setDictationAnswer('');
-    setAnswer(null);
-    setSessionPoints(0);
-    setCombo(0);
-    setSentenceIndex(0);
-    setSentenceInput('');
-    setSentenceFeedback(null);
-    setSpellingIndex(0);
-    setSpellingInput('');
-    setSpellingFeedback(null);
-    setUnlockedRewardId(null);
-    setRewardRevealOpen(false);
-    setHintRevealed(false);
-    speechSessionRef.current?.stop();
-    setListening(false);
-
-    apiGet<LanguageQuestLessonPayload>(`/api/language-quest/lessons/${lessonId}`, { signal: controller.signal })
+    setLoadError('');
+    loadLesson(controller.signal)
       .then((payload) => {
+        if (controller.signal.aborted) return;
+        if (!previewDraft && navigator.onLine) {
+          cacheQuestShell();
+          void import('./LanguageQuestHome').then(cacheQuestShell).catch(() => {});
+        }
+        const saved = previewDraft ? null : readLesson(userId, lessonId);
+        const valid = saved && sameLesson(saved.lesson, payload);
+        const checkpoint = valid ? saved.checkpoint : null;
+        if (saved?.checkpoint && !valid) toast.info('This lesson changed. Starting the updated version. Previous unsent answers cannot be graded.');
+        if (checkpoint) {
+          const order = new Map(saved!.lesson.challenges.flatMap(item => item.options.map((option, i) => [option.id, i] as const)));
+          payload.challenges = payload.challenges.map(item => ({
+            ...item, options: [...item.options].sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)),
+          }));
+        }
         setLesson(payload);
         setQuizChallenges(payload.challenges);
         setProfile(payload.profile);
@@ -225,9 +265,33 @@ export default function LanguageQuestLesson() {
           cards: payload.cards,
         });
         setPreviewLoading(false);
-        // A concept intro always comes first, regardless of course type --
-        // once the learner continues past it, they fall into whichever flow
-        // the course normally uses (study cards, or straight to the quiz).
+        if (checkpoint) {
+          setResumed(true);
+          const questions = new Map(payload.challenges.map(item => [item.id, item]));
+          setQuizChallenges(checkpoint.queue.map(id => questions.get(id)!));
+          setPhase(checkpoint.phase);
+          setPreviewIndex(checkpoint.previewIndex);
+          setVocabularyIndex(checkpoint.vocabularyIndex);
+          setVocabularySelectedText(checkpoint.vocabularySelectedText);
+          setVocabularyFeedback(checkpoint.vocabularyFeedback);
+          setSentenceIndex(checkpoint.sentenceIndex);
+          setSentenceInput(checkpoint.sentenceInput);
+          setSentenceFeedback(checkpoint.sentenceFeedback);
+          setSpellingIndex(checkpoint.spellingIndex);
+          setSpellingInput(checkpoint.spellingInput);
+          setSpellingFeedback(checkpoint.spellingFeedback);
+          setPending(checkpoint.pending);
+          setIndex(checkpoint.index);
+          setSelectedId(checkpoint.selectedId);
+          setOrderedIds(checkpoint.orderedIds);
+          setMatchedPairs(checkpoint.matchedPairs);
+          setDictationAnswer(checkpoint.dictationAnswer);
+          setAnswer(checkpoint.answer);
+          setSessionPoints(checkpoint.sessionPoints);
+          setCombo(checkpoint.combo);
+          setMissedAnswers(checkpoint.missedAnswers);
+          return;
+        }
         if (payload.conceptIntro) setPhase('concept');
         else if (!languageQuestCourseUsesStudyCards(payload.course.language)) setPhase('quiz');
       })
@@ -235,7 +299,7 @@ export default function LanguageQuestLesson() {
         if (error?.name !== 'AbortError') {
           setPreview(null);
           setPreviewLoading(false);
-          toast.error(error?.message || 'Could not load the lesson');
+          setLoadError(error?.message || 'Could not load the lesson');
         }
       })
       .finally(() => {
@@ -247,7 +311,7 @@ export default function LanguageQuestLesson() {
       cancelLanguageQuestVoice();
       speechSessionRef.current?.stop();
     };
-  }, [lessonId]);
+  }, [lessonId, userId, retry, previewDraft]);
 
   // Nothing to teach (or the preview failed to load) — go straight to the quiz.
   useEffect(() => {
@@ -260,7 +324,56 @@ export default function LanguageQuestLesson() {
   const progressPercent = quizChallenges.length
     ? Math.round((Math.min(index, quizChallenges.length) / quizChallenges.length) * 100)
     : 0;
-  const finished = Boolean(lesson && quizChallenges.length > 0 && index >= quizChallenges.length);
+  const syncing = Boolean(online && pending.length && !syncError);
+  const endOfQueue = Boolean(lesson && quizChallenges.length && index >= quizChallenges.length);
+  const finished = endOfQueue && !pending.length;
+  const checkpoint = useMemo<LessonCheckpoint>(() => ({
+    phase, previewIndex, vocabularyIndex, vocabularySelectedText, vocabularyFeedback,
+    sentenceIndex, sentenceInput, sentenceFeedback, spellingIndex, spellingInput, spellingFeedback,
+    pending, index, selectedId, orderedIds, matchedPairs, dictationAnswer, answer, sessionPoints,
+    combo, missedAnswers, queue: quizChallenges.map(item => item.id),
+  }), [phase, previewIndex, vocabularyIndex, vocabularySelectedText, vocabularyFeedback,
+    sentenceIndex, sentenceInput, sentenceFeedback, spellingIndex, spellingInput, spellingFeedback,
+    pending, index, selectedId, orderedIds, matchedPairs, dictationAnswer, answer, sessionPoints,
+    combo, missedAnswers, quizChallenges]);
+
+  useEffect(() => {
+    if (!lesson || previewDraft || loading || !profile) return;
+    setStorageFailed(!saveLesson(userId, { ...lesson, profile }, finished ? null : checkpoint));
+  }, [lesson, previewDraft, loading, profile, finished, checkpoint, userId]);
+
+  useEffect(() => {
+    if (!syncing || !lesson || previewDraft || loading) return;
+    const item = pending[0];
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      setSyncError('Checking this answer took too long. Please retry.');
+    }, 20000);
+    apiSend<AnswerResult>('/api/language-quest/challenges/' + item.challengeId + '/answer', 'POST', {
+      ...item.body, requestId: item.requestId, revision: lesson.revision,
+    }, { signal: controller.signal }).then(result => {
+      if (controller.signal.aborted) return;
+      setProfile(result.profile);
+      setSessionPoints(points => points + result.pointsAwarded);
+      if (!result.correct) {
+        const missed = lesson.challenges.find(question => question.id === item.challengeId);
+        if (missed) setQuizChallenges(queue => [...queue, missed]);
+        setMissedAnswers(previous => ({ ...previous, [item.challengeId]: result.correctAnswer }));
+        setCombo(0);
+      }
+      setPending(queue => queue.slice(1));
+    }).catch(error => {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiError && error.data?.profile) setProfile(error.data.profile);
+      setSyncError(error?.message || 'Reconnect to check your saved answers.');
+    });
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [syncing, pending, lesson, previewDraft, loading]);
+
   const cards = preview?.cards ?? [];
   const card = cards[previewIndex];
   const practiceCards = useMemo(
@@ -507,6 +620,8 @@ export default function LanguageQuestLesson() {
   const isReorder = challenge?.type === 'REORDER';
   const isMatching = challenge?.type === 'MATCHING';
   const isDictation = challenge?.type === 'DICTATION';
+  const isListening = challenge?.type === 'MINIMAL_PAIR_LISTENING';
+  const answerLocked = Boolean(answer) || checking;
   const canCheck = isReorder
     ? orderedIds.length === (challenge?.options.length ?? -1)
     : isMatching
@@ -516,7 +631,7 @@ export default function LanguageQuestLesson() {
         : Boolean(selectedId);
 
   const checkAnswer = async () => {
-    if (!challenge || !canCheck || checking || answer) return;
+    if (!challenge || !canCheck || checking || answer || syncing || syncError) return;
     setChecking(true);
     try {
       const body = isReorder
@@ -526,11 +641,45 @@ export default function LanguageQuestLesson() {
           : isDictation
             ? { typedAnswer: dictationAnswer }
             : { optionId: selectedId };
-      const result = await apiSend<AnswerResult>(
-        `/api/language-quest/challenges/${challenge.id}/answer`,
-        'POST',
-        body,
-      );
+      const requestId = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(18)), byte => byte.toString(16).padStart(2, '0')).join('');
+      const next: LessonCheckpoint = {
+        ...checkpoint, pending: [...pending, { requestId, challengeId: challenge.id, body }],
+        index: index + 1, selectedId: null, orderedIds: [], matchedPairs: [], dictationAnswer: '',
+      };
+      const persisted = !previewDraft && lesson && profile && saveLesson(userId, { ...lesson, profile }, next);
+      const deferAnswer = () => {
+        if (!persisted) {
+          setStorageFailed(true);
+          toast.error('Free up storage or reconnect to check this answer.');
+          return;
+        }
+        setPending(next.pending);
+        setIndex(next.index);
+        setSelectedId(null);
+        setOrderedIds([]);
+        setMatchedPairs([]);
+        setDictationAnswer('');
+      };
+      if (!online && !previewDraft) {
+        deferAnswer();
+        return;
+      }
+      let result: AnswerResult;
+      try {
+        result = previewDraft
+          ? await apiSend<AnswerResult>(previewEndpoint, 'POST', { ...previewDraft, challengeId: challenge.id, answer: body })
+          : await apiSend<AnswerResult>('/api/language-quest/challenges/' + challenge.id + '/answer', 'POST', {
+              ...body, requestId, revision: lesson?.revision,
+            });
+      } catch (error) {
+        if (previewDraft || !(error instanceof TypeError)) {
+          if (persisted && lesson && profile) saveLesson(userId, { ...lesson, profile }, checkpoint);
+          throw error;
+        }
+        setOnline(false);
+        deferAnswer();
+        return;
+      }
       setAnswer(result);
       setProfile(result.profile);
       if (result.correct) {
@@ -566,7 +715,10 @@ export default function LanguageQuestLesson() {
 
   const continueLesson = () => {
     if (!answer) return;
+    cancelLanguageQuestVoice();
+    setHintRevealed(false);
     if (!answer.correct) {
+      setMissedAnswers(current => ({ ...current, [challenge.id]: answer.correctAnswer }));
       setQuizChallenges((current) => requeueMissedLanguageQuestChallenge(current, index));
     }
     setIndex((current) => current + 1);
@@ -584,16 +736,22 @@ export default function LanguageQuestLesson() {
   // That stale state feeds `outOfHearts` below and can misjudge whether a replay
   // should be allowed, diverging from the server's authoritative state.
   const practiseAgain = async () => {
-    if (!lessonId) return;
+    if (!lessonId || replaying) return;
+    setReplaying(true);
     try {
-      const payload = await apiGet<LanguageQuestLessonPayload>(`/api/language-quest/lessons/${lessonId}`);
+      const payload = await loadLesson(undefined, true);
+      setResumed(false);
+      setPreview(payload);
+      setPhase(payload.conceptIntro ? 'concept' : languageQuestCourseUsesStudyCards(payload.course.language) && payload.cards.length ? 'learn' : 'quiz');
       setLesson(payload);
       setQuizChallenges(payload.challenges);
       setProfile(payload.profile);
     } catch (error: any) {
       toast.error(error?.message || 'Could not refresh the lesson');
+      return;
+    } finally {
+      setReplaying(false);
     }
-    setPhase(usesStudyCards ? 'learn' : 'quiz');
     setPreviewIndex(0);
     setVocabularyIndex(0);
     setVocabularySelectedText(null);
@@ -606,6 +764,7 @@ export default function LanguageQuestLesson() {
     setSentenceFeedback(null);
     setIndex(0);
     setSessionPoints(0);
+    setMissedAnswers({});
     setSelectedId(null);
     setOrderedIds([]);
     setMatchedPairs([]);
@@ -630,8 +789,10 @@ export default function LanguageQuestLesson() {
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       const target = event.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName)) return;
-      if (loading || !lesson) return;
+      if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+      if (target?.closest('input, textarea, select, [contenteditable], [role="dialog"], [role="menu"]')) return;
+      if (target?.closest('button, a, summary, [role="button"]') && ['Enter', ' '].includes(event.key)) return;
+      if (loading || !lesson || checking || rewardRevealOpen || syncing || syncError) return;
 
       if (phase === 'concept') {
         if (event.key === 'Enter' || event.key === 'ArrowRight') {
@@ -686,7 +847,7 @@ export default function LanguageQuestLesson() {
         return;
       }
 
-      if (phase === 'quiz' && challenge && !finished && !outOfHearts) {
+      if (phase === 'quiz' && challenge && !finished && (!outOfHearts || answer)) {
         // REORDER/MATCHING/DICTATION have no single "option N" to jump to
         // with a letter/number key -- they're answered by tapping tiles or
         // typing below -- but Enter to check/continue still makes sense once
@@ -711,7 +872,7 @@ export default function LanguageQuestLesson() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, loading, lesson, previewIndex, cards.length, card, vocabularyQuestion, vocabularyFeedback, vocabularySelectedText, challenge, answer, selectedId, orderedIds, matchedPairs, dictationAnswer, canCheck, finished, outOfHearts, optionLetters, checking, sentenceFeedback, sentenceInput, sentenceCard, sentenceCards.length, sentenceIndex, spellingCard]);
+  }, [phase, online, syncing, syncError, checkpoint, loading, lesson, rewardRevealOpen, previewIndex, cards.length, card, vocabularyQuestion, vocabularyFeedback, vocabularySelectedText, challenge, answer, selectedId, orderedIds, matchedPairs, dictationAnswer, canCheck, finished, outOfHearts, optionLetters, checking, sentenceFeedback, sentenceInput, sentenceCard, sentenceCards.length, sentenceIndex, spellingCard]);
 
   if (loading) {
     return <div className="grid min-h-[520px] place-items-center"><div className="h-11 w-11 animate-spin rounded-full border-4 border-violet-200 border-t-violet-600" /></div>;
@@ -720,19 +881,42 @@ export default function LanguageQuestLesson() {
   if (!lesson) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center dark:border-surface-raised dark:bg-surface-indigo">
-        <p className="font-semibold text-slate-900 dark:text-white">This lesson is unavailable.</p>
-        <Button className="mt-4" variant="outline" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to Learning Quest</Button>
+        <p className="font-semibold text-slate-900 dark:text-white">{loadError || 'This lesson is unavailable.'}</p>
+        <Button className="mt-4 mr-2" onClick={() => setRetry(n => n + 1)}>Try again</Button>
+        {!teacherPreview && <Button className="mt-4" variant="outline" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to Learning Quest</Button>}
       </div>
     );
+  }
+
+  const exitButton = teacherPreview
+    ? <Button variant="ghost" size="icon" aria-label="Exit preview" onClick={teacherPreview.exit}><ArrowLeft /></Button>
+    : <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={online ? '/games/language-quest/courses/' + lesson.course.id : '/games/language-quest'} />} nativeButton={false}><ArrowLeft /></Button>;
+  const saveStatus = teacherPreview ? null : (
+    <div className="flex flex-wrap items-center justify-between gap-2 py-1 text-sm font-medium text-slate-600 dark:text-slate-300">
+      <span role="status">{storageFailed ? 'Device storage unavailable. Reconnect to keep progress.' : online ?
+        (resumed ? 'Resumed on this device' : 'Saved on this device') :
+        'Offline · ' + pending.length + ' waiting to sync. Audio may need internet.'}</span>
+      {!online && <Button variant="outline" onClick={() => { setOnline(true); setSyncError(''); }}>Reconnect</Button>}
+    </div>
+  );
+
+  if (syncing || syncError || (endOfQueue && pending.length)) {
+    return <section className="mx-auto max-w-xl space-y-4 py-12 text-center">
+      <h1 className="text-2xl font-black">{syncing ? 'Checking saved answers' : 'Answers saved on this device'}</h1>
+      <p role="status">{pending.length} waiting to sync. Missed questions will return for practice.</p>
+      {syncError && <p role="alert">{syncError}</p>}
+      {!syncing && <Button onClick={() => { setOnline(true); setSyncError(''); }}>Retry sync</Button>}
+      {profile?.hearts === 0 && <Link className="block underline" to={'/games/language-quest/heart-refill?resume=' + lesson.id}>Refill hearts</Link>}
+      <Link className="block underline" to="/games/language-quest">Back to Learning Quest</Link>
+    </section>;
   }
 
   if (phase === 'concept') {
     return (
       <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+        {saveStatus}
         <header className="flex items-center gap-3 py-2 sm:gap-5">
-          <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
+          {exitButton}
           <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
           <div className="flex-1" />
           <Button variant="ghost" size="sm" className="text-slate-400 hover:text-slate-600" onClick={startFromConcept}>Skip to practice</Button>
@@ -755,10 +939,9 @@ export default function LanguageQuestLesson() {
     const learnProgress = cards.length ? Math.round((previewIndex / cards.length) * 100) : 0;
     return (
       <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+        {saveStatus}
         <header className="flex items-center gap-3 py-2 sm:gap-5">
-          <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
+          {exitButton}
           <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
           <Progress value={learnProgress} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-sky-500" />
           <Button variant="ghost" size="sm" className="text-slate-400 hover:text-slate-600" onClick={startPractice}>Skip learning</Button>
@@ -862,10 +1045,9 @@ export default function LanguageQuestLesson() {
 
     return (
       <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+        {saveStatus}
         <header className="flex items-center gap-3 py-2 sm:gap-5">
-          <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
+          {exitButton}
           <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
           <Progress value={vocabularyProgress} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-violet-600" />
           <span className="text-xs font-bold text-slate-500">
@@ -922,7 +1104,7 @@ export default function LanguageQuestLesson() {
                     type="button"
                     disabled={Boolean(vocabularyFeedback)}
                     onClick={() => setVocabularySelectedText(option.text)}
-                    className={`group flex min-h-24 w-full items-center gap-4 rounded-2xl border-2 p-4 text-left transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14' : ''} ${
+                    className={`group flex min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
                       isCorrect
                         ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
                         : isWrongSelection
@@ -943,7 +1125,7 @@ export default function LanguageQuestLesson() {
                   {option.audioText && (
                     <button
                       type="button"
-                      className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-violet-600 dark:hover:bg-surface-raised"
+                      className="absolute right-2 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-violet-600 dark:hover:bg-surface-raised"
                       onClick={() => speak(option.audioText || option.text, lesson.course.language)}
                       aria-label={`Listen to ${option.text}`}
                     >
@@ -1003,10 +1185,9 @@ export default function LanguageQuestLesson() {
     const spellingProgress = Math.round((spellingIndex / spellingCards.length) * 100);
     return (
       <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+        {saveStatus}
         <header className="flex items-center gap-3 py-2 sm:gap-5">
-          <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
+          {exitButton}
           <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
           <Progress value={spellingProgress} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-amber-500" />
           <span className="text-xs font-bold text-slate-500">{spellingIndex + 1}/{spellingCards.length}</span>
@@ -1131,10 +1312,9 @@ export default function LanguageQuestLesson() {
     const sentenceProgress = Math.round((sentenceIndex / sentenceCards.length) * 100);
     return (
       <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+        {saveStatus}
         <header className="flex items-center gap-3 py-2 sm:gap-5">
-          <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-            <ArrowLeft className="h-5 w-5" />
-          </Button>
+          {exitButton}
           <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
           <Progress value={sentenceProgress} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-fuchsia-600" />
           <span className="text-xs font-bold text-slate-500">{sentenceIndex + 1}/{sentenceCards.length}</span>
@@ -1236,6 +1416,7 @@ export default function LanguageQuestLesson() {
   }
 
   if (finished) {
+    const missed = lesson.challenges.filter(item => item.id in missedAnswers);
     return (
       <div className="mx-auto flex min-h-[560px] max-w-2xl flex-col items-center justify-center py-8 text-center">
         <div className={`relative grid h-28 w-28 place-items-center rounded-full border-[5px] border-[#e7ad00] bg-[#ffc800] text-[#795600] shadow-[0_8px_0_#d79f00] ${reducedMotion ? '' : 'lq-cheer'}`}>
@@ -1244,49 +1425,68 @@ export default function LanguageQuestLesson() {
             <LanguageQuestCompanion rewards={profile?.rewards} reaction="correct" reducedMotion={reducedMotion} size="sm" />
           </div>
         </div>
-        <p className="mt-8 text-[11px] font-black uppercase tracking-[0.18em] text-[#58a700]">Path updated</p>
-        <h1 className="mt-2 text-3xl font-black tracking-[-0.035em] text-slate-900 dark:text-white sm:text-4xl">Lesson complete!</h1>
-        <p className="mt-3 max-w-md text-sm leading-6 text-slate-500 dark:text-slate-300">You finished <strong className="text-slate-800 dark:text-white">{lesson.title}</strong>. Your next step is ready on the course path.</p>
-        <div className="mt-8 grid w-full grid-cols-1 gap-3 min-[440px]:grid-cols-3">
-          <div className="rounded-2xl border-2 border-[#ffe172] bg-[#fff9df] p-4 shadow-[0_4px_0_#ffe172] dark:border-amber-500/30 dark:bg-amber-500/10 dark:shadow-[0_4px_0_#854d0e]">
+        <h1 className="mt-8 text-3xl font-black tracking-[-0.035em] text-slate-900 dark:text-white sm:text-4xl">{teacherPreview ? 'Preview complete' : 'Lesson complete!'}</h1>
+        <p className="mt-3 max-w-md text-sm leading-6 text-slate-500 dark:text-slate-300">You finished <strong className="text-slate-800 dark:text-white">{lesson.title}</strong>. {teacherPreview ? 'No progress was recorded.' : 'Your next step is ready on the course path.'}</p>
+        <div className="mt-8 grid w-full grid-cols-3 gap-2 sm:gap-3">
+          <div className="rounded-2xl border-2 border-[#ffe172] bg-[#fff9df] px-1 py-3 sm:p-4 shadow-[0_4px_0_#ffe172] dark:border-amber-500/30 dark:bg-amber-500/10 dark:shadow-[0_4px_0_#854d0e]">
             <Star className="mx-auto h-6 w-6 fill-amber-500 text-amber-500" />
-            <p className="mt-2 text-2xl font-black text-[#b77900] dark:text-amber-300">+{sessionPoints}</p>
-            <p className="text-[10px] font-black uppercase tracking-[0.12em] text-[#b77900]/70">XP earned</p>
+            <p className="mt-2 text-2xl font-black text-amber-800 dark:text-amber-300">+{sessionPoints}</p>
+            <p className="text-xs font-bold text-amber-900 dark:text-amber-200">XP earned</p>
           </div>
-          <div className="rounded-2xl border-2 border-[#84d8ff] bg-[#eefaff] p-4 shadow-[0_4px_0_#84d8ff] dark:border-sky-500/30 dark:bg-sky-500/10 dark:shadow-[0_4px_0_#075985]">
+          <div className="rounded-2xl border-2 border-[#84d8ff] bg-[#eefaff] px-1 py-3 sm:p-4 shadow-[0_4px_0_#84d8ff] dark:border-sky-500/30 dark:bg-sky-500/10 dark:shadow-[0_4px_0_#075985]">
             <BookA className="mx-auto h-6 w-6 text-[#1899d6]" />
-            <p className="mt-2 text-2xl font-black text-[#1899d6] dark:text-sky-300">{isSubjectCourse ? quizChallenges.length : practiceCards.length}</p>
-            <p className="text-[10px] font-black uppercase tracking-[0.12em] text-[#1899d6]/70">{isMathematics ? 'Problems' : isSubjectCourse ? 'Questions' : 'Words learned'}</p>
+            <p className="mt-2 text-2xl font-black text-sky-800 dark:text-sky-300">{isSubjectCourse || !practiceCards.length ? lesson.challenges.length : practiceCards.length}</p>
+            <p className="text-xs font-bold text-sky-900 dark:text-sky-200">{isMathematics ? 'Problems' : isSubjectCourse || !practiceCards.length ? 'Questions' : 'Words practised'}</p>
           </div>
-          <div className="rounded-2xl border-2 border-[#ffb27a] bg-[#fff2e8] p-4 shadow-[0_4px_0_#ffb27a] dark:border-orange-500/30 dark:bg-orange-500/10 dark:shadow-[0_4px_0_#9a3412]">
+          <div className="rounded-2xl border-2 border-[#ffb27a] bg-[#fff2e8] px-1 py-3 sm:p-4 shadow-[0_4px_0_#ffb27a] dark:border-orange-500/30 dark:bg-orange-500/10 dark:shadow-[0_4px_0_#9a3412]">
             <Flame className={`mx-auto h-6 w-6 fill-orange-500 text-orange-500 ${reducedMotion ? '' : 'animate-pulse'}`} />
             <p className="mt-2 text-2xl font-black text-orange-700 dark:text-orange-300">{profile?.currentStreak ?? 0}</p>
-            <p className="text-[10px] font-black uppercase tracking-[0.12em] text-orange-700/70">Day streak</p>
+            <p className="text-xs font-bold text-orange-900 dark:text-orange-200">Day streak</p>
           </div>
         </div>
+        {missed.length > 0 && (
+          <details className="mt-6 w-full text-left text-slate-900 dark:text-white">
+            <summary className="cursor-pointer py-3 font-bold text-blue-800 dark:text-sky-300">
+              Review missed questions ({missed.length})
+            </summary>
+            <ol className="divide-y divide-slate-200 dark:divide-slate-700">
+              {missed.map(item => (
+                <li key={item.id} className="space-y-2 py-4 [overflow-wrap:anywhere]">
+                  <LanguageQuestQuestionText language={lesson.course.language} text={item.question} headingLevel={2} compact className="font-semibold" />
+                  <p className="text-emerald-800 dark:text-emerald-300">
+                    <span className="font-bold">Correct answer · </span>
+                    <LanguageQuestContentText language={lesson.course.language} text={missedAnswers[item.id]} />
+                  </p>
+                  {item.explanation && <LanguageQuestContentText className="block text-sm leading-6" language={lesson.course.language} text={item.explanation} />}
+                </li>
+              ))}
+            </ol>
+          </details>
+        )}
         {profile?.rewards && (
           <div className="mt-5 w-full border-y-2 border-slate-100 px-1 py-4 text-left dark:border-slate-800">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#58a700]">Quest level</p>
+                <p className="text-xs font-bold text-green-800 dark:text-green-300">Quest level</p>
                 <p className="mt-1 font-black text-slate-900 dark:text-white">Level {profile.rewards.level} • {profile.rewards.title}</p>
               </div>
-              <span className="rounded-xl bg-[#f2ffe8] px-3 py-2 text-sm font-black text-[#58a700] dark:bg-[#58cc02]/10 dark:text-[#a5ed6f]">{profile.rewards.xp} XP</span>
+              <span className="rounded-xl bg-[#f2ffe8] px-3 py-2 text-sm font-black text-green-800 dark:bg-[#58cc02]/10 dark:text-[#a5ed6f]">{profile.rewards.xp} XP</span>
             </div>
           </div>
         )}
         <div className="mt-8 flex w-full flex-col-reverse gap-3 sm:flex-row">
-          {usesStudyCards && (
+          {usesStudyCards && !teacherPreview && (
             <Button variant="outline" className="min-h-12 flex-1 rounded-xl border-2 border-[#84d8ff] text-[#1899d6] shadow-[0_3px_0_#84d8ff]" render={<Link to={`/games/language-quest/words?courseId=${lesson.course.id}`} />} nativeButton={false}>
               <BookA className="mr-2 h-4 w-4" /> Learned words
             </Button>
           )}
-          <Button variant="outline" className="min-h-12 flex-1 rounded-xl border-2 border-slate-200 shadow-[0_3px_0_#e5e5e5] dark:border-slate-700 dark:shadow-[0_3px_0_#334155]" onClick={practiseAgain}>
-            Practise again
+          <Button variant="outline" className="min-h-12 flex-1 rounded-xl border-2 border-slate-200 shadow-[0_3px_0_#e5e5e5] dark:border-slate-700 dark:shadow-[0_3px_0_#334155]" onClick={practiseAgain} disabled={replaying}>
+            {replaying ? 'Loading…' : 'Practise again'}
           </Button>
-          <Link to={`/games/language-quest/courses/${lesson.course.id}`} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border-2 border-[#46a302] bg-[#58cc02] px-5 text-sm font-black text-white shadow-[0_4px_0_#46a302] outline-none transition-[transform,box-shadow] hover:-translate-y-0.5 hover:shadow-[0_5px_0_#46a302] active:translate-y-[3px] active:shadow-[0_1px_0_#46a302] focus-visible:ring-4 focus-visible:ring-[#58cc02]/25">
+          {teacherPreview ? <Button onClick={teacherPreview.exit}>Finish preview</Button> :
+          <Link to={`/games/language-quest/courses/${lesson.course.id}`} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border-2 border-[#46a302] bg-[#58cc02] px-5 text-sm font-black text-green-950 shadow-[0_4px_0_#46a302] outline-none transition-[transform,box-shadow] hover:-translate-y-0.5 hover:shadow-[0_5px_0_#46a302] active:translate-y-[3px] active:shadow-[0_1px_0_#46a302] focus-visible:ring-4 focus-visible:ring-[#58cc02]/25">
             Continue the path <ChevronRight className="h-4 w-4" />
-          </Link>
+          </Link>}
         </div>
       </div>
     );
@@ -1294,7 +1494,7 @@ export default function LanguageQuestLesson() {
 
   if (!challenge) return null;
 
-  if (outOfHearts) {
+  if (outOfHearts && !answer) {
     return (
       <div className="mx-auto flex min-h-[560px] max-w-2xl flex-col items-center justify-center text-center">
         <div className="grid h-24 w-24 place-items-center rounded-full bg-rose-100 text-rose-500 dark:bg-rose-500/10">
@@ -1305,7 +1505,7 @@ export default function LanguageQuestLesson() {
           {lq('outOfHeartsHelp')}
         </p>
         <div className="mt-7 w-full">
-          <Button className="mb-3 w-full bg-rose-600 text-white hover:bg-rose-700" render={<Link to="/games/language-quest/heart-refill" />} nativeButton={false}>
+          <Button className="mb-3 w-full bg-rose-600 text-white hover:bg-rose-700" render={<Link to={'/games/language-quest/heart-refill?resume=' + lesson.id} />} nativeButton={false}>
             <Heart className="mr-2 h-4 w-4 fill-current" /> Take a Heart Refill Quiz
           </Button>
           <Link to={`/games/language-quest/courses/${lesson.course.id}`} className="lq-btn-outline w-full">
@@ -1319,12 +1519,11 @@ export default function LanguageQuestLesson() {
   return (
     <>
     <div className="mx-auto flex min-h-[calc(100dvh-8rem)] max-w-3xl flex-col pb-6">
+      {saveStatus}
       <header className="flex items-center gap-3 py-2 sm:gap-5">
-        <Button variant="ghost" size="icon" aria-label="Exit lesson" render={<Link to={`/games/language-quest/courses/${lesson.course.id}`} />} nativeButton={false}>
-          <ArrowLeft className="h-5 w-5" />
-        </Button>
+        {exitButton}
         <SoundToggleButton soundEnabled={soundEnabled} onToggle={() => setSoundEnabled(!soundEnabled)} />
-        <Progress value={progressPercent} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-violet-600" />
+        <Progress aria-label="Quiz progress" value={progressPercent} className="flex-1 [&_[data-slot=progress-track]]:h-3 [&_[data-slot=progress-indicator]]:bg-violet-600" />
         {combo >= 2 && (
           <div className="hidden items-center gap-1 text-sm font-black text-orange-500 sm:flex" title={`${combo} in a row`}>
             <Flame className="h-5 w-5 fill-current" /> {combo}
@@ -1333,10 +1532,13 @@ export default function LanguageQuestLesson() {
         <div className="flex items-center gap-1 text-sm font-black text-rose-500"><Heart className="h-5 w-5 fill-current" /> {profile?.hearts ?? 0}</div>
         <div className="hidden items-center gap-1 text-sm font-black text-amber-500 sm:flex" title={`Level ${profile?.rewards.level ?? 1}`}><Star className="h-5 w-5 fill-current" /> {profile?.points ?? 0} XP</div>
       </header>
-      <LanguageQuestPhaseStepper phase="quiz" hasVocabulary={vocabularyQuestions.length > 0} hasSpelling={spellingCards.length > 0} hasSentence={sentenceCards.length > 0} accentColor={lesson.course.accentColor} />
+      {usesStudyCards && cards.length > 0 && <LanguageQuestPhaseStepper phase="quiz" hasVocabulary={vocabularyQuestions.length > 0} hasSpelling={spellingCards.length > 0} hasSentence={sentenceCards.length > 0} accentColor={lesson.course.accentColor} />}
 
-      <main className="flex flex-1 flex-col justify-center py-8">
-        <p className="text-xs font-bold uppercase tracking-[0.2em] text-violet-600">{lesson.title} • {index + 1} of {quizChallenges.length}</p>
+      <main className="flex flex-1 flex-col justify-center py-5 sm:py-8">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">{lesson.title} · {index + 1} of {quizChallenges.length}</p>
+          {!teacherPreview && <ReportQuestion key={challenge.id} id={challenge.id} />}
+        </div>
         {guidanceType && challengeGuidance[guidanceType] && (
           <aside aria-live="polite" className="mt-4 flex flex-col gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sky-950 sm:flex-row sm:items-center dark:border-sky-500/25 dark:bg-sky-500/10 dark:text-sky-100">
             <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-sky-600 text-white">
@@ -1362,19 +1564,25 @@ export default function LanguageQuestLesson() {
           </details>
         )}
         <div className="mt-3 flex items-start justify-between gap-4">
-          <LanguageQuestQuestionText language={lesson.course.language} text={challenge.question} className="min-w-0 flex-1" />
-          {!isMathematics && <Button variant="outline" size="icon" className="shrink-0 rounded-full" onClick={() => speak(challenge.question, lesson.course.language)} aria-label="Read question aloud">
+          <LanguageQuestQuestionText language={lesson.course.language} text={isListening ? 'Listen and choose the matching answer.' : challenge.question} className="min-w-0 flex-1 text-xl font-bold leading-snug text-slate-900 [overflow-wrap:anywhere] dark:text-white sm:text-2xl" />
+          {!isMathematics && !isListening && !isDictation && <Button variant="outline" size="icon" className="size-11 shrink-0 rounded-full" onClick={() => speak(challenge.question, lesson.course.language)} aria-label="Read question aloud">
             <Volume2 className="h-4 w-4" />
           </Button>}
         </div>
-        <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-sky-600 dark:text-sky-300">
-          <BookA className="h-3.5 w-3.5" />
-          {isMathematics
-            ? 'Work it out before choosing. Feedback explains the correct method.'
-            : isEvidenceCourse
-              ? 'Use the passage, visual, units, and evidence before choosing.'
-              : 'Highlight an unfamiliar word to check the dictionary.'}
-        </p>
+        {isListening ? (
+          <Button type="button" variant="outline" className="mt-4 min-h-11 gap-2 self-start" onClick={() => speak(challenge.listeningText || challenge.question, lesson.course.language)}>
+            <Volume2 className="h-4 w-4" /> Play audio
+          </Button>
+        ) : !isDictation && (
+          <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-sky-800 dark:text-sky-300">
+            <BookA className="h-3.5 w-3.5" />
+            {isMathematics
+              ? 'Work it out before choosing. Feedback explains the correct method.'
+              : isEvidenceCourse
+                ? 'Use the passage, visual, units, and evidence before choosing.'
+                : 'Highlight an unfamiliar word to check the dictionary.'}
+          </p>
+        )}
 
         {challenge.hint && (
           <div className="mt-3">
@@ -1402,14 +1610,14 @@ export default function LanguageQuestLesson() {
             options={challenge.options}
             value={orderedIds}
             onChange={setOrderedIds}
-            disabled={Boolean(answer)}
+            disabled={answerLocked}
           />
         ) : isMatching ? (
           <LanguageQuestMatchingBoard
             options={challenge.options}
             value={matchedPairs}
             onChange={setMatchedPairs}
-            disabled={Boolean(answer)}
+            disabled={answerLocked}
           />
         ) : isDictation ? (
           <div className="mt-6 space-y-4">
@@ -1417,15 +1625,19 @@ export default function LanguageQuestLesson() {
               type="button"
               variant="outline"
               className="gap-2"
-              onClick={() => speak(challenge.options[0]?.audioText || challenge.options[0]?.text || challenge.question, lesson.course.language)}
+              onClick={() => speak(challenge.listeningText || challenge.options[0]?.audioText || challenge.options[0]?.text || challenge.question, lesson.course.language)}
             >
               <Volume2 className="h-4 w-4" /> Play audio
             </Button>
             <input
               autoFocus
+              aria-label="Type what you hear"
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) void checkAnswer();
+              }}
               value={dictationAnswer}
               onChange={(event) => setDictationAnswer(event.target.value)}
-              disabled={Boolean(answer)}
+              disabled={answerLocked}
               placeholder="Type what you hear…"
               className="w-full rounded-2xl border-2 border-slate-200 bg-white p-4 text-lg font-semibold text-slate-900 outline-none transition focus:border-violet-500 focus:ring-4 focus:ring-violet-100 disabled:opacity-70 dark:border-surface-raised dark:bg-surface-indigo dark:text-white"
             />
@@ -1440,12 +1652,13 @@ export default function LanguageQuestLesson() {
               <div key={option.id} className="relative">
                 <button
                   type="button"
-                  disabled={Boolean(answer)}
+                  disabled={answerLocked}
+                  aria-pressed={selected}
                   onClick={() => {
                     if (window.getSelection()?.toString().trim()) return;
                     setSelectedId(option.id);
                   }}
-                  className={`group flex min-h-24 w-full items-center gap-4 rounded-2xl border-2 p-4 text-left transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14' : ''} ${
+                  className={`group flex min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
                     isCorrect
                       ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
                       : isWrongSelection
@@ -1464,7 +1677,7 @@ export default function LanguageQuestLesson() {
                 {option.audioText && (
                   <button
                     type="button"
-                    className="absolute right-3 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-violet-600 dark:hover:bg-surface-raised"
+                    className="absolute right-2 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 hover:text-violet-600 dark:hover:bg-surface-raised"
                     onClick={() => speak(option.audioText || option.text, lesson.course.language)}
                     aria-label={`Listen to ${option.text}`}
                   >
@@ -1479,55 +1692,40 @@ export default function LanguageQuestLesson() {
       </main>
 
       <footer className={`-mx-4 mt-auto border-t px-4 py-4 sm:-mx-6 sm:px-6 ${answer?.correct ? 'border-emerald-200 bg-emerald-50 dark:border-emerald-500/20 dark:bg-emerald-500/10' : answer ? 'border-rose-200 bg-rose-50 dark:border-rose-500/20 dark:bg-rose-500/10' : 'border-slate-200 dark:border-surface-raised'}`}>
-        <div className="mx-auto flex max-w-3xl items-center justify-between gap-4">
-          <div className="min-h-12">
-            {answer?.correct && (
-              <div className="flex items-center gap-3 text-emerald-700 dark:text-emerald-400">
-                <LanguageQuestCompanion rewards={profile?.rewards} reaction="correct" reducedMotion={reducedMotion} size="sm" />
-                <div>
-                  <p className="font-black">{isMathematics ? 'Correct — your reasoning checks out.' : isEvidenceCourse ? 'Correct — the evidence supports that answer.' : 'Excellent — that meaning fits.'}</p>
-                  {challenge.explanation && (
-                    <p className="mt-1 max-w-2xl text-sm leading-6 text-emerald-800 dark:text-emerald-300"><LanguageQuestContentText language={lesson.course.language} text={challenge.explanation} /></p>
-                  )}
-                  <div className="mt-1 flex flex-wrap items-end gap-1 text-xs">
+        <div className="mx-auto flex max-w-3xl flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div role="status" aria-atomic="true" className="min-w-0 empty:hidden sm:empty:block">
+            {answer && (
+              <div className={`flex items-start gap-3 ${answer.correct ? 'text-emerald-900 dark:text-emerald-200' : 'text-rose-900 dark:text-rose-200'}`}>
+                <LanguageQuestCompanion rewards={profile?.rewards} reaction={answer.correct ? 'correct' : 'incorrect'} reducedMotion={reducedMotion} size="sm" />
+                <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                  <p className="font-black">
+                    {answer.correct
+                      ? answer.pointsAwarded ? `Correct! +${answer.pointsAwarded} XP` : 'Correct!'
+                      : outOfHearts ? 'Not quite. You’ve used your last heart.'
+                        : index + 1 === quizChallenges.length ? 'Not quite. Try this one again.' : 'Not quite. This question will come back.'}
+                  </p>
+                  <p className="text-sm leading-6">
+                    {!answer.correct && <strong>Correct answer · </strong>}
                     <LanguageQuestContentText
                       language={lesson.course.language}
                       text={answer.correctAnswer}
-                      pinyin={isReorder || isMatching ? null : challenge.options.find((option) => option.id === answer.correctOptionId)?.pinyin ?? null}
+                      pinyin={isReorder || isMatching ? null : challenge.options.find(option => option.id === answer.correctOptionId)?.pinyin ?? null}
                     />
-                    <span>{isMathematics ? 'is the correct result here.' : isEvidenceCourse ? 'is the best-supported answer.' : 'is the best response here.'} +{answer.pointsAwarded} XP</span>
-                  </div>
-                </div>
-              </div>
-            )}
-            {answer && !answer.correct && (
-              <div className="flex items-center gap-3 text-rose-700 dark:text-rose-400">
-                <LanguageQuestCompanion rewards={profile?.rewards} reaction="incorrect" reducedMotion={reducedMotion} size="sm" />
-                <div>
-                  <p className="font-black">{isMathematics ? 'Not quite — this problem will return after a few more questions.' : isEvidenceCourse ? 'Not quite — review the evidence before this question returns.' : 'Not quite — we’ll revisit this after a few more questions.'}</p>
+                  </p>
                   {challenge.explanation && (
-                    <p className="mt-1 max-w-2xl text-sm leading-6 text-rose-800 dark:text-rose-300"><LanguageQuestContentText language={lesson.course.language} text={challenge.explanation} /></p>
+                    <p className="text-sm leading-6"><LanguageQuestContentText language={lesson.course.language} text={challenge.explanation} /></p>
                   )}
-                  <div className="mt-1 flex flex-wrap items-end gap-1 text-xs">
-                    <span>{isMathematics ? 'Correct result:' : isEvidenceCourse ? 'Evidence-supported answer:' : 'Best answer:'}</span>
-                    <LanguageQuestContentText
-                      language={lesson.course.language}
-                      text={answer.correctAnswer}
-                      pinyin={isReorder || isMatching ? null : challenge.options.find((option) => option.id === answer.correctOptionId)?.pinyin ?? null}
-                    />
-                    <span>Look for the option that responds directly to the situation.</span>
-                  </div>
                 </div>
               </div>
             )}
           </div>
           {answer ? (
-            <Button onClick={continueLesson} className={answer.correct ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-rose-600 hover:bg-rose-700'}>
-              {answer.correct ? 'Continue' : 'Continue — review later'}
+            <Button onClick={continueLesson} className={`min-h-12 shrink-0 rounded-full px-6 text-white ${answer.correct ? 'bg-emerald-700 hover:bg-emerald-800' : 'bg-rose-700 hover:bg-rose-800'}`}>
+              {!answer.correct && !outOfHearts && index + 1 === quizChallenges.length ? 'Try again' : 'Continue'}
             </Button>
           ) : (
-            <button type="button" onClick={checkAnswer} disabled={!canCheck || checking} className="lq-btn-primary">
-              {checking ? 'Checking…' : 'Check answer'}
+            <button type="button" onClick={checkAnswer} disabled={!canCheck || checking} className="lq-btn-primary min-h-12 shrink-0">
+              {checking ? 'Checking…' : !online && !teacherPreview ? 'Save answer offline' : 'Check answer'}
             </button>
           )}
         </div>

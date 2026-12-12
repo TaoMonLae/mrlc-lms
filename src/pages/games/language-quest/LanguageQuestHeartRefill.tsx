@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import confetti from 'canvas-confetti';
 import { ArrowLeft, Check, Gift, Heart, RotateCcw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -48,6 +48,8 @@ interface RefillResult {
 }
 
 export default function LanguageQuestHeartRefill() {
+  const [search] = useSearchParams();
+  const resume = search.get('resume');
   const { reducedMotion } = useLanguageQuestPreferences();
   const [payload, setPayload] = useState<RefillPayload | null>(null);
   const [result, setResult] = useState<RefillResult | null>(null);
@@ -102,10 +104,13 @@ export default function LanguageQuestHeartRefill() {
     const card = payload?.cards[index];
     if (!card || !selectedId || busy) return;
     const nextAnswers = [...answers, { challengeId: card.challengeId, optionId: selectedId }];
+    if (index + 1 === payload.cards.length) {
+      void finish(nextAnswers);
+      return;
+    }
     setAnswers(nextAnswers);
     setSelectedId('');
-    if (index + 1 < payload.cards.length) setIndex((current) => current + 1);
-    else void finish(nextAnswers);
+    setIndex(current => current + 1);
   };
 
   if (result && payload) {
@@ -118,7 +123,7 @@ export default function LanguageQuestHeartRefill() {
           <span className={`mx-auto grid h-20 w-20 place-items-center rounded-full text-white shadow-lg ${result.passed ? 'bg-gradient-to-br from-emerald-500 to-teal-600' : 'bg-gradient-to-br from-rose-500 to-orange-500'}`}>
             {result.passed ? <Heart className="h-10 w-10 fill-current" /> : <RotateCcw className="h-9 w-9" />}
           </span>
-          <h1 className="mt-5 text-3xl font-black text-slate-950 dark:text-white">{result.passed ? 'Heart restored!' : 'Almost there — try again'}</h1>
+          <h1 className="mt-5 text-3xl font-black text-slate-950 dark:text-white">{result.heartAdded ? 'Heart restored!' : result.passed ? 'Quiz passed!' : 'Almost there — try again'}</h1>
           <p className="mt-2 text-slate-600 dark:text-slate-300">
             {result.correctCount}/{result.total} correct. You needed {result.requiredCorrect}.
             {result.passed && result.heartAdded ? ` You now have ${result.profile.hearts}/${result.profile.maxHearts} hearts.` : ''}
@@ -158,7 +163,9 @@ export default function LanguageQuestHeartRefill() {
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
             {!result.passed && <Button className="flex-1" onClick={() => { void start(); }} disabled={busy}><RotateCcw className="mr-2 h-4 w-4" /> Try another quiz</Button>}
             {result.passed && result.profile.hearts < result.profile.maxHearts && <Button className="flex-1" onClick={() => { void start(); }} disabled={busy}><Heart className="mr-2 h-4 w-4" /> Refill another heart</Button>}
-            <Button variant="outline" className="flex-1" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to courses</Button>
+            {result.profile.hearts > 0 && resume && /^[a-z0-9_-]+$/i.test(resume)
+              ? <Button className="flex-1" render={<Link to={'/games/language-quest/lessons/' + resume} />} nativeButton={false}>Resume lesson</Button>
+              : <Button variant="outline" className="flex-1" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to courses</Button>}
           </div>
         </section>
       </div>
@@ -177,7 +184,7 @@ export default function LanguageQuestHeartRefill() {
             <Badge className="border-white/20 bg-white/15 text-white hover:bg-white/15"><Sparkles className="h-3.5 w-3.5" /> Comeback challenge</Badge>
             <span className="mt-6 grid h-20 w-20 place-items-center rounded-3xl bg-white/15 shadow-lg backdrop-blur"><Heart className="h-10 w-10 fill-current" /></span>
             <h1 className="mt-5 text-3xl font-black sm:text-4xl">Heart Refill Quiz</h1>
-            <p className="mt-3 text-base leading-7 text-white/85">Answer a five-question review and pass at least 70% to restore one heart. Your first successful refill today also reveals a random card you have never received before.</p>
+            <p className="mt-3 text-base leading-7 text-white/85">Answer 3 to 5 questions and score at least 70% to restore one heart. Your first successful refill each day unlocks a new card until your collection is complete.</p>
             <div className="mt-6 grid gap-3 sm:grid-cols-3">
               <div className="rounded-2xl bg-white/10 p-4"><ShieldCheck className="h-5 w-5" /><p className="mt-2 text-sm font-black">Server graded</p><p className="mt-1 text-xs text-white/70">Answers stay fair and secure.</p></div>
               <div className="rounded-2xl bg-white/10 p-4"><Heart className="h-5 w-5 fill-current" /><p className="mt-2 text-sm font-black">+1 heart</p><p className="mt-1 text-xs text-white/70">No XP is farmed here.</p></div>
@@ -215,6 +222,7 @@ export default function LanguageQuestHeartRefill() {
                 key={option.id}
                 type="button"
                 role="radio"
+                disabled={busy}
                 aria-checked={selected}
                 onClick={() => setSelectedId(option.id)}
                 className={`flex min-h-20 items-center gap-3 rounded-2xl border-2 p-4 text-left transition ${selected ? 'border-fuchsia-500 bg-fuchsia-50 ring-2 ring-fuchsia-200 dark:bg-fuchsia-500/10 dark:ring-fuchsia-500/20' : 'border-slate-200 hover:border-fuchsia-300 hover:bg-fuchsia-50/40 dark:border-slate-700 dark:hover:bg-fuchsia-500/5'}`}

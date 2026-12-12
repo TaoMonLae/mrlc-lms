@@ -295,6 +295,8 @@ model User {
   pacmanGameScores           PacmanGameScore[]
   pacmanStageProgress        PacmanStageProgress[]
   evidenceCaseProgress       EvidenceCaseProgress[]
+  languageQuestReports       LanguageQuestQuestionReport[]
+  languageQuestReceipts      LanguageQuestAnswerReceipt[]
   languageQuestProgress      LanguageQuestUserProgress?
   languageQuestChallenges    LanguageQuestChallengeProgress[]
   languageQuestXpEvents      LanguageQuestXpEvent[]
@@ -4429,12 +4431,43 @@ model LanguageQuestChallenge {
   options  LanguageQuestOption[]
   progress LanguageQuestChallengeProgress[]
   mastery  LanguageQuestMasteryProgress[]
+  reports  LanguageQuestQuestionReport[]
+  receipts LanguageQuestAnswerReceipt[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([lessonId, order])
   @@index([lessonId])
+}
+
+model LanguageQuestQuestionReport {
+  id          String                 @id @default(uuid())
+  userId      String
+  user        User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  challengeId String
+  challenge   LanguageQuestChallenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+  reason      String
+  details     String
+  resolvedAt  DateTime?
+  updatedAt   DateTime               @updatedAt
+
+  @@unique([userId, challengeId])
+  @@index([resolvedAt, updatedAt])
+  @@index([challengeId])
+}
+
+model LanguageQuestAnswerReceipt {
+  userId        String
+  user          User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestId     String
+  challengeId   String
+  challenge     LanguageQuestChallenge @relation(fields: [challengeId], references: [id], onDelete: Cascade)
+  correct       Boolean
+  pointsAwarded Int
+
+  @@id([userId, requestId])
+  @@index([challengeId])
 }
 
 model LanguageQuestOption {

@@ -57,6 +57,7 @@ interface ClassroomSummary {
 }
 
 interface ClassroomMember {
+  intervention?: { evidence: string; action: string } | null;
   userId: string;
   name: string;
   avatarId: string;
@@ -144,6 +145,7 @@ export default function LanguageQuestClassrooms() {
         return (right.lastPlayedDate ? new Date(right.lastPlayedDate).getTime() : 0)
           - (left.lastPlayedDate ? new Date(left.lastPlayedDate).getTime() : 0);
       }
+      if (Boolean(left.intervention) !== Boolean(right.intervention)) return left.intervention ? -1 : 1;
       const leftProgress = detail?.focusCourse ? left.focusProgressPercent : left.completedChallenges;
       const rightProgress = detail?.focusCourse ? right.focusProgressPercent : right.completedChallenges;
       return leftProgress - rightProgress || left.name.localeCompare(right.name);
@@ -157,9 +159,7 @@ export default function LanguageQuestClassrooms() {
     const averageProgress = members.length && detail?.focusCourse
       ? Math.round(members.reduce((sum, member) => sum + member.focusProgressPercent, 0) / members.length)
       : null;
-    const needsSupport = detail?.focusCourse
-      ? members.filter((member) => member.focusProgressPercent < 50).length
-      : 0;
+    const needsSupport = members.filter(member => member.intervention).length;
     return { activeLearners, averageProgress, needsSupport };
   }, [detail]);
 
@@ -662,7 +662,7 @@ export default function LanguageQuestClassrooms() {
                               <p className="mt-1 text-lg font-black text-slate-950 dark:text-white">{rosterStats.averageProgress}%</p>
                             </div>
                             <div className="col-span-2 rounded-xl bg-amber-50 px-3 py-2 dark:bg-amber-500/10 sm:col-span-1">
-                              <p className="text-[10px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-300">Below 50%</p>
+                              <p className="text-[10px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-300">Suggested check-ins</p>
                               <p className="mt-1 text-lg font-black text-slate-950 dark:text-white">{rosterStats.needsSupport}</p>
                             </div>
                           </>
@@ -677,7 +677,7 @@ export default function LanguageQuestClassrooms() {
                         <label>
                           <span className="sr-only">Sort learners</span>
                           <select value={rosterSort} onChange={(event) => setRosterSort(event.target.value as typeof rosterSort)} className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white">
-                            <option value="support">{detail.focusCourse ? 'Needs support first' : 'Fewest practices first'}</option>
+                            <option value="support">Needs support first</option>
                             <option value="name">Name A–Z</option>
                             <option value="recent">Most recent activity</option>
                           </select>
@@ -717,10 +717,17 @@ export default function LanguageQuestClassrooms() {
                               </div>
                               <div className="flex flex-wrap gap-2 text-xs font-bold">
                                 <span className="rounded-full bg-amber-100 px-2.5 py-1 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300"><Star className="mr-1 inline h-3 w-3" /> {member.points}</span>
-                                <span className="rounded-full bg-orange-100 px-2.5 py-1 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300"><Flame className="mr-1 inline h-3 w-3" /> {member.currentStreak} days</span>
+                                <span className="rounded-full bg-orange-100 px-2.5 py-1 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300"><Flame className="mr-1 inline h-3 w-3" /> {member.currentStreak} {member.currentStreak === 1 ? 'day' : 'days'}</span>
                               </div>
                             </div>
 
+                            {member.intervention && (
+                              <aside className="mt-3 border-l-4 border-amber-500 pl-3 text-sm leading-6 text-slate-800 dark:text-slate-200">
+                                <h4 className="font-bold">Suggested check-in</h4>
+                                <p>{member.intervention.evidence}</p>
+                                <p className="mt-1 font-medium">{member.intervention.action}</p>
+                              </aside>
+                            )}
                             {detail.focusCourse ? (
                               <div className="mt-4">
                                 <div className="mb-1.5 flex items-center justify-between gap-3 text-xs font-bold text-slate-500 dark:text-slate-300">

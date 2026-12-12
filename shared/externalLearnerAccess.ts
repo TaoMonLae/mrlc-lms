@@ -68,7 +68,7 @@ export function isExternalLearnerApiRequestAllowed(method: string, value: string
       || pathname === "/api/language-quest/heart-refill/start"
       || pathname === "/api/language-quest/heart-refill/finish"
       || /^\/api\/language-quest\/follow\/[^/]+$/.test(pathname)
-      || /^\/api\/language-quest\/challenges\/[^/]+\/answer$/.test(pathname)
+      || /^\/api\/language-quest\/challenges\/[^/]+\/(?:answer|report)$/.test(pathname)
       || /^\/api\/language-quest\/courses\/[^/]+\/boss-battle\/finish$/.test(pathname)
       || /^\/api\/language-quest\/courses\/[^/]+\/final-exam\/(?:start|audio|finish|violation)$/.test(pathname)
       || /^\/api\/language-quest\/mastery\/[^/]+\/answer$/.test(pathname)

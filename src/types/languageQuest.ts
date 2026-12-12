@@ -45,6 +45,7 @@ export interface LanguageQuestCourseSummary {
 }
 
 export interface LanguageQuestOverview {
+  studyActivity?: import('@/shared/languageQuestStudy').StudyActivity;
   profile: LanguageQuestProfile;
   surpriseCards: LanguageQuestSurpriseCardCollection;
   canManage: boolean;
@@ -128,6 +129,7 @@ export interface LanguageQuestOption {
 }
 
 export interface LanguageQuestChallenge {
+  listeningText?: string;
   id: string;
   type: LanguageQuestChallengeType;
   question: string;
@@ -139,6 +141,7 @@ export interface LanguageQuestChallenge {
 }
 
 export interface LanguageQuestLessonPayload {
+  revision?: string;
   id: string;
   title: string;
   description: string | null;

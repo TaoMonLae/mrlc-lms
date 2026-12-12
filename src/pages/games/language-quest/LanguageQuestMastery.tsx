@@ -1,3 +1,4 @@
+import { ReportQuestion } from '@/src/components/games/LanguageQuestReports';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowLeft, Brain, CheckCircle2, Clock3, Flame, Link2, RotateCcw, Sparkles, Star, Target, Trophy, Volume2, Zap } from 'lucide-react';
@@ -14,7 +15,7 @@ import { LanguageQuestReorderTiles } from '@/src/components/games/LanguageQuestR
 import { LanguageQuestMatchingBoard } from '@/src/components/games/LanguageQuestMatchingBoard';
 import { useLanguageQuestPreferences } from '@/src/components/games/LanguageQuestPreferences';
 import { playLanguageQuestSuccessSound } from '@/src/lib/languageQuestAudio';
-import { speakLanguageQuestVoice } from '@/src/lib/languageQuestVoice';
+import { cancelLanguageQuestVoice, speakLanguageQuestVoice } from '@/src/lib/languageQuestVoice';
 import { LanguageQuestRewardReveal } from '@/src/components/games/LanguageQuestRewards';
 import type { LanguageQuestMasteryConfidence } from '@/shared/languageQuestEngagement';
 
@@ -32,6 +33,7 @@ interface MasteryCard {
     | 'DICTATION'
     | 'GRAMMAR_TRANSFORM';
   question: string;
+  listeningText?: string;
   accuracyPercent: number;
   skillLabel: string;
   course: { id: string; title: string; language: string; accentColor: string };
@@ -74,6 +76,13 @@ function masteryIntervalLabel(days: number): string {
 }
 
 export default function LanguageQuestMastery() {
+  const [params] = useSearchParams();
+  const mode = params.get('mode');
+  const deck = mode === 'chain' || mode === 'weak' ? mode : 'due';
+  return <MasterySession key={deck} deck={deck} />;
+}
+
+function MasterySession({ deck }: { deck: 'due' | 'chain' | 'weak' }) {
   const { soundEnabled, reducedMotion, voiceProvider } = useLanguageQuestPreferences();
   const [searchParams, setSearchParams] = useSearchParams();
   const [payload, setPayload] = useState<MasteryPayload | null>(null);
@@ -94,58 +103,59 @@ export default function LanguageQuestMastery() {
   const [unlockedAwardId, setUnlockedAwardId] = useState<string | null>(null);
   const [revealOpen, setRevealOpen] = useState(false);
 
-  const [lightningMode, setLightningMode] = useState(searchParams.get('mode') === 'lightning');
-  const chainMode = searchParams.get('mode') === 'chain';
-  const weakMode = searchParams.get('mode') === 'weak';
+  const lightningMode = searchParams.get('mode') === 'lightning';
+  const chainMode = deck === 'chain';
+  const weakMode = deck === 'weak';
+  const [loadError, setLoadError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [reviewsToday, setReviewsToday] = useState(0);
   const [timeLeft, setTimeLeft] = useState(LIGHTNING_SECONDS);
   const [timedOut, setTimedOut] = useState(false);
   const [combo, setCombo] = useState(0);
   const [bestCombo, setBestCombo] = useState(0);
   const [lightningScore, setLightningScore] = useState(0);
-  const usedLightning = useRef(false);
 
-  const load = () => {
-    apiGet<MasteryPayload>(weakMode ? '/api/language-quest/mastery?mode=weak' : '/api/language-quest/mastery')
-      .then((data) => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = deck === 'due' ? '' : `?mode=${deck}`;
+    setLoadError('');
+    apiGet<MasteryPayload>(`/api/language-quest/mastery${query}`, { signal: controller.signal, timeoutMs: 20000 })
+      .then(data => {
+        if (controller.signal.aborted) return;
         setPayload(data);
         setReviewsToday(data.reviewsToday);
-        setIndex(0);
-        setSelectedId('');
-        setOrderedIds([]);
-        setMatchedPairs([]);
-        setDictationAnswer('');
-        setResult(null);
-        setConfidence('GOOD');
-        setTimedOut(false);
       })
-      .catch((error: any) => toast.error(error?.message || 'Could not load mastery reviews'));
-  };
+      .catch(error => {
+        if (!controller.signal.aborted) setLoadError(error.message || 'Could not load mastery reviews');
+      });
+    return () => controller.abort();
+  }, [deck, attempt]);
 
-  useEffect(load, [weakMode]);
-
-  // Daily Quest Chain is the same due-review deck, capped to just enough
-  // cards to reach today's target -- it's about building a fast daily habit,
-  // not clearing the whole backlog in one sitting.
-  const chainRemaining = payload ? Math.max(0, payload.chainTarget - reviewsToday) : 0;
-  const effectiveCards = chainMode && payload ? payload.cards.slice(0, chainRemaining) : payload?.cards ?? [];
+  const chainSize = payload ? Math.max(0, payload.chainTarget - payload.reviewsToday) : 0;
+  const chainComplete = Boolean(payload && reviewsToday >= payload.chainTarget);
+  const effectiveCards = chainMode && payload ? payload.cards.slice(0, chainSize) : payload?.cards ?? [];
   const card = effectiveCards[index];
   const done = Boolean(payload && index >= effectiveCards.length);
 
   const toggleLightningMode = (checked: boolean) => {
-    setLightningMode(checked);
-    if (checked) usedLightning.current = true;
     setSearchParams(checked ? { mode: 'lightning' } : {}, { replace: true });
   };
 
-  // Per-card countdown: only ticks in Lightning mode, while a card is showing
-  // and hasn't been answered or timed out yet. Reset happens in `next()`.
+  useEffect(() => cancelLanguageQuestVoice, [card?.challengeId]);
+
+  const [reporting, setReporting] = useState(false);
+  const remainingSeconds = useRef(LIGHTNING_SECONDS);
   useEffect(() => {
-    if (!lightningMode || !card || result || timedOut) return;
-    const startedAt = Date.now();
+    remainingSeconds.current = LIGHTNING_SECONDS;
     setTimeLeft(LIGHTNING_SECONDS);
+  }, [card?.challengeId]);
+
+  useEffect(() => {
+    if (!lightningMode || !card || result || timedOut || checking || reporting) return;
+    const deadline = Date.now() + remainingSeconds.current * 1000;
     const id = setInterval(() => {
-      const remaining = Math.max(0, LIGHTNING_SECONDS - (Date.now() - startedAt) / 1000);
+      const remaining = Math.max(0, (deadline - Date.now()) / 1000);
+      remainingSeconds.current = remaining;
       setTimeLeft(remaining);
       if (remaining <= 0) {
         clearInterval(id);
@@ -154,8 +164,7 @@ export default function LanguageQuestMastery() {
       }
     }, 100);
     return () => clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lightningMode, card?.challengeId, result, timedOut]);
+  }, [lightningMode, card, result, timedOut, checking, reporting]);
 
   // A card that timed out auto-advances after a short "too slow" beat.
   useEffect(() => {
@@ -168,6 +177,8 @@ export default function LanguageQuestMastery() {
   const isReorder = card?.type === 'REORDER';
   const isMatching = card?.type === 'MATCHING';
   const isDictation = card?.type === 'DICTATION';
+  const isListening = card?.type === 'MINIMAL_PAIR_LISTENING';
+  const locked = Boolean(result) || timedOut || checking;
   const canCheck = isReorder
     ? orderedIds.length === (card?.options.length ?? -1)
     : isMatching
@@ -177,7 +188,7 @@ export default function LanguageQuestMastery() {
         : Boolean(selectedId);
 
   const check = async () => {
-    if (!card || !canCheck || checking || timedOut) return;
+    if (!card || !canCheck || locked) return;
     setChecking(true);
     try {
       const body = isReorder
@@ -233,7 +244,16 @@ export default function LanguageQuestMastery() {
     setTimedOut(false);
   };
 
-  if (!payload) return <div className="grid min-h-[420px] place-items-center"><div className="h-11 w-11 animate-spin rounded-full border-4 border-fuchsia-200 border-t-fuchsia-600" /></div>;
+  if (loadError) {
+    return (
+      <section className="mx-auto max-w-md py-16 text-center">
+        <h1 className="text-2xl font-black">Reviews couldn’t load</h1>
+        <p role="alert" className="my-4 text-sm text-slate-600 dark:text-slate-300">{loadError}</p>
+        <button type="button" className="lq-btn-primary min-h-11" onClick={() => setAttempt(current => current + 1)}>Try again</button>
+      </section>
+    );
+  }
+  if (!payload) return <div role="status" className="grid min-h-[420px] place-items-center"><span className="sr-only">Loading reviews</span><div className="h-11 w-11 animate-spin rounded-full border-4 border-fuchsia-200 border-t-fuchsia-600" /></div>;
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 pb-10">
@@ -253,39 +273,37 @@ export default function LanguageQuestMastery() {
         </div>
       </div>
 
-      <section className={`relative overflow-hidden rounded-3xl p-6 text-white shadow-xl transition-colors sm:p-8 ${chainMode ? 'bg-gradient-to-br from-emerald-600 via-teal-600 to-sky-700' : weakMode ? 'bg-gradient-to-br from-rose-700 via-fuchsia-700 to-violet-800' : lightningMode ? 'bg-gradient-to-br from-orange-600 via-amber-600 to-rose-600' : 'bg-gradient-to-br from-fuchsia-700 via-violet-800 to-sky-700'}`}>
-        <div className="absolute -right-12 -top-16 h-56 w-56 rounded-full bg-white/10" />
-        <div className="relative flex flex-wrap items-center justify-between gap-5">
-          <div className="flex items-center gap-4">
-            <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white/15">
+      <section className={`relative overflow-hidden rounded-2xl p-4 text-white sm:p-6 ${chainMode ? 'bg-gradient-to-br from-emerald-800 via-teal-800 to-sky-800' : weakMode ? 'bg-gradient-to-br from-rose-700 via-fuchsia-700 to-violet-800' : lightningMode ? 'bg-gradient-to-br from-orange-800 via-amber-800 to-rose-800' : 'bg-gradient-to-br from-fuchsia-700 via-violet-800 to-sky-700'}`}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-4">
+            <span className="hidden h-14 w-14 shrink-0 place-items-center rounded-xl bg-white/15 sm:grid">
               {chainMode ? <Link2 className="h-8 w-8" /> : weakMode ? <Target className="h-8 w-8" /> : lightningMode ? <Zap className="h-8 w-8" /> : <Brain className="h-8 w-8" />}
             </span>
             <div>
-              <p className="text-xs font-black uppercase tracking-[0.2em] text-white/70">Spaced repetition</p>
-              <h1 className="mt-1 text-3xl font-black">{chainMode ? 'Daily Chain' : weakMode ? 'Weak Areas' : lightningMode ? 'Lightning Round' : 'Mastery Arena'}</h1>
-              <p className="mt-1 text-sm text-white/80">
-                {chainMode ? `A quick ${payload.chainTarget}-review habit -- no full deck, just today's chain.` : weakMode ? 'Practise the skills with your lowest recent accuracy, balanced across courses and activity types.' : lightningMode ? 'Beat the clock on each card to build a combo and a speed bonus.' : 'Review at the right time to make each phrase stick.'}
+              <h1 className="text-xl font-black sm:text-3xl">{chainMode ? 'Daily Chain' : weakMode ? 'Weak Areas' : lightningMode ? 'Lightning Round' : 'Mastery Arena'}</h1>
+              <p className="mt-1 text-sm text-white">
+                {chainMode ? `Review ${payload.chainTarget} different cards today.` : weakMode ? 'Practise the skills with your lowest recent accuracy, balanced across courses and activity types.' : lightningMode ? 'Beat the clock on each card to build a combo and a speed bonus.' : 'Review at the right time to make each phrase stick.'}
               </p>
             </div>
           </div>
           {chainMode ? (
-            <div className="rounded-2xl bg-white/10 px-4 py-3 text-center">
+            <div className="rounded-xl bg-white/10 px-3 py-2 text-center">
               <p className="text-2xl font-black">{Math.min(reviewsToday, payload.chainTarget)}/{payload.chainTarget}</p>
-              <p className="text-[11px] font-bold uppercase tracking-wide text-white/70">Today's chain</p>
+              <p className="text-xs font-bold text-white">Today's chain</p>
             </div>
           ) : weakMode ? (
             <div className="flex flex-col items-end gap-2">
-              <div className="rounded-2xl bg-white/10 px-4 py-3 text-center">
+              <div className="rounded-xl bg-white/10 px-3 py-2 text-center">
                 <p className="text-2xl font-black">{payload.weakAreaCount}</p>
-                <p className="text-[11px] font-bold uppercase tracking-wide text-white/70">Ready today</p>
+                <p className="text-xs font-bold text-white">Ready today</p>
               </div>
               <Button size="sm" variant="outline" className="border-white/25 bg-white/10 text-white hover:bg-white/20 hover:text-white" render={<Link to="/games/language-quest/mastery" />} nativeButton={false}>Due reviews</Button>
             </div>
           ) : (
-            <label className="flex cursor-pointer items-center gap-3 rounded-2xl bg-white/10 px-4 py-3">
+            <label className="flex min-h-11 cursor-pointer items-center gap-2 rounded-xl bg-white/10 px-3 py-2">
               <Zap className="h-4 w-4" />
-              <span className="text-sm font-bold">Lightning mode</span>
-              <Switch checked={lightningMode} onCheckedChange={toggleLightningMode} aria-label="Toggle Lightning mode" />
+              <span className="hidden text-sm font-bold sm:inline">Lightning mode</span>
+              <Switch disabled={checking || timedOut} checked={lightningMode} onCheckedChange={toggleLightningMode} aria-label="Toggle Lightning mode" />
             </label>
           )}
         </div>
@@ -295,20 +313,18 @@ export default function LanguageQuestMastery() {
         <section className="rounded-3xl border border-emerald-200 bg-emerald-50 p-10 text-center shadow-sm dark:border-emerald-500/20 dark:bg-emerald-950/20">
           <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-500" />
           <h2 className="mt-3 text-2xl font-black text-slate-950 dark:text-white">
-            {chainMode ? (payload.cards.length === 0 ? 'No reviews due yet' : "Chain complete for today!") : weakMode ? (payload.cards.length === 0 ? 'No weak areas ready' : 'Weak-area practice complete') : 'Reviews complete'}
+            {chainMode ? (chainComplete ? 'Chain complete for today!' : 'No more reviews due') : weakMode ? (payload.cards.length === 0 ? 'No weak areas ready' : 'Weak-area practice complete') : 'Reviews complete'}
           </h2>
           <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
             {chainMode
-              ? (payload.cards.length === 0
-                ? 'Finish lessons to build your review deck, then come back for a daily chain.'
-                : `${Math.min(reviewsToday, payload.chainTarget)}/${payload.chainTarget} done today. Come back tomorrow for a fresh chain.`)
+              ? `${Math.min(reviewsToday, payload.chainTarget)}/${payload.chainTarget} done today. ${chainComplete ? 'Come back tomorrow for a fresh chain.' : 'Check back when more cards are due.'}`
               : weakMode
                 ? (payload.cards.length === 0
                   ? 'Missed items will appear here after a review. Each weak card is offered once per day.'
                   : 'You targeted the skills that needed the most attention. Return tomorrow for a refreshed queue.')
               : (sessionXp > 0 ? `You strengthened your memory and earned ${sessionXp} XP.` : 'Finish lessons to build your review deck, then return when cards are due.')}
           </p>
-          {usedLightning.current && (lightningScore > 0 || bestCombo > 0) && (
+          {(lightningScore > 0 || bestCombo > 0) && (
             <div className="mx-auto mt-5 flex max-w-xs items-center justify-center gap-6">
               <div>
                 <Zap className="mx-auto h-5 w-5 text-orange-500" />
@@ -325,7 +341,7 @@ export default function LanguageQuestMastery() {
           <Button className="mt-6" render={<Link to="/games/language-quest" />} nativeButton={false}>Choose a course</Button>
         </section>
       ) : card && (
-        <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-lg dark:border-slate-800 dark:bg-slate-900 sm:p-8">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-8">
           <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
             <Badge style={{ borderColor: card.course.accentColor, color: card.course.accentColor }} variant="outline">{card.course.title}</Badge>
             <span className="text-left text-xs font-black text-slate-500 sm:text-right">
@@ -333,7 +349,8 @@ export default function LanguageQuestMastery() {
               {weakMode && <span className="block text-rose-600 dark:text-rose-300">{card.skillLabel} · {card.accuracyPercent}% recent accuracy</span>}
             </span>
           </div>
-          <Progress value={((index + 1) / effectiveCards.length) * 100} className="mt-4" />
+          {!timedOut && <ReportQuestion key={card.challengeId} id={card.challengeId} onOpenChange={setReporting} />}
+          <Progress aria-label="Review progress" value={((index + 1) / effectiveCards.length) * 100} className="mt-4" />
 
           {lightningMode && !result && (
             <div className="mt-4">
@@ -342,26 +359,32 @@ export default function LanguageQuestMastery() {
                 {combo >= 2 && <span className="flex items-center gap-1 text-orange-600"><Flame className="h-3.5 w-3.5 fill-current" /> {combo} combo</span>}
               </div>
               <Progress
+                aria-label="Time remaining"
                 value={(timeLeft / LIGHTNING_SECONDS) * 100}
                 className={`mt-1.5 ${timeLeft < 4 ? '[&_[data-slot=progress-indicator]]:bg-rose-500' : '[&_[data-slot=progress-indicator]]:bg-orange-500'} ${reducedMotion ? '' : '[&_[data-slot=progress-indicator]]:transition-all'}`}
               />
             </div>
           )}
 
-          <LanguageQuestQuestionText language={card.course.language} text={card.question} headingLevel={2} className="mt-7" />
+          <LanguageQuestQuestionText language={card.course.language} text={isListening ? 'Listen and choose the matching answer.' : card.question} headingLevel={2} className="mt-5 text-xl font-bold leading-snug text-slate-900 dark:text-white sm:text-2xl" />
+          {isListening && (
+            <Button type="button" variant="outline" className="mt-4 min-h-11 gap-2" onClick={() => speak(card.listeningText || card.question, card.course.language)}>
+              <Volume2 className="h-4 w-4" /> Play audio
+            </Button>
+          )}
           {isReorder ? (
             <LanguageQuestReorderTiles
               options={card.options}
               value={orderedIds}
               onChange={setOrderedIds}
-              disabled={Boolean(result) || timedOut}
+              disabled={locked}
             />
           ) : isMatching ? (
             <LanguageQuestMatchingBoard
               options={card.options}
               value={matchedPairs}
               onChange={setMatchedPairs}
-              disabled={Boolean(result) || timedOut}
+              disabled={locked}
             />
           ) : isDictation ? (
             <div className="mt-6 space-y-4">
@@ -369,15 +392,19 @@ export default function LanguageQuestMastery() {
                 type="button"
                 variant="outline"
                 className="gap-2"
-                onClick={() => speak(card.options[0]?.audioText || card.options[0]?.text || card.question, card.course.language)}
+                onClick={() => speak(card.listeningText || card.options[0]?.audioText || card.options[0]?.text || card.question, card.course.language)}
               >
                 <Volume2 className="h-4 w-4" /> Play audio
               </Button>
               <input
                 autoFocus
+                aria-label="Type what you hear"
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) void check();
+                }}
                 value={dictationAnswer}
                 onChange={(event) => setDictationAnswer(event.target.value)}
-                disabled={Boolean(result) || timedOut}
+                disabled={locked}
                 placeholder="Type what you hear…"
                 className="w-full rounded-2xl border-2 border-slate-200 bg-white p-4 text-lg font-semibold text-slate-900 outline-none transition focus:border-violet-500 focus:ring-4 focus:ring-violet-100 disabled:opacity-70 dark:border-surface-raised dark:bg-surface-indigo dark:text-white"
               />
@@ -392,9 +419,10 @@ export default function LanguageQuestMastery() {
                 <button
                   key={option.id}
                   type="button"
-                  disabled={Boolean(result) || timedOut}
+                  disabled={locked}
+                  aria-pressed={selected}
                   onClick={() => setSelectedId(option.id)}
-                  className={`flex min-h-20 items-center gap-3 rounded-2xl border-2 p-4 text-left transition ${
+                  className={`flex min-h-14 min-w-0 items-center gap-3 rounded-2xl border-2 p-3 [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 text-left transition ${
                     correct ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
                       : wrong ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/10'
                         : selected ? 'border-violet-500 bg-violet-50 dark:bg-violet-500/10'
@@ -417,7 +445,7 @@ export default function LanguageQuestMastery() {
                 <p className="text-sm font-black text-slate-900 dark:text-white">How did this recall feel?</p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">Your confidence fine-tunes when a correct card returns.</p>
               </div>
-              <div className="grid grid-cols-3 gap-1 rounded-xl bg-white p-1 shadow-sm dark:bg-slate-900">
+              <div className="grid w-full grid-cols-3 gap-1 rounded-xl bg-white p-1 dark:bg-slate-900 sm:w-auto">
                 {([
                   ['HARD', 'Still hard'],
                   ['GOOD', 'Got it'],
@@ -428,7 +456,9 @@ export default function LanguageQuestMastery() {
                     type="button"
                     size="sm"
                     variant={confidence === value ? 'default' : 'ghost'}
-                    className={confidence === value ? 'bg-violet-700 text-white hover:bg-violet-800' : ''}
+                    disabled={checking}
+                    aria-pressed={confidence === value}
+                    className={`min-h-11 min-w-0 px-1 text-xs sm:px-3 ${confidence === value ? 'bg-violet-700 text-white hover:bg-violet-800' : ''}`}
                     onClick={() => setConfidence(value)}
                   >
                     {label}
@@ -444,7 +474,7 @@ export default function LanguageQuestMastery() {
             </div>
           )}
           {result && (
-            <div className={`mt-5 rounded-2xl border p-4 ${result.correct ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-950/25 dark:text-emerald-100' : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/25 dark:bg-amber-950/25 dark:text-amber-100'}`}>
+            <div role="status" className={`mt-5 rounded-2xl border p-4 ${result.correct ? 'border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-950/25 dark:text-emerald-100' : 'border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/25 dark:bg-amber-950/25 dark:text-amber-100'}`}>
               <p className="font-black">{result.correct ? (result.pointsAwarded > 0 ? `Memory win! +${result.pointsAwarded} XP` : 'Weak area strengthened!') : <>Review again: <LanguageQuestContentText language={card.course.language} text={result.correctAnswer} /></>}</p>
               <p className="mt-1 text-xs opacity-80"><Clock3 className="mr-1 inline h-3.5 w-3.5" /> Scheduled to return in about {masteryIntervalLabel(result.intervalDays)}.</p>
             </div>
@@ -452,11 +482,11 @@ export default function LanguageQuestMastery() {
 
           <div className="mt-6 flex justify-end">
             {timedOut ? null : !result ? (
-              <button type="button" onClick={check} disabled={!canCheck || checking} className="lq-btn-primary">
+              <button type="button" onClick={check} disabled={!canCheck || checking} className="lq-btn-primary min-h-12 w-full sm:w-auto">
                 <Sparkles className="mr-2 h-4 w-4" /> {checking ? 'Checking…' : 'Check memory'}
               </button>
             ) : (
-              <button type="button" onClick={next} className="lq-btn-primary">
+              <button type="button" onClick={next} className="lq-btn-primary min-h-12 w-full sm:w-auto">
                 <RotateCcw className="mr-2 h-4 w-4" /> Next review
               </button>
             )}

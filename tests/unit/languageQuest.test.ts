@@ -7,6 +7,7 @@ import {
   isValidMatchingSubmission,
   isValidReorderSubmission,
   languageQuestAssessmentPrompt,
+  languageQuestListeningText,
   languageQuestBossBattleStatus,
   languageQuestChallengeSupportsStudyCard,
   languageQuestCourseMode,
@@ -1503,4 +1504,25 @@ test("official courses append newly flagged units without touching seeded rows",
   prisma.languageQuestUnit.findMany = async () => [{ title: course.units[0].title, order: 0 }, { title: "Practice Unit", order: 4 }];
   await ensureOfficialCourse(prisma, course);
   assert.deepEqual(created, {});
+});
+
+test("listening uses the marked sound, even when distractors come first", () => {
+  const challenge = {
+    type: "MINIMAL_PAIR_LISTENING", question: "Listen and choose",
+    options: [{ text: "night", correct: false }, { text: "morning", audioText: "pagi", correct: true }],
+  };
+  assert.equal(languageQuestListeningText(challenge, "Malay"), "pagi");
+  assert.equal(languageQuestListeningText({ ...challenge, type: "DICTATION" }, "Malay"), "pagi");
+  assert.equal(languageQuestListeningText({ ...challenge, type: "SELECT" }, "Malay"), undefined);
+});
+
+test("Mandarin listening translations speak the original phrase and Malay pairs play the target", () => {
+  const listening = (course: typeof completeMandarinCourse) => course.units.flatMap(unit =>
+    unit.lessons.flatMap(lesson => lesson.challenges.filter(item => item.type === "MINIMAL_PAIR_LISTENING")));
+  const mandarin = listening(completeMandarinCourse);
+  assert.ok(mandarin.length > 0);
+  for (const item of mandarin) assert.equal(languageQuestListeningText(item, completeMandarinCourse.language), item.question);
+  const malay = malayCefrCourses.flatMap(listening);
+  assert.ok(malay.length > 0);
+  for (const item of malay) assert.equal(languageQuestListeningText(item, "Malay"), item.options.find(option => option.correct)?.text);
 });

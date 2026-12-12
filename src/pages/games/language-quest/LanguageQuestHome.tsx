@@ -1,8 +1,10 @@
+import { dailyStudyPlan } from '@/shared/languageQuestStudy';
+import { removeLesson, savedLessons } from '@/src/lib/languageQuestSessions';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { ArrowRight, BookOpen, Crown, Flame, Heart, LayoutGrid, Languages, Map, Search, Sparkles, Star, Trophy, WholeWord, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -55,21 +57,22 @@ function HeartRefillBar({
         <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${low ? 'bg-rose-600 text-white' : 'border border-[var(--lq-steel-border)] bg-white text-[var(--lq-slate-caption)] dark:border-slate-700 dark:bg-slate-900'}`}>
           <Heart className="h-4 w-4 fill-current" />
         </span>
-        <p className="min-w-0 truncate text-sm font-bold text-slate-700 dark:text-slate-200">
+        <p className="min-w-0 text-sm font-bold text-slate-700 dark:text-slate-200">
           {low
             ? 'Take a short review quiz to refill a heart and reveal a surprise card.'
             : `Hearts are full • ${unlockedSurpriseCards}/${totalSurpriseCards} surprise cards found`}
         </p>
       </div>
-      <Button
-        size="sm"
-        className={low ? 'shrink-0 rounded-full bg-rose-600 text-white hover:bg-rose-700' : 'shrink-0 rounded-full'}
-        variant={low ? undefined : 'outline'}
-        render={<Link to="/games/language-quest/heart-refill" />}
-        nativeButton={false}
+      <Link
+        to={low ? '/games/language-quest/heart-refill' : '/games/language-quest/profile#quest-cards'}
+        className={buttonVariants({
+          size: 'sm',
+          variant: low ? 'default' : 'outline',
+          className: `min-h-11 rounded-full ${low ? 'bg-rose-700 text-white hover:bg-rose-800' : ''}`,
+        })}
       >
-        {low ? 'Refill a heart' : 'View'}
-      </Button>
+        {low ? 'Refill a heart' : 'View cards'}
+      </Link>
     </section>
   );
 }
@@ -186,6 +189,69 @@ function CourseLibrary({ courses }: { courses: LanguageQuestCourseSummary[] }) {
   );
 }
 
+function StudyPlan({ userId, overview, next }: {
+  userId: string;
+  overview?: LanguageQuestOverview;
+  next?: LanguageQuestCourseSummary;
+}) {
+  const [saved, setSaved] = useState(() => savedLessons(userId));
+  const interrupted = saved.find(item => item.checkpoint?.pending.length) ?? saved.find(item => item.checkpoint);
+  const resume = interrupted?.checkpoint ? {
+    title: 'Resume ' + interrupted.lesson.title,
+    reason: interrupted.checkpoint.pending.length
+      ? interrupted.checkpoint.pending.length + ' waiting to sync'
+      : interrupted.lesson.course.title + ' · ' + (interrupted.checkpoint.phase === 'quiz'
+        ? 'Question ' + (interrupted.checkpoint.index + 1) + ' of ' + interrupted.checkpoint.queue.length
+        : 'Continue ' + interrupted.checkpoint.phase + ' practice'),
+    path: 'lessons/' + interrupted.lesson.id,
+  } : undefined;
+  const activity = overview?.studyActivity;
+  const tasks = overview && activity ? dailyStudyPlan(activity, overview.profile.hearts, next?.nextLessonId ? {
+    title: 'Study ' + next.title, path: 'lessons/' + next.nextLessonId,
+  } : undefined, resume) : [];
+  if (!activity && !saved.length) return null;
+  return (
+    <section className="min-w-0 border-y border-slate-200 py-4 text-slate-900 dark:border-slate-700 dark:text-white">
+      {activity && <>
+        <div className="flex flex-wrap items-baseline justify-between gap-1">
+          <h2 className="text-lg font-extrabold">Today’s study plan</h2>
+          <p className="text-sm font-semibold tabular-nums text-slate-600 dark:text-slate-300">{activity.newAnswers} new {activity.newAnswers === 1 ? 'answer' : 'answers'} · {activity.reviews} {activity.reviews === 1 ? 'review' : 'reviews'}</p>
+        </div>
+        <ol className="mt-2 divide-y divide-slate-200 dark:divide-slate-700">
+          {tasks.map((task, index) => <li key={task.path}>
+            <Link to={'/games/language-quest/' + task.path} className="group flex items-center gap-3 py-3">
+              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-blue-100 font-bold text-blue-900 dark:bg-blue-950 dark:text-blue-200">{index + 1}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                <strong className="block group-hover:underline">{task.title}</strong>
+                <span className="text-sm text-slate-600 dark:text-slate-300">{task.reason}</span>
+              </span>
+              <ArrowRight className="size-5 shrink-0" />
+            </Link>
+          </li>)}
+        </ol>
+        {!tasks.length && <p className="py-2">You’re caught up for today. Choose any lesson for extra practice.</p>}
+      </>}
+      {saved.length > 0 && <details open={!overview} className="mt-2">
+        <summary className="cursor-pointer py-2 text-sm font-bold">Offline lessons ({saved.length})</summary>
+        <p className="mb-2 text-sm text-slate-600 dark:text-slate-300">Opened lessons stay in this browser. Open a saved lesson online to sync answers. Audio may need internet.</p>
+        {saved.map(({ lesson, checkpoint }) => (
+          <div key={lesson.id} className="flex items-center justify-between gap-3 border-t py-2">
+            <Link className="min-w-0 flex-1 py-2 text-sm font-bold hover:underline [overflow-wrap:anywhere]" to={'/games/language-quest/lessons/' + lesson.id}>
+              {lesson.course.title} · {lesson.title}
+              {!!checkpoint?.pending.length && <span className="block font-medium">{checkpoint.pending.length} waiting to sync</span>}
+            </Link>
+            <Button variant="outline" aria-label={'Remove ' + lesson.title + ' from device'} onClick={() => {
+              if (checkpoint && !window.confirm('Remove the saved lesson, resume point and any unsent answers from this device?')) return;
+              removeLesson(userId, lesson.id);
+              setSaved(savedLessons(userId));
+            }}>Remove</Button>
+          </div>
+        ))}
+      </details>}
+    </section>
+  );
+}
+
 export default function LanguageQuestHome() {
   const { user } = useAuth();
   const { explanationLanguage, lq } = useLanguageQuestSupport();
@@ -197,7 +263,12 @@ export default function LanguageQuestHome() {
   const load = () => {
     setLoading(true);
     setFailed(false);
-    apiGet<LanguageQuestOverview>('/api/language-quest/overview')
+    if (!navigator.onLine) {
+      setFailed(true);
+      setLoading(false);
+      return;
+    }
+    apiGet<LanguageQuestOverview>('/api/language-quest/overview', { timeoutMs: 15000 })
       .then(setData)
       .catch((error: any) => {
         setFailed(true);
@@ -245,6 +316,11 @@ export default function LanguageQuestHome() {
   }
 
   if (failed || !data) {
+    if (user && savedLessons(user.id).length) return <div className="mx-auto max-w-2xl py-5">
+      <h1 className="mb-4 text-2xl font-bold">Study on this device</h1>
+      <StudyPlan userId={user.id} />
+      <Button className="mt-4" onClick={load}>Reconnect to library</Button>
+    </div>;
     return (
       <div className="border-y border-[var(--lq-steel-border)] bg-white/60 px-5 py-16 text-center dark:border-slate-700 dark:bg-slate-900/40">
         <span className="mx-auto grid h-16 w-16 place-items-center rounded-full border-2 border-[var(--lq-steel-border)] text-[var(--lq-signal-blue)] dark:border-slate-700"><Languages className="h-8 w-8" /></span>
@@ -320,6 +396,8 @@ export default function LanguageQuestHome() {
           <HeroStat icon={<Trophy className="h-4 w-4" />} value={data.profile.bestStreak} label="Best streak" />
         </div>
       </section>
+
+      {user && <StudyPlan userId={user.id} overview={data} next={nextCourse} />}
 
       <HeartRefillBar
         hearts={data.profile.hearts}

@@ -50,6 +50,10 @@ self.addEventListener('activate', (event) => {
 // Allow the page to trigger an immediate update.
 self.addEventListener('message', (event) => {
   if (event.data === 'SKIP_WAITING') self.skipWaiting();
+  if (event.data?.type === 'SAVE_QUEST_SHELL' && Array.isArray(event.data.assets)) {
+    const assets = event.data.assets.filter(path => typeof path === 'string' && /^\/assets\/[a-zA-Z0-9_.-]+\.(js|css)$/.test(path));
+    event.waitUntil(Promise.all(assets.map(path => cacheFirst(new Request(new URL(path, location.origin)), STATIC_CACHE))));
+  }
 });
 
 function isViteDev(url) {

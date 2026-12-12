@@ -1,3 +1,4 @@
+import { questReportReasons, recommendIntervention } from "./shared/languageQuestStudy";
 import { randomUUID } from "node:crypto";
 import express from "express";
 import rateLimit from "express-rate-limit";
@@ -19,6 +20,7 @@ import {
   languageQuestChallengeSupportsStudyCard,
   languageQuestCourseUsesStudyCards,
   languageQuestDayKey,
+  languageQuestListeningText,
   languageQuestPracticePrompt,
   matchingChallengeIsCorrect,
   nextLanguageQuestStreak,
@@ -144,12 +146,13 @@ interface Deps {
   logger: { error: (...a: any[]) => void; warn?: (...a: any[]) => void };
 }
 
-type DraftOption = { id?: string; text: string; correct: boolean; emoji: string | null; audioText: string | null };
+type DraftIdentity = { id?: string; clientKey?: string };
+type DraftOption = DraftIdentity & { text: string; correct: boolean; emoji: string | null; audioText: string | null };
 type DraftChallengeType = LanguageQuestChallengeType;
 const DRAFT_CHALLENGE_TYPES: readonly DraftChallengeType[] = LANGUAGE_QUEST_CHALLENGE_TYPES;
-type DraftChallenge = { id?: string; type: DraftChallengeType; question: string; explanation: string | null; hint: string | null; options: DraftOption[] };
-type DraftLesson = { id?: string; title: string; description: string | null; conceptIntro: string | null; challenges: DraftChallenge[] };
-type DraftUnit = { id?: string; title: string; description: string | null; lessons: DraftLesson[] };
+type DraftChallenge = DraftIdentity & { type: DraftChallengeType; question: string; explanation: string | null; hint: string | null; options: DraftOption[] };
+type DraftLesson = DraftIdentity & { title: string; description: string | null; conceptIntro: string | null; challenges: DraftChallenge[] };
+type DraftUnit = DraftIdentity & { title: string; description: string | null; lessons: DraftLesson[] };
 type CourseDraft = {
   title: string; description: string | null; language: string; category: string; imageEmoji: string;
   accentColor: string; published: boolean; units: DraftUnit[];
@@ -365,14 +368,6 @@ export function normalizeCourseDraft(raw: any): { value?: CourseDraft; error?: s
         const explanation = nullableText(sourceChallenge?.explanation, 1600);
         const hint = nullableText(sourceChallenge?.hint, 800);
         if (!question) return { error: `Challenge ${challengeIndex + 1} in “${lessonTitle}” needs a question` };
-        // Course Studio only offers authoring for SELECT/ASSIST, but it must
-        // still be able to load, save, and publish courses (like the
-        // generator-built Malay CEFR courses) that also contain
-        // CLOZE/ODD_ONE_OUT/MINIMAL_PAIR_LISTENING/GRAMMAR_TRANSFORM (still
-        // "pick one correct option" under the hood) and REORDER/MATCHING
-        // (no single correct option -- every option is `correct: true`)
-        // without silently collapsing their type back to SELECT or rejecting
-        // them for not having "exactly one correct answer".
         const type: DraftChallengeType = DRAFT_CHALLENGE_TYPES.includes(sourceChallenge?.type) ? sourceChallenge.type : "SELECT";
         const isUnorderedCorrectType = type === "REORDER" || type === "MATCHING";
         const minOptions = type === "DICTATION" ? 1 : 2;
@@ -392,6 +387,7 @@ export function normalizeCourseDraft(raw: any): { value?: CourseDraft; error?: s
         }
         const options: DraftOption[] = sourceChallenge.options.map((option: any) => ({
           id: typeof option?.id === "string" ? option.id : undefined,
+          clientKey: text(option?._key, 100),
           text: text(option?.text, 500),
           correct: Boolean(option?.correct),
           emoji: nullableText(option?.emoji, 16),
@@ -407,6 +403,7 @@ export function normalizeCourseDraft(raw: any): { value?: CourseDraft; error?: s
         }
         challenges.push({
           id: typeof sourceChallenge?.id === "string" ? sourceChallenge.id : undefined,
+          clientKey: text(sourceChallenge?._key, 100),
           type,
           question,
           explanation,
@@ -416,6 +413,7 @@ export function normalizeCourseDraft(raw: any): { value?: CourseDraft; error?: s
       }
       lessons.push({
         id: typeof sourceLesson?.id === "string" ? sourceLesson.id : undefined,
+        clientKey: text(sourceLesson?._key, 100),
         title: lessonTitle,
         description: nullableText(sourceLesson?.description, 500),
         conceptIntro: nullableText(sourceLesson?.conceptIntro, 4000),
@@ -424,6 +422,7 @@ export function normalizeCourseDraft(raw: any): { value?: CourseDraft; error?: s
     }
     units.push({
       id: typeof sourceUnit?.id === "string" ? sourceUnit.id : undefined,
+      clientKey: text(sourceUnit?._key, 100),
       title: unitTitle,
       description: nullableText(sourceUnit?.description, 500),
       lessons,
@@ -798,6 +797,97 @@ async function lessonLockMessage(prisma: any, jwtUser: JwtPayload, lesson: any):
   return null;
 }
 
+function lessonPayload(lesson: any, progress: any, completedIds: Set<string>) {
+  return {
+    id: lesson.id, title: lesson.title, description: lesson.description, conceptIntro: lesson.conceptIntro,
+    course: {
+      id: lesson.unit.course.id,
+      title: lesson.unit.course.title,
+      language: lesson.unit.course.language,
+      accentColor: lesson.unit.course.accentColor,
+    },
+    profile: profileJson(progress),
+    revision: lesson.unit.course.updatedAt?.toISOString(),
+    challenges: lesson.challenges.map((challenge: any) => ({
+      id: challenge.id,
+      type: challenge.type,
+      question: languageQuestAssessmentPrompt(
+        challenge.question,
+        challenge.type,
+        challenge.options.map((option: any) => option.text),
+      ),
+      listeningText: languageQuestListeningText(challenge, lesson.unit.course.language),
+      explanation: challenge.explanation,
+      hint: challenge.hint
+        ? languageQuestAssessmentPrompt(
+            challenge.hint,
+            challenge.type,
+            challenge.options.map((option: any) => option.text),
+          )
+        : challenge.hint,
+      completed: completedIds.has(challenge.id),
+      options: shuffle(challenge.options).map((option: any) => ({
+        id: option.id, text: option.text, emoji: option.emoji, audioText: option.audioText,
+        pinyin: languageQuestPinyin(option.text, lesson.unit.course.language),
+      })),
+    })),
+    cards: lessonStudyCards(lesson.challenges, lesson.unit.course.language),
+  };
+}
+
+function gradeLessonChallenge(challenge: any, body: any) {
+  const optionId = text(body?.optionId, 100);
+  const orderedOptionIds = Array.isArray(body?.orderedOptionIds)
+    ? body.orderedOptionIds.filter((id: unknown): id is string => typeof id === "string")
+    : null;
+  const matchedPairs = Array.isArray(body?.matchedPairs)
+    ? body.matchedPairs.filter(
+        (pair: unknown): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "string"),
+      )
+    : null;
+  const typedAnswer = text(body?.typedAnswer, 500);
+  let isCorrect: boolean;
+  let correctOptionId: string;
+  let correctAnswer: string;
+  if (challenge.type === "REORDER") {
+    const canonicalIds = challenge.options.map((option: any) => option.id);
+    if (!isValidReorderSubmission(canonicalIds, orderedOptionIds)) {
+      return { status: 400, error: "Place every tile before checking your answer" };
+    }
+    const optionTextById = new Map<string, string>(
+      challenge.options.map((option: any): [string, string] => [option.id, option.text]),
+    );
+    isCorrect = reorderChallengeIsCorrect(canonicalIds, orderedOptionIds, optionTextById);
+    correctOptionId = canonicalIds[0];
+    correctAnswer = challenge.options.map((option: any) => option.text).join(" ");
+  } else if (challenge.type === "MATCHING") {
+    const canonicalIds = challenge.options.map((option: any) => option.id);
+    if (!isValidMatchingSubmission(canonicalIds, matchedPairs)) {
+      return { status: 400, error: "Connect every tile before checking your answer" };
+    }
+    isCorrect = matchingChallengeIsCorrect(canonicalIds, matchedPairs);
+    correctOptionId = canonicalIds[0];
+    correctAnswer = pairedMatchAnswerSummary(challenge.options);
+  } else if (challenge.type === "DICTATION") {
+    if (!typedAnswer) { return { status: 400, error: "Type what you heard" }; }
+    const correctOption = challenge.options.find((option: any) => option.correct);
+    if (!correctOption) { return { status: 409, error: "This challenge has no correct answer configured" }; }
+    isCorrect = languageQuestAnswerMatches(typedAnswer, correctOption.text);
+    correctOptionId = correctOption.id;
+    correctAnswer = correctOption.text;
+  } else {
+    if (!optionId) { return { status: 400, error: "Choose an answer" }; }
+    const selected = challenge.options.find((option: any) => option.id === optionId);
+    if (!selected) { return { status: 400, error: "That answer does not belong to this challenge" }; }
+    const correctOption = challenge.options.find((option: any) => option.correct);
+    if (!correctOption) { return { status: 409, error: "This challenge has no correct answer configured" }; }
+    isCorrect = Boolean(selected.correct);
+    correctOptionId = correctOption.id;
+    correctAnswer = correctOption.text;
+  }
+  return { correct: isCorrect, correctOptionId, correctAnswer };
+}
+
 function lessonStudyCards(challenges: any[], language: string) {
   if (!languageQuestCourseUsesStudyCards(language)) return [];
   return challenges.flatMap((challenge: any) => {
@@ -933,9 +1023,17 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
   // monitored certificate exam. It is eligible only when the server can stream
   // protected audio; other objective question types remain available.
   const finalExamChallengeIsEligible = (challenge: any, language: string) =>
-    languageQuestFinalExamTypeIsEligible(challenge.type, voiceService.canSynthesize(
+    languageQuestFinalExamTypeIsEligible(challenge.type, challenge.type === "DICTATION" && voiceService.canSynthesize(
       challenge.options?.find((option: any) => option.correct)?.text || "", language,
     ));
+  const examChallengeSelection = {
+    id: true,
+    type: true,
+    options: {
+      where: { correct: true, challenge: { type: "DICTATION" } },
+      select: { text: true, correct: true },
+    },
+  };
   const voiceLimiter = rateLimit({
     windowMs: 60_000,
     max: 20,
@@ -1252,7 +1350,10 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
         where: { userId: jwtUser.userId, status: "IN_PROGRESS", expiresAt: { lte: new Date() } },
         data: { status: "EXPIRED", submittedAt: new Date() },
       });
-      const [progress, courses, completedRows, surpriseCardUnlocks, finalExamAttempts] = await Promise.all([
+      const now = new Date();
+      const { dayStart, dayEnd } = languageQuestPeriodBounds(now);
+      const reviewScope = { userId: jwtUser.userId, challenge: { lesson: { unit: { course: { published: true } } } } };
+      const [progress, courses, completedRows, surpriseCardUnlocks, finalExamAttempts, due, weak, reviews] = await Promise.all([
         getProgress(prisma, jwtUser.userId),
         prisma.languageQuestCourse.findMany({
           where: { published: true },
@@ -1260,13 +1361,18 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           include: {
             units: {
               orderBy: { order: "asc" },
-              include: { lessons: { orderBy: { order: "asc" }, include: { challenges: { select: { id: true, type: true, options: { where: { correct: true }, select: { text: true, correct: true } } } } } } },
+              select: {
+                lessons: {
+                  orderBy: { order: "asc" },
+                  select: { id: true, challenges: { select: examChallengeSelection } },
+                },
+              },
             },
           },
         }),
         prisma.languageQuestChallengeProgress.findMany({
           where: { userId: jwtUser.userId, completed: true },
-          select: { challengeId: true },
+          select: { challengeId: true, completedAt: true },
         }),
         prisma.languageQuestSurpriseCardUnlock.findMany({
           where: { userId: jwtUser.userId },
@@ -1281,6 +1387,16 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
             createdAt: true, updatedAt: true,
           },
         }),
+        prisma.languageQuestMasteryProgress.count({ where: {
+          ...reviewScope, dueAt: { lte: now }, OR: [{ lastReviewedAt: null }, { lastReviewedAt: { lt: dayStart } }],
+        } }),
+        prisma.languageQuestMasteryProgress.count({ where: {
+          ...reviewScope, AND: [
+            { OR: [{ wrongReviews: { gt: 0 } }, { recentAccuracy: { lt: 0.8 } }] },
+            { OR: [{ lastReviewedAt: null }, { lastReviewedAt: { lt: dayStart } }] },
+          ],
+        } }),
+        prisma.languageQuestMasteryProgress.count({ where: { ...reviewScope, lastReviewedAt: { gte: dayStart, lt: dayEnd } } }),
       ]);
       const completed = new Set<string>(completedRows.map((row: any) => row.challengeId));
       const finalExamsByCourse = new Map<string, any[]>();
@@ -1290,6 +1406,10 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
         finalExamsByCourse.set(attempt.courseId, attempts);
       }
       res.json({
+        studyActivity: {
+          day: languageQuestDayKey(now), due, weak, reviews,
+          newAnswers: completedRows.filter((row: any) => row.completedAt && row.completedAt >= dayStart && row.completedAt < dayEnd).length,
+        },
         profile: profileJson(progress),
         surpriseCards: surpriseCardCollectionJson(surpriseCardUnlocks),
         canManage: isManager(jwtUser.role),
@@ -1695,7 +1815,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
             include: {
               lessons: {
                 orderBy: { order: "asc" },
-                include: { challenges: { orderBy: { order: "asc" }, select: { id: true, type: true, options: { where: { correct: true }, select: { text: true, correct: true } } } } },
+                select: { id: true, title: true, description: true, challenges: { orderBy: { order: "asc" }, select: examChallengeSelection } },
               },
             },
           },
@@ -2019,7 +2139,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       .map((entry: any) => ({
         challengeId: entry.challengeId,
         optionId: typeof entry.optionId === "string" ? entry.optionId : null,
-        typedAnswer: text(entry.typedAnswer, 300) || null,
+        typedAnswer: text(entry.typedAnswer, 500) || null,
       }));
     if (!attemptId || answers.length === 0 || answers.length > Math.max(LANGUAGE_QUEST_FINAL_EXAM_MAX_QUESTIONS, LANGUAGE_QUEST_GED_EXAM_MAX_QUESTIONS)) {
       res.status(400).json({ error: "Submit every final exam answer" });
@@ -2396,47 +2516,9 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
         where: { userId: jwtUser.userId, challengeId: { in: lesson.challenges.map((challenge: any) => challenge.id) } },
         select: { challengeId: true, completed: true },
       });
-      const completedIds = new Set(completions.filter((row: any) => row.completed).map((row: any) => row.challengeId));
+      const completedIds = new Set<string>(completions.filter((row: any) => row.completed).map((row: any) => row.challengeId));
 
-      res.json({
-        id: lesson.id, title: lesson.title, description: lesson.description, conceptIntro: lesson.conceptIntro,
-        course: {
-          id: lesson.unit.course.id,
-          title: lesson.unit.course.title,
-          language: lesson.unit.course.language,
-          accentColor: lesson.unit.course.accentColor,
-        },
-        profile: profileJson(progress),
-        challenges: lesson.challenges.map((challenge: any) => ({
-          id: challenge.id,
-          type: challenge.type,
-          question: languageQuestAssessmentPrompt(
-            challenge.question,
-            challenge.type,
-            challenge.options.map((option: any) => option.text),
-          ),
-          explanation: challenge.explanation,
-          // The hint is shown *before* the learner answers (unlike
-          // `explanation`, which only appears in post-answer feedback), so it
-          // needs the same spoiler redaction as `question` — otherwise an
-          // author could accidentally write a hint containing a
-          // "Pronunciation:"/"Example:" clue or, for REORDER, the literal
-          // answer sentence, and it would reach the learner unfiltered.
-          hint: challenge.hint
-            ? languageQuestAssessmentPrompt(
-                challenge.hint,
-                challenge.type,
-                challenge.options.map((option: any) => option.text),
-              )
-            : challenge.hint,
-          completed: completedIds.has(challenge.id),
-          options: shuffle(challenge.options).map((option: any) => ({
-            id: option.id, text: option.text, emoji: option.emoji, audioText: option.audioText,
-            pinyin: languageQuestPinyin(option.text, lesson.unit.course.language),
-          })),
-        })),
-        cards: lessonStudyCards(lesson.challenges, lesson.unit.course.language),
-      });
+      res.json(lessonPayload(lesson, progress, completedIds));
     } catch (error) {
       logger.error("Error loading Learning Quest lesson:", error);
       if (!databaseError(res, error)) res.status(500).json({ error: "Unable to load the lesson" });
@@ -2477,20 +2559,6 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
 
   app.post("/api/language-quest/challenges/:id/answer", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const optionId = text(req.body?.optionId, 100);
-    // REORDER challenges submit the whole sequence the learner built, MATCHING
-    // submits the tile pairs they connected, DICTATION submits typed text --
-    // everything else (SELECT/ASSIST/CLOZE/ODD_ONE_OUT/MINIMAL_PAIR_LISTENING)
-    // still submits one optionId, checked the original way.
-    const orderedOptionIds = Array.isArray(req.body?.orderedOptionIds)
-      ? req.body.orderedOptionIds.filter((id: unknown): id is string => typeof id === "string")
-      : null;
-    const matchedPairs = Array.isArray(req.body?.matchedPairs)
-      ? req.body.matchedPairs.filter(
-          (pair: unknown): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "string"),
-        )
-      : null;
-    const typedAnswer = text(req.body?.typedAnswer, 300);
     try {
       const challenge = await prisma.languageQuestChallenge.findUnique({
         where: { id: req.params.id },
@@ -2508,46 +2576,17 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       const lockMessage = await lessonLockMessage(prisma, jwtUser, challenge.lesson);
       if (lockMessage) { res.status(403).json({ error: lockMessage }); return; }
 
-      let isCorrect: boolean;
-      let correctOptionId: string;
-      let correctAnswer: string;
-      if (challenge.type === "REORDER") {
-        const canonicalIds = challenge.options.map((option: any) => option.id);
-        if (!isValidReorderSubmission(canonicalIds, orderedOptionIds)) {
-          res.status(400).json({ error: "Place every tile before checking your answer" });
-          return;
-        }
-        const optionTextById = new Map<string, string>(
-          challenge.options.map((option: any): [string, string] => [option.id, option.text]),
-        );
-        isCorrect = reorderChallengeIsCorrect(canonicalIds, orderedOptionIds, optionTextById);
-        correctOptionId = canonicalIds[0];
-        correctAnswer = challenge.options.map((option: any) => option.text).join(" ");
-      } else if (challenge.type === "MATCHING") {
-        const canonicalIds = challenge.options.map((option: any) => option.id);
-        if (!isValidMatchingSubmission(canonicalIds, matchedPairs)) {
-          res.status(400).json({ error: "Connect every tile before checking your answer" });
-          return;
-        }
-        isCorrect = matchingChallengeIsCorrect(canonicalIds, matchedPairs);
-        correctOptionId = canonicalIds[0];
-        correctAnswer = pairedMatchAnswerSummary(challenge.options);
-      } else if (challenge.type === "DICTATION") {
-        if (!typedAnswer) { res.status(400).json({ error: "Type what you heard" }); return; }
-        const correctOption = challenge.options.find((option: any) => option.correct);
-        if (!correctOption) { res.status(409).json({ error: "This challenge has no correct answer configured" }); return; }
-        isCorrect = languageQuestAnswerMatches(typedAnswer, correctOption.text);
-        correctOptionId = correctOption.id;
-        correctAnswer = correctOption.text;
-      } else {
-        if (!optionId) { res.status(400).json({ error: "Choose an answer" }); return; }
-        const selected = challenge.options.find((option: any) => option.id === optionId);
-        if (!selected) { res.status(400).json({ error: "That answer does not belong to this challenge" }); return; }
-        const correctOption = challenge.options.find((option: any) => option.correct);
-        if (!correctOption) { res.status(409).json({ error: "This challenge has no correct answer configured" }); return; }
-        isCorrect = Boolean(selected.correct);
-        correctOptionId = correctOption.id;
-        correctAnswer = correctOption.text;
+      const graded = gradeLessonChallenge(challenge, req.body);
+      if ("error" in graded) { res.status(graded.status).json({ error: graded.error }); return; }
+      const { correct: isCorrect, correctOptionId, correctAnswer } = graded;
+      const requestId = req.body?.requestId;
+      if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(requestId))) {
+        res.status(400).json({ error: "Invalid answer receipt" });
+        return;
+      }
+      if (req.body?.revision && req.body.revision !== challenge.lesson.unit.course.updatedAt.toISOString()) {
+        res.status(409).json({ error: "This lesson changed. Reload to start the updated lesson." });
+        return;
       }
       const now = new Date();
       // Make sure a progress row exists before we try to lock it below (upsert
@@ -2566,6 +2605,19 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           SELECT * FROM "LanguageQuestUserProgress" WHERE "userId" = ${jwtUser.userId} FOR UPDATE
         `;
         let progress = rows[0];
+        const userId = jwtUser.userId;
+        if (requestId) {
+          const receipt = await tx.languageQuestAnswerReceipt.findUnique({ where: { userId_requestId: { userId, requestId } } });
+          if (receipt) {
+            if (receipt.challengeId !== challenge.id) return { invalidReceipt: true };
+            return { correct: receipt.correct, pointsAwarded: receipt.pointsAwarded, profile: profileJson(progress), unlockedRewardIds: [] };
+          }
+        }
+        const recordReceipt = async (pointsAwarded: number) => {
+          if (requestId) await tx.languageQuestAnswerReceipt.create({
+            data: { userId, requestId, challengeId: challenge.id, correct: isCorrect, pointsAwarded },
+          });
+        };
         if (
           progress?.updatedAt
           && languageQuestDayKey(progress.updatedAt) !== languageQuestDayKey(now)
@@ -2655,6 +2707,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
               },
             });
           }
+          await recordReceipt(pointsAwarded);
           return {
             correct: true,
             pointsAwarded,
@@ -2671,8 +2724,10 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           where: { userId: jwtUser.userId },
           data: { activeCourseId: challenge.lesson.unit.courseId, hearts: Math.max(0, progress.hearts - 1) },
         });
+        await recordReceipt(0);
         return { correct: false, pointsAwarded: 0, profile: profileJson(updated), unlockedRewardIds: [] };
       });
+      if (result.invalidReceipt) { res.status(409).json({ error: "Answer receipt does not match this question" }); return; }
       if (result.outOfHearts) {
         res.status(403).json({
           error: "You're out of hearts for new challenges. Take a Heart Refill Quiz, replay a finished lesson, or come back after your daily refill.",
@@ -2814,6 +2869,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
     const jwtUser = (req as any).user as JwtPayload;
     const now = new Date();
     const weakMode = req.query.mode === "weak";
+    const chainMode = req.query.mode === "chain";
     try {
       const completed = await prisma.languageQuestChallengeProgress.findMany({
         where: { userId: jwtUser.userId, completed: true },
@@ -2859,7 +2915,11 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
         }),
         prisma.languageQuestMasteryProgress.count({ where: weakWhere }),
         prisma.languageQuestMasteryProgress.findMany({
-          where: weakMode ? weakWhere : { userId: jwtUser.userId, dueAt: { lte: now } },
+          where: weakMode ? weakWhere : {
+            userId: jwtUser.userId,
+            dueAt: { lte: now },
+            ...(chainMode ? { OR: [{ lastReviewedAt: null }, { lastReviewedAt: { lt: dayStart } }] } : {}),
+          },
           take: weakMode ? 250 : 10,
           orderBy: weakMode
             ? [{ recentAccuracy: { sort: "asc", nulls: "last" } }, { wrongReviews: "desc" }, { lastReviewedAt: "asc" }]
@@ -2923,6 +2983,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           accuracyPercent: Math.round(languageQuestMasteryAccuracy(row.correctReviews, row.wrongReviews, row.recentAccuracy) * 100),
           skillLabel: `${row.challenge.lesson.unit.course.category} · ${skillLabels[row.challenge.type] ?? "Practice"}`,
           type: row.challenge.type,
+          listeningText: languageQuestListeningText(row.challenge, row.challenge.lesson.unit.course.language),
           question: languageQuestAssessmentPrompt(
             row.challenge.question,
             row.challenge.type,
@@ -2960,7 +3021,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           (pair: unknown): pair is [string, string] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "string"),
         )
       : null;
-    const typedAnswer = text(req.body?.typedAnswer, 300);
+    const typedAnswer = text(req.body?.typedAnswer, 500);
     const confidence = isLanguageQuestMasteryConfidence(req.body?.confidence) ? req.body.confidence : "GOOD";
     const weakMode = req.body?.mode === "weak";
     const now = new Date();
@@ -3883,6 +3944,22 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
         ) || [],
       );
       const classroomMemberIds = classroom.members.map((membership: any) => membership.user.id);
+      const attempts = await prisma.languageQuestChallengeProgress.findMany({
+        where: {
+          userId: { in: classroomMemberIds },
+          ...(classroom.focusCourseId ? { challenge: { lesson: { unit: { courseId: classroom.focusCourseId } } } } : {}),
+          lastAttemptAt: { gte: new Date(Date.now() - 14 * 86400000) },
+        },
+        select: {
+          userId: true, attempts: true, wrongAttempts: true, completed: true, lastAttemptAt: true,
+          challenge: { select: { type: true, lesson: { select: { title: true } } } },
+        },
+      });
+      const byLearner = new Map<string, typeof attempts>();
+      for (const row of attempts) {
+        if (!byLearner.has(row.userId)) byLearner.set(row.userId, []);
+        byLearner.get(row.userId)!.push(row);
+      }
       const challenges = await Promise.all(classroom.challenges.map(async (challenge: any) => {
         const progressXp = await classroomChallengeProgress(prisma, {
           ...challenge,
@@ -3922,7 +3999,13 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
             ? completedIds.filter((id: string) => focusChallengeIds.has(id)).length
             : completedIds.length;
           const denominator = focusChallengeIds.size || completedIds.length;
+          const recentAttempts = byLearner.get(membership.user.id) ?? [];
+          const lastAttempt = recentAttempts.reduce((last: Date | null, row: { lastAttemptAt: Date }) =>
+            !last || row.lastAttemptAt > last ? row.lastAttemptAt : last, null);
           return {
+            intervention: membership.user.isActive
+              ? recommendIntervention(recentAttempts, membership.joinedAt, new Date(), Boolean(classroom.focusCourseId))
+              : null,
             userId: membership.user.id,
             name: `${membership.user.firstName} ${membership.user.lastName}`.trim(),
             avatarId: membership.user.languageQuestAvatar || DEFAULT_LANGUAGE_QUEST_AVATAR,
@@ -3931,7 +4014,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
             points: membership.user.languageQuestProgress?.points || 0,
             currentStreak: membership.user.languageQuestProgress?.currentStreak || 0,
             bestStreak: membership.user.languageQuestProgress?.bestStreak || 0,
-            lastPlayedDate: membership.user.languageQuestProgress?.lastPlayedDate || null,
+            lastPlayedDate: lastAttempt ?? membership.user.languageQuestProgress?.lastPlayedDate ?? null,
             completedChallenges: completedIds.length,
             focusCompleted,
             focusProgressPercent: denominator ? Math.round((focusCompleted / denominator) * 100) : 0,
@@ -4281,6 +4364,108 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
     }
   });
 
+  app.post("/api/language-quest/manage/preview", authMiddleware, async (req, res) => {
+    const jwtUser = (req as any).user as JwtPayload;
+    if (!isManager(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
+    const { value, error } = normalizeCourseDraft({
+      title: req.body?.title || "Preview", language: req.body?.language, accentColor: req.body?.accentColor,
+      units: [{ title: "Preview", lessons: [req.body?.lesson] }],
+    });
+    const draft = value?.units[0].lessons[0];
+    if (!value || !draft?.challenges.length) {
+      res.status(400).json({ error: error || "Add a question to preview this lesson" });
+      return;
+    }
+    const lesson = {
+      ...draft, id: "preview", unit: { course: { ...value, id: "preview" } },
+      challenges: draft.challenges.map((challenge, index) => ({
+        ...challenge, id: String(index),
+        options: challenge.options.map((option, i) => ({ ...option, id: String(i) })),
+      })),
+    };
+    const progress = { hearts: LANGUAGE_QUEST_MAX_HEARTS, points: 0, currentStreak: 0, bestStreak: 0, activeCourseId: null };
+    if (req.body.challengeId === undefined) {
+      res.json(lessonPayload(lesson, progress, new Set()));
+      return;
+    }
+    const challenge = lesson.challenges.find(item => item.id === req.body.challengeId);
+    if (!challenge) { res.status(400).json({ error: "Unknown preview question" }); return; }
+    const graded = gradeLessonChallenge(challenge, req.body.answer);
+    if ("error" in graded) { res.status(graded.status).json({ error: graded.error }); return; }
+    res.json({ ...graded, profile: profileJson(progress), pointsAwarded: 0, unlockedRewardIds: [] });
+  });
+
+  app.post("/api/language-quest/challenges/:id/report", authMiddleware, async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    const reason = req.body?.reason;
+    const details = text(req.body?.details, 600);
+    if (!questReportReasons.includes(reason) || (reason === "Other" && !details)) {
+      res.status(400).json({ error: "Select an issue and describe any other problem" });
+      return;
+    }
+    try {
+      const challenge = await prisma.languageQuestChallenge.findUnique({
+        where: { id: req.params.id }, include: { lesson: { include: { unit: { include: { course: true } } } } },
+      });
+      if (!challenge || !(await canAccessLanguageQuestCourse(prisma, user, challenge.lesson.unit.course))
+        || await lessonLockMessage(prisma, user, challenge.lesson)) {
+        res.status(404).json({ error: "Question not available" });
+        return;
+      }
+      const key = { userId: user.userId, challengeId: challenge.id };
+      await prisma.languageQuestQuestionReport.upsert({
+        where: { userId_challengeId: key }, create: { ...key, reason, details }, update: { reason, details, resolvedAt: null },
+      });
+      res.json({ submitted: true });
+    } catch (error) {
+      logger.error("Question report failed", error);
+      res.status(500).json({ error: "Could not send this report. Please retry." });
+    }
+  });
+
+  const reportScope = (user: JwtPayload) => user.role === "ADMIN" ? {} : {
+    challenge: { lesson: { unit: { course: { createdById: user.userId } } } },
+  };
+
+  app.get("/api/language-quest/manage/reports", authMiddleware, async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    if (!isManager(user.role)) { res.status(403).json({ error: "Forbidden" }); return; }
+    try {
+      const reports = await prisma.languageQuestQuestionReport.findMany({
+        where: { ...reportScope(user), resolvedAt: null }, orderBy: { updatedAt: "asc" }, take: 100,
+        select: {
+          id: true, reason: true, details: true, updatedAt: true,
+          challenge: { select: {
+            id: true, question: true, order: true, lesson: { select: {
+              title: true, unit: { select: { title: true, course: { select: { id: true, title: true } } } },
+            } },
+          } },
+        },
+      });
+      res.json(reports);
+    } catch (error) {
+      logger.error("Question reports unavailable", error);
+      res.status(500).json({ error: "Could not load question reports" });
+    }
+  });
+
+  app.patch("/api/language-quest/manage/reports/:id", authMiddleware, async (req, res) => {
+    const user = (req as any).user as JwtPayload;
+    if (!isManager(user.role)) { res.status(403).json({ error: "Forbidden" }); return; }
+    try {
+      const updatedAt = new Date(req.body?.updatedAt);
+      if (!Number.isFinite(updatedAt.getTime())) { res.status(400).json({ error: "Missing report version" }); return; }
+      const result = await prisma.languageQuestQuestionReport.updateMany({
+        where: { ...reportScope(user), id: req.params.id, updatedAt, resolvedAt: null }, data: { resolvedAt: new Date() },
+      });
+      if (!result.count) { res.status(409).json({ error: "Report changed or unavailable. Refresh the list." }); return; }
+      res.json({ resolved: true });
+    } catch (error) {
+      logger.error("Report resolution failed", error);
+      res.status(500).json({ error: "Could not resolve report" });
+    }
+  });
+
   app.get("/api/language-quest/manage/courses", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (!isManager(jwtUser.role)) { res.status(403).json({ error: "Forbidden" }); return; }
@@ -4375,6 +4560,10 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       });
       if (!current) throw Object.assign(new Error("Course not found"), { statusCode: 404 });
 
+      const createdIds = new Map<string, string>();
+      const trackIdentity = (item: DraftIdentity, id: string) => {
+        if (!item.id && item.clientKey) createdIds.set(item.clientKey, id);
+      };
       const unitMap = new Map(current.units.map((unit: any) => [unit.id, unit]));
       const lessonMap = new Map(current.units.flatMap((unit: any) => unit.lessons).map((lesson: any) => [lesson.id, lesson]));
       const challengeMap = new Map(current.units.flatMap((unit: any) => unit.lessons.flatMap((lesson: any) => lesson.challenges)).map((challenge: any) => [challenge.id, challenge]));
@@ -4414,6 +4603,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
             : existingUnit)
           : await tx.languageQuestUnit.create({ data: { courseId, title: unitDraft.title, description: unitDraft.description, order: unitOrder } });
         savedUnitIds.push(unit.id);
+        trackIdentity(unitDraft, unit.id);
 
         const currentLessons = existingUnit?.lessons ?? [];
         const lessonsReordered = sequenceChanged(currentLessons, unitDraft.lessons);
@@ -4434,6 +4624,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
               : existingLesson)
             : await tx.languageQuestLesson.create({ data: { unitId: unit.id, title: lessonDraft.title, description: lessonDraft.description, conceptIntro: lessonDraft.conceptIntro, order: lessonOrder } });
           savedLessonIds.push(lesson.id);
+          trackIdentity(lessonDraft, lesson.id);
 
           const currentChallenges = existingLesson?.challenges ?? [];
           const challengesReordered = sequenceChanged(currentChallenges, lessonDraft.challenges);
@@ -4454,6 +4645,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
                 : existingChallenge)
               : await tx.languageQuestChallenge.create({ data: { lessonId: lesson.id, type: challengeDraft.type, question: challengeDraft.question, explanation: challengeDraft.explanation, hint: challengeDraft.hint, order: challengeOrder } });
             savedChallengeIds.push(challenge.id);
+            trackIdentity(challengeDraft, challenge.id);
 
             const currentOptions = existingChallenge?.options ?? [];
             const optionsReordered = sequenceChanged(currentOptions, challengeDraft.options);
@@ -4474,6 +4666,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
                   : existingOption)
                 : await tx.languageQuestOption.create({ data: { challengeId: challenge.id, text: optionDraft.text, correct: optionDraft.correct, emoji: optionDraft.emoji, audioText: optionDraft.audioText, order: optionOrder } });
               savedOptionIds.push(option.id);
+              trackIdentity(optionDraft, option.id);
             }
             const deletedOptions = removedIds(currentOptions, savedOptionIds);
             if (deletedOptions.length) await tx.languageQuestOption.deleteMany({ where: { id: { in: deletedOptions }, challengeId: challenge.id } });
@@ -4487,7 +4680,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       const deletedUnits = removedIds(current.units, savedUnitIds);
       if (deletedUnits.length) await tx.languageQuestUnit.deleteMany({ where: { id: { in: deletedUnits }, courseId } });
 
-      return tx.languageQuestCourse.update({
+      const saved = await tx.languageQuestCourse.update({
         where: { id: courseId },
         data: {
           title: draft.title, description: draft.description, language: draft.language,
@@ -4496,6 +4689,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
           ...courseUpdates,
         },
       });
+      return { ...saved, createdIds: Object.fromEntries(createdIds) };
     }, { timeout: 30_000 });
   }
 
@@ -4533,6 +4727,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       await createAuditLog(jwtUser.userId, jwtUser.email, "CREATE", "LANGUAGE_QUEST_COURSE", saved.id, `Created Learning Quest course “${saved.title}”`, req.ip || null, req.headers["user-agent"] || null);
       res.status(201).json({
         id: saved.id,
+        createdIds: saved.createdIds,
         updatedAt: saved.updatedAt,
         published: saved.published,
         reviewRequired: saved.reviewRequired,
@@ -4579,6 +4774,7 @@ export function registerLanguageQuestRoutes(deps: Deps): void {
       await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "LANGUAGE_QUEST_COURSE", saved.id, `Updated Learning Quest course “${saved.title}”`, req.ip || null, req.headers["user-agent"] || null);
       res.json({
         id: saved.id,
+        createdIds: saved.createdIds,
         updatedAt: saved.updatedAt,
         published: saved.published,
         reviewRequired: saved.reviewRequired,

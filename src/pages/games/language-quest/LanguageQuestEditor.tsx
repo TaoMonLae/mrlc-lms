@@ -1,3 +1,6 @@
+import { LanguageQuestPreferencesProvider } from '@/src/components/games/LanguageQuestPreferences';
+import { LanguageQuestSupportProvider } from '@/src/components/games/LanguageQuestSupport';
+import LanguageQuestLesson from './LanguageQuestLesson';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { ArrowDown, ArrowLeft, ArrowUp, BarChart3, CheckCircle2, ChevronDown, ChevronUp, ClipboardPaste, Clock3, Eye, GripVertical, MessageSquareWarning, Plus, Save, Send, ShieldCheck, Trash2, Volume2 } from 'lucide-react';
@@ -130,6 +133,7 @@ interface EditorCourse {
 }
 
 interface CourseSaveResult {
+  createdIds?: Record<string, string>;
   id: string;
   updatedAt: string;
   published: boolean;
@@ -245,6 +249,31 @@ function hydrateCourse(raw: any): EditorCourse {
   };
 }
 
+function applySavedCourse(course: EditorCourse, result: CourseSaveResult): EditorCourse {
+  const savedId = (item: { id?: string; _key: string }) => item.id ?? result.createdIds?.[item._key];
+  const resetReview = result.reviewStatus === 'DRAFT';
+  return {
+    ...course,
+    published: result.published,
+    reviewRequired: result.reviewRequired,
+    reviewStatus: result.reviewStatus,
+    reviewNote: resetReview ? '' : course.reviewNote,
+    submittedForReviewAt: resetReview ? null : course.submittedForReviewAt,
+    reviewedAt: resetReview ? null : course.reviewedAt,
+    updatedAt: result.updatedAt,
+    units: course.units.map(unit => ({
+      ...unit, id: savedId(unit),
+      lessons: unit.lessons.map(lesson => ({
+        ...lesson, id: savedId(lesson),
+        challenges: lesson.challenges.map(challenge => ({
+          ...challenge, id: savedId(challenge),
+          options: challenge.options.map(option => ({ ...option, id: savedId(option) })),
+        })),
+      })),
+    })),
+  };
+}
+
 function courseContentSnapshot(course: EditorCourse): string {
   return JSON.stringify({
     title: course.title,
@@ -279,7 +308,7 @@ function ChoiceOptionEditor({ option, index, canRemove, correctLabel, onChange, 
       </div>
       <div className="relative">
         <Volume2 className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-slate-400" />
-        <Input className="pl-8" value={option.audioText} maxLength={500} placeholder="Spoken text (optional)" onChange={(event) => onChange({ ...option, audioText: event.target.value })} aria-label={`Option ${index + 1} spoken text`} />
+        <Input className="pl-8" value={option.audioText} maxLength={500} placeholder="Audio (optional)" onChange={(event) => onChange({ ...option, audioText: event.target.value })} aria-label={`Option ${index + 1} spoken text`} />
       </div>
       <Button type="button" variant="ghost" size="icon" disabled={!canRemove} className="text-rose-500" onClick={onRemove} aria-label={`Remove option ${index + 1}`}><Trash2 className="h-4 w-4" /></Button>
     </div>
@@ -330,7 +359,7 @@ function MatchingTileEditor({ option, label, onChange }: { option: EditorOption;
       </div>
       <div className="relative mt-2">
         <Volume2 className="pointer-events-none absolute left-2 top-2 h-4 w-4 text-slate-400" />
-        <Input className="pl-8" value={option.audioText} maxLength={500} placeholder="Spoken text (optional)" onChange={(event) => onChange({ ...option, audioText: event.target.value })} aria-label={`${label} spoken text`} />
+        <Input className="pl-8" value={option.audioText} maxLength={500} placeholder="Audio (optional)" onChange={(event) => onChange({ ...option, audioText: event.target.value })} aria-label={`${label} spoken text`} />
       </div>
     </div>
   );
@@ -383,7 +412,11 @@ function DictationOptionEditor({ option, onChange }: { option: EditorOption; onC
 function ChallengeEditor({ challenge, index, analytics, onChange, onRemove }: {
   challenge: EditorChallenge; index: number; analytics: ChallengeAnalytics | undefined; onChange: (next: EditorChallenge) => void; onRemove: () => void;
 }) {
-  const [open, setOpen] = useState(!challenge.id);
+  const targeted = challenge.id === new URLSearchParams(window.location.search).get('question');
+  const [open, setOpen] = useState(!challenge.id || targeted);
+  useEffect(() => {
+    if (targeted) document.getElementById('reported-question')?.scrollIntoView({ block: 'center' });
+  }, [targeted]);
   const definition = challengeTypeDefinition(challenge.type);
   const updateOptions = (options: EditorOption[]) => onChange({ ...challenge, options: optionsForChallengeType(challenge.type, options) });
   const updateOption = (optionKey: string, next: EditorOption) => updateOptions(challenge.options.map((option) => option._key === optionKey ? next : option));
@@ -396,7 +429,7 @@ function ChallengeEditor({ challenge, index, analytics, onChange, onRemove }: {
       : 'Mark as correct option';
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 dark:border-surface-raised dark:bg-surface-raised/20">
+    <div id={targeted ? 'reported-question' : undefined} className="rounded-2xl border border-slate-200 bg-slate-50/70 dark:border-surface-raised dark:bg-surface-raised/20">
       <div className="flex items-center gap-3 px-4 py-3">
         <button type="button" className="grid h-7 w-7 place-items-center rounded-lg bg-violet-100 text-xs font-black text-violet-700 dark:bg-violet-500/15 dark:text-violet-300" onClick={() => setOpen((value) => !value)}>{index + 1}</button>
         <div className="min-w-0 flex-1">
@@ -506,7 +539,8 @@ function challengePreviewHint(type: EditorChallengeType): string | null {
   }
 }
 
-function LessonPreviewDialog({ lesson, open, onOpenChange }: {
+function LessonPreviewDialog({ lesson, open, onOpenChange, onPreview }: {
+  onPreview: (lesson: EditorLesson) => void;
   lesson: EditorLesson; open: boolean; onOpenChange: (open: boolean) => void;
 }) {
   return (
@@ -514,8 +548,9 @@ function LessonPreviewDialog({ lesson, open, onOpenChange }: {
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{lesson.title || 'Untitled lesson'} — preview</DialogTitle>
-          <DialogDescription>How each challenge will appear to a learner. Read-only — nothing here is saved.</DialogDescription>
+          <DialogDescription>Check the answer key below or play the current draft without changing progress.</DialogDescription>
         </DialogHeader>
+        <Button disabled={!lesson.challenges.length} onClick={() => onPreview(lesson)}>Start learner preview</Button>
         <div className="space-y-4">
           {lesson.conceptIntro && (
             <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 dark:border-sky-500/20 dark:bg-sky-500/10">
@@ -554,10 +589,12 @@ function LessonPreviewDialog({ lesson, open, onOpenChange }: {
   );
 }
 
-function LessonEditor({ lesson, index, isFirst, isLast, analytics, onChange, onRemove, onMoveUp, onMoveDown }: {
+function LessonEditor({ onPreview, lesson, index, isFirst, isLast, analytics, onChange, onRemove, onMoveUp, onMoveDown }: {
+  onPreview: (lesson: EditorLesson) => void;
   lesson: EditorLesson; index: number; isFirst: boolean; isLast: boolean; analytics: ChallengeAnalyticsMap; onChange: (next: EditorLesson) => void; onRemove: () => void; onMoveUp: () => void; onMoveDown: () => void;
 }) {
-  const [open, setOpen] = useState(!lesson.id);
+  const target = new URLSearchParams(window.location.search).get('question');
+  const [open, setOpen] = useState(!lesson.id || lesson.challenges.some(item => item.id === target));
   const [previewOpen, setPreviewOpen] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -588,7 +625,7 @@ function LessonEditor({ lesson, index, isFirst, isLast, analytics, onChange, onR
         <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={open ? "Collapse" : "Expand"} aria-expanded={open} onClick={() => setOpen((value) => !value)}>{open ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}</Button>
         <Button aria-label="Delete" type="button" variant="ghost" size="icon" className="h-8 w-8 text-rose-500" onClick={onRemove}><Trash2 className="h-4 w-4" /></Button>
       </div>
-      <LessonPreviewDialog lesson={lesson} open={previewOpen} onOpenChange={setPreviewOpen} />
+      <LessonPreviewDialog onPreview={onPreview} lesson={lesson} open={previewOpen} onOpenChange={setPreviewOpen} />
       {open && (
         <div className="space-y-4 border-t border-slate-100 p-4 dark:border-surface-raised">
           <div className="grid gap-3 sm:grid-cols-2">
@@ -645,7 +682,8 @@ function LessonEditor({ lesson, index, isFirst, isLast, analytics, onChange, onR
   );
 }
 
-function UnitEditor({ unit, index, isFirst, isLast, analytics, onChange, onRemove, onMoveUp, onMoveDown }: {
+function UnitEditor({ onPreview, unit, index, isFirst, isLast, analytics, onChange, onRemove, onMoveUp, onMoveDown }: {
+  onPreview: (lesson: EditorLesson) => void;
   unit: EditorUnit; index: number; isFirst: boolean; isLast: boolean; analytics: ChallengeAnalyticsMap; onChange: (next: EditorUnit) => void; onRemove: () => void; onMoveUp: () => void; onMoveDown: () => void;
 }) {
   const [open, setOpen] = useState(true);
@@ -679,6 +717,7 @@ function UnitEditor({ unit, index, isFirst, isLast, analytics, onChange, onRemov
           <div className="space-y-3">
             {unit.lessons.map((lesson, lessonIndex) => (
               <LessonEditor
+                onPreview={onPreview}
                 key={lesson._key}
                 lesson={lesson}
                 index={lessonIndex}
@@ -705,9 +744,12 @@ export default function LanguageQuestEditor() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const [previewLesson, setPreviewLesson] = useState<EditorLesson | null>(null);
   const [course, setCourse] = useState<EditorCourse>(emptyCourse);
   const [savedSnapshot, setSavedSnapshot] = useState<string | null>(isEdit ? null : courseContentSnapshot(course));
   const [loading, setLoading] = useState(isEdit);
+  const [loadError, setLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [analytics, setAnalytics] = useState<ChallengeAnalyticsMap>(new Map());
@@ -721,23 +763,24 @@ export default function LanguageQuestEditor() {
     && !course.retired;
 
   useEffect(() => {
+    setLoadError('');
     if (!id) { setLoading(false); return; }
     const controller = new AbortController();
     setLoading(true);
-    apiGet(`/api/language-quest/manage/courses/${id}`, { signal: controller.signal })
+    apiGet(`/api/language-quest/manage/courses/${id}`, { signal: controller.signal, timeoutMs: 20000 })
       .then((payload) => {
         const hydrated = hydrateCourse(payload);
         setCourse(hydrated);
         setSavedSnapshot(courseContentSnapshot(hydrated));
       })
       .catch((error: any) => {
-        if (error?.name !== 'AbortError') toast.error(error?.message || 'Could not load the course');
+        if (!controller.signal.aborted) setLoadError(error?.message || 'Could not load the course');
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [id]);
+  }, [id, loadAttempt]);
 
   useEffect(() => {
     if (!id) return;
@@ -791,26 +834,8 @@ export default function LanguageQuestEditor() {
       if (isEdit) {
         const submittedCourse = course;
         const result = await apiSend<CourseSaveResult>(`/api/language-quest/manage/courses/${id}`, 'PUT', course);
-        setCourse((current) => ({
-          ...current,
-          published: result.published,
-          reviewRequired: result.reviewRequired,
-          reviewStatus: result.reviewStatus,
-          reviewNote: result.reviewStatus === 'DRAFT' ? '' : current.reviewNote,
-          submittedForReviewAt: result.reviewStatus === 'DRAFT' ? null : current.submittedForReviewAt,
-          reviewedAt: result.reviewStatus === 'DRAFT' ? null : current.reviewedAt,
-          updatedAt: result.updatedAt,
-        }));
-        setSavedSnapshot(courseContentSnapshot({
-          ...submittedCourse,
-          published: result.published,
-          reviewRequired: result.reviewRequired,
-          reviewStatus: result.reviewStatus,
-          reviewNote: result.reviewStatus === 'DRAFT' ? '' : submittedCourse.reviewNote,
-          submittedForReviewAt: result.reviewStatus === 'DRAFT' ? null : submittedCourse.submittedForReviewAt,
-          reviewedAt: result.reviewStatus === 'DRAFT' ? null : submittedCourse.reviewedAt,
-          updatedAt: result.updatedAt,
-        }));
+        setCourse(current => applySavedCourse(current, result));
+        setSavedSnapshot(courseContentSnapshot(applySavedCourse(submittedCourse, result)));
         toast.success(result.published ? 'Course saved and published' : 'Draft saved');
       } else {
         const result = await apiSend<CourseSaveResult>('/api/language-quest/manage/courses', 'POST', course);
@@ -854,7 +879,34 @@ export default function LanguageQuestEditor() {
     }
   };
 
-  if (loading) return <div className="grid min-h-[420px] place-items-center"><div className="h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-600" /></div>;
+  if (loadError) {
+    return (
+      <section className="mx-auto max-w-md py-16 text-center">
+        <h1 className="text-2xl font-bold">Course couldn’t load</h1>
+        <p role="alert" className="my-4 text-sm">{loadError}</p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <Button variant="outline" render={<Link to="/games/language-quest/manage" />} nativeButton={false}>Course Studio</Button>
+          <Button onClick={() => setLoadAttempt(current => current + 1)}>Try again</Button>
+        </div>
+      </section>
+    );
+  }
+  if (loading) return <div role="status" className="grid min-h-[420px] place-items-center"><span className="sr-only">Loading course</span><div className="h-10 w-10 animate-spin rounded-full border-4 border-violet-200 border-t-violet-600" /></div>;
+
+  if (previewLesson) {
+    return (
+      <LanguageQuestPreferencesProvider>
+        <LanguageQuestSupportProvider>
+          <div className="lq-mesh mx-auto min-w-0 max-w-4xl px-4 dark:text-white">
+            <LanguageQuestLesson teacherPreview={{
+              draft: { title: course.title, language: course.language, accentColor: course.accentColor, lesson: previewLesson },
+              exit: () => setPreviewLesson(null),
+            }} />
+          </div>
+        </LanguageQuestSupportProvider>
+      </LanguageQuestPreferencesProvider>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-24">
@@ -866,7 +918,7 @@ export default function LanguageQuestEditor() {
         <div className="flex flex-wrap gap-2">
           {dirty && <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">Unsaved changes</Badge>}
           {isEdit && (
-            <Button variant="outline" render={<Link to={`/games/language-quest/analytics?courseId=${id}`} />} nativeButton={false}>
+            <Button variant="outline" onClick={confirmLeave} render={<Link to={`/games/language-quest/analytics?courseId=${id}`} />} nativeButton={false}>
               <BarChart3 className="mr-2 h-4 w-4" /> View analytics
             </Button>
           )}
@@ -963,6 +1015,7 @@ export default function LanguageQuestEditor() {
       <div className="space-y-5">
         {course.units.map((unit, unitIndex) => (
           <UnitEditor
+            onPreview={setPreviewLesson}
             key={unit._key}
             unit={unit}
             index={unitIndex}
@@ -979,7 +1032,7 @@ export default function LanguageQuestEditor() {
 
       <Button type="button" variant="outline" className="w-full border-2 border-dashed py-6" onClick={() => setCourse((current) => ({ ...current, units: [...current.units, newUnit()] }))}><Plus className="mr-2 h-4 w-4" /> Add unit</Button>
 
-      <div className="fixed bottom-4 right-4 z-20 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-xl backdrop-blur dark:border-surface-raised dark:bg-surface-indigo/95">
+      <div className="fixed bottom-4 right-20 z-20 rounded-2xl border border-slate-200 bg-white/95 p-2 shadow-xl backdrop-blur dark:border-surface-raised dark:bg-surface-indigo/95">
         <Button onClick={() => void save()} disabled={saving || submitting}><Save className="mr-2 h-4 w-4" /> {saving ? 'Saving…' : reviewRequired ? 'Save draft' : course.published ? 'Save & publish' : 'Save draft'}</Button>
       </div>
     </div>
