@@ -74,7 +74,8 @@ function HeartRefillBar({
   );
 }
 
-function CourseLibrary({ courses, progressSavedText }: { courses: LanguageQuestCourseSummary[]; progressSavedText: string }) {
+function CourseLibrary({ courses }: { courses: LanguageQuestCourseSummary[] }) {
+  const { explanationLanguage, lq } = useLanguageQuestSupport();
   const [params] = useSearchParams();
   const [query, setQuery] = useState(() => (params.get('q') ?? '').slice(0, 160));
   const search = query.trim().toLocaleLowerCase();
@@ -90,7 +91,7 @@ function CourseLibrary({ courses, progressSavedText }: { courses: LanguageQuestC
         <div>
           <p className="text-xs font-black uppercase tracking-[0.16em] text-[var(--lq-signal-blue)]">Continue learning</p>
           <h2 id="language-quest-course-library-title" className="mt-1 text-xl font-bold text-[var(--lq-charcoal)] dark:text-white">Choose a course</h2>
-          <p className="mt-1 text-sm text-[var(--lq-slate-caption)] dark:text-slate-300">{progressSavedText}</p>
+          <p lang={explanationLanguage} className="mt-1 text-sm text-[var(--lq-slate-caption)] dark:text-slate-300">{lq('progressSaved')}</p>
         </div>
       </div>
 
@@ -352,7 +353,7 @@ export default function LanguageQuestHome() {
         </div>
 
         <TabsContent value="learn" className="space-y-5 outline-none">
-          <QuestReveal><CourseLibrary courses={data.courses} progressSavedText={lq('progressSaved')} /></QuestReveal>
+          <QuestReveal><CourseLibrary courses={data.courses} /></QuestReveal>
           <div className="flex items-start gap-3 border-y border-[var(--lq-steel-border)] bg-white/45 px-1 py-4 dark:border-slate-700 dark:bg-slate-900/25">
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--lq-steel-border)] bg-white text-[var(--lq-signal-blue)] dark:border-slate-700 dark:bg-slate-900"><WholeWord className="h-4 w-4" /></span>
             <div>

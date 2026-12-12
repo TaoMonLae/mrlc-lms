@@ -112,11 +112,14 @@
   --font-myanmar: "Khit Haungg", "Noto Sans Myanmar", ui-sans-serif, system-ui, sans-serif;
 }
 
-/* Myanmar/Mon body text is rendered with Padauk (loaded from Google Fonts in
-   index.html) — a Unicode-compliant font with correct stacked-glyph metrics for
-   both Burmese and Mon. The previous Pyidaungsu @font-face was removed because
-   its bundled .ttf no longer ships, so it 404'd and fell through to Padauk
-   anyway; Padauk is now referenced directly. */
+@font-face {
+  font-family: "Khit Haungg Mon";
+  src: url("/fonts/Z20-KhitHaungg-Mon-fixed.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+1000-109F, U+A9E0-A9FF, U+AA60-AA7F;
+}
 
 /* Zawgyi-era Myanmar display font, donated for use in the app's News
    headlines. Regular + Bold weights are both registered against the same
@@ -442,33 +445,41 @@
    with proper Myanmar metrics and give every text element more vertical room.
    These rules are unlayered on purpose so they win over Tailwind utilities. */
 
-[lang='mnw'].mon-calendar-text {
-  font-family: 'Padauk', 'Noto Sans Myanmar', 'Myanmar Text', 'Myanmar Sangam MN', sans-serif;
-  line-height: 1.9;
-  letter-spacing: normal;
-  overflow-wrap: anywhere;
-}
-
 html[lang='my'] body,
-html[lang='mnw'] body {
+.font-sans:lang(my),
+body [lang='my'] {
   font-family: 'Padauk', 'Noto Sans Myanmar', 'Myanmar Text', 'Myanmar Sangam MN',
     'Inter', 'Geist Variable', system-ui, sans-serif;
 }
 
+html[lang|='mnw'] body,
+.font-sans:lang(mnw),
+body [lang|='mnw'] {
+  font-family: 'Khit Haungg Mon', 'IBM Plex Sans Variable', 'Padauk', 'Noto Sans Myanmar',
+    'Myanmar Text', 'Myanmar Sangam MN', system-ui, sans-serif;
+  letter-spacing: normal;
+  line-height: 1.9;
+}
+
+[lang|='mnw'].mon-calendar-text {
+  font-synthesis-weight: none;
+  overflow-wrap: anywhere;
+}
+
 html[lang='my'] :is(h1, h2, h3, h4, h5, h6),
-html[lang='mnw'] :is(h1, h2, h3, h4, h5, h6) {
+:is(h1, h2, h3, h4, h5, h6):lang(mnw) {
   line-height: 1.6;
   letter-spacing: normal;
 }
 
 html[lang='my'] :is(p, a, span, label, button, li, td, th, dt, dd, input, textarea, option, legend, figcaption, blockquote),
-html[lang='mnw'] :is(p, a, span, label, button, li, td, th, dt, dd, input, textarea, option, legend, figcaption, blockquote) {
+:is(p, a, span, label, button, li, td, th, dt, dd, input, textarea, option, legend, figcaption, blockquote):lang(mnw) {
   line-height: 1.9;
 }
 
 /* Inputs and buttons size by height, not line-height — keep glyphs unclipped. */
 html[lang='my'] :is(input, button, select),
-html[lang='mnw'] :is(input, button, select) {
+:is(input, button, select):lang(mnw) {
   line-height: 1.7;
 }
 
@@ -1469,6 +1480,10 @@ html[lang='mnw'] :is(input, button, select) {
     radial-gradient(circle at 52% 80%, rgba(217, 70, 239, 0.12), transparent 33rem),
     #090d1a;
   color-scheme: dark;
+}
+
+.lq-mesh [lang|='mnw'] {
+  font-family: 'Khit Haungg Mon', var(--lq-font);
 }
 
 .lq-mesh [lang='my'] {

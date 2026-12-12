@@ -876,7 +876,7 @@ export default function LanguageQuestLesson() {
 
         <main className="flex flex-1 flex-col justify-center py-8">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-2 rounded-full bg-violet-100 px-3 py-1.5 text-xs font-black uppercase tracking-wider text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
+            <span lang={explanationLanguage} className="inline-flex items-center gap-2 rounded-full bg-violet-100 px-3 py-1.5 text-xs font-black uppercase tracking-wider text-violet-700 dark:bg-violet-500/15 dark:text-violet-300">
               <ListChecks className="h-4 w-4" /> {lq('vocabularyTitle')}
             </span>
             <span className="rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-black text-slate-500 dark:border-surface-raised dark:bg-surface-indigo dark:text-slate-300">
@@ -969,7 +969,7 @@ export default function LanguageQuestLesson() {
           )}
         </main>
 
-        <footer className="-mx-4 mt-auto border-t border-slate-200 px-4 py-4 sm:-mx-6 sm:px-6 dark:border-surface-raised">
+        <footer lang={explanationLanguage} className="-mx-4 mt-auto border-t border-slate-200 px-4 py-4 sm:-mx-6 sm:px-6 dark:border-surface-raised">
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-4">
             <Button variant="ghost" onClick={continueAfterVocabulary}>{lq('skipVocabulary')}</Button>
             {vocabularyFeedback ? (
@@ -1014,7 +1014,7 @@ export default function LanguageQuestLesson() {
         <LanguageQuestPhaseStepper phase="spelling" hasVocabulary={vocabularyQuestions.length > 0} hasSpelling={spellingCards.length > 0} hasSentence={sentenceCards.length > 0} accentColor={lesson.course.accentColor} />
 
         <main className="flex flex-1 flex-col justify-center py-8">
-          <p className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-amber-600 dark:text-amber-300">
+          <p lang={explanationLanguage} className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.2em] text-amber-600 dark:text-amber-300">
             <SpellCheck2 className="h-4 w-4" /> {lq('spellTitle')}
           </p>
           <h1 lang={explanationLanguage} className="mt-4 text-2xl font-black leading-tight text-slate-900 dark:text-white sm:text-3xl">{lq('spellingHeading')}</h1>
@@ -1036,6 +1036,7 @@ export default function LanguageQuestLesson() {
           <div className="relative">
             <input
               id="spelling-answer"
+              lang={explanationLanguage}
               autoFocus
               autoComplete="off"
               autoCapitalize="none"
@@ -1104,7 +1105,7 @@ export default function LanguageQuestLesson() {
           )}
         </main>
 
-        <footer className="-mx-4 mt-auto border-t border-slate-200 px-4 py-4 sm:-mx-6 sm:px-6 dark:border-surface-raised">
+        <footer lang={explanationLanguage} className="-mx-4 mt-auto border-t border-slate-200 px-4 py-4 sm:-mx-6 sm:px-6 dark:border-surface-raised">
           <div className="mx-auto flex max-w-3xl items-center justify-between gap-4">
             <Button variant="ghost" onClick={continueAfterSpelling}>{lq('skipSpelling')}</Button>
             {spellingFeedback === 'correct' ? (

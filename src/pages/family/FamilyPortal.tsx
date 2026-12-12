@@ -98,7 +98,7 @@ export default function FamilyPortal() {
             <span className="sr-only">Language</span>
             <Languages className="pointer-events-none absolute left-2.5 size-4 text-sidebar-foreground/80" aria-hidden="true" />
             <select value={lang} onChange={(event) => setLang(event.target.value)} className="min-h-10 max-w-[7.5rem] sm:max-w-[10rem] appearance-none rounded-md border border-sidebar-border bg-sidebar-accent py-1 pl-8 pr-3 text-sm font-medium text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring">
-              {languages.map((item) => <option key={item.code} value={item.code} className="text-foreground">{item.label}</option>)}
+              {languages.map((item) => <option key={item.code} lang={item.code} value={item.code} className="text-foreground">{item.label}</option>)}
             </select>
           </label>}
           <button type="button" onClick={signOut} className="inline-flex min-h-10 items-center gap-2 rounded-md border border-sidebar-border px-3 text-sm font-medium hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"><LogOut className="size-4" aria-hidden="true" /><span className="hidden sm:inline">Sign out</span></button>

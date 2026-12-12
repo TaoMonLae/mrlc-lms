@@ -13,6 +13,7 @@ import {
   Loader2, BookOpen, List, Lock, Maximize2, Minimize2, Search, X,
   Highlighter, Sparkles, Trash2, BookA, Volume2, ClipboardList, Sun, Moon, PanelLeft,
 } from 'lucide-react';
+import { dictionaryWordLanguage } from '@/src/lib/dictionaryLanguage';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -553,11 +554,10 @@ function SelectionBar({ text, onHighlight, onFlashcard, onDefine, onDismiss }: {
 // pulled out of a (possibly multi-word) text selection, for dictionary
 // lookup. Falls back to null if the selection has no such token at all
 // (e.g. pure punctuation/numbers).
-const MYANMAR_SCRIPT_RE_READER = /[က-႟]/;
 function extractLookupWord(selected: string): string | null {
   const trimmed = selected.trim();
   if (!trimmed) return null;
-  if (MYANMAR_SCRIPT_RE_READER.test(trimmed)) return trimmed.slice(0, 60);
+  if (dictionaryWordLanguage(trimmed) === 'mnw') return trimmed.slice(0, 60);
   const m = trimmed.match(/[A-Za-z][A-Za-z'-]*/);
   return m ? m[0] : null;
 }
@@ -635,7 +635,7 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
       <DialogContent container={fullscreenPortalContainer()} className="max-w-md max-h-[80vh] overflow-y-auto custom-scrollbar">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <BookA className="h-4 w-4 text-accent-purple shrink-0" /> {word}
+            <BookA className="h-4 w-4 text-accent-purple shrink-0" /> <span lang={dictionaryWordLanguage(word)}>{word}</span>
             {data && data.entries.length > 0 && (
               <Button aria-label="Pronounce" variant="ghost" size="icon" className="h-6 w-6" title="Pronounce" onClick={speak}>
                 <Volume2 className="h-3.5 w-3.5" />
@@ -655,7 +655,7 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
               <div className="space-y-1.5 rounded-lg bg-accent-purple/5 border border-accent-purple/10 p-3">
                 <p className="text-[10px] font-semibold uppercase tracking-widest text-accent-purple">Myanmar</p>
                 {data.translations.map((t, i) => (
-                  <p key={i} className="text-sm text-slate-700 dark:text-slate-200">{t.definition}</p>
+                  <p key={i} lang="my" className="text-sm text-slate-700 dark:text-slate-200">{t.definition}</p>
                 ))}
               </div>
             )}
@@ -664,10 +664,10 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
                 <p className="text-[10px] font-semibold uppercase tracking-widest text-amber-600 dark:text-amber-400">Mon</p>
                 {data.monMatches.slice(0, 3).map((m, i) => (
                   <div key={i}>
-                    <span className="text-sm font-medium text-slate-900 dark:text-white">{m.word}</span>
+                    <span lang="mnw" className="text-sm font-medium text-slate-900 dark:text-white">{m.word}</span>
                     {m.definitions.slice(0, 2).map((d, j) => (
                       <p key={j} className="text-xs text-slate-600 dark:text-slate-300">
-                        <span className="text-slate-400">{READER_MON_LANG_LABEL[d.lang] || d.lang}: </span>{d.definition}
+                        <span className="text-slate-400">{READER_MON_LANG_LABEL[d.lang] || d.lang}: </span><span lang={d.lang === 'mya' ? 'my' : undefined}>{d.definition}</span>
                       </p>
                     ))}
                   </div>

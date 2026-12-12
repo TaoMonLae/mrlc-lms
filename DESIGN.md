@@ -71,6 +71,9 @@ typography:
   myanmar-body:
     fontFamily: "Padauk, Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN, system-ui, sans-serif"
     lineHeight: 1.9
+  mon-body:
+    fontFamily: "Khit Haungg Mon, IBM Plex Sans Variable, Padauk, Noto Sans Myanmar, Myanmar Text, Myanmar Sangam MN, system-ui, sans-serif"
+    lineHeight: 1.9
 rounded:
   sm: "0.3rem"
   md: "0.4rem"
@@ -138,7 +141,7 @@ components:
 <!-- impeccable:design-map -->
 Name: MRLC LMS — Blue & Slate
 Colors: primary: action-blue #2457bd; secondary: slate-ink #283b55; tertiary: school-gold #f2b84b; neutral: canvas #f4f6fa; status: success #17714d; primary: on-action #ffffff (+27 more in the sidecar)
-Fonts: IBM Plex Sans Variable (headline, title, body, label, caption, badge); Padauk (myanmar-body)
+Fonts: IBM Plex Sans Variable (headline, title, body, label, caption, badge); Padauk (myanmar-body), Khit Haungg Mon (mon-body)
 Spacing: xs 4px, sm 8px, md 16px, lg 24px
 Radius: sm 0.3rem, md 0.4rem, lg 0.5rem
 North Star: "The Shared Staffroom"
@@ -150,7 +153,7 @@ Rules:
 - The Chart Order Rule. Data series take `--chart-1` to `--chart-5` in order: blue, green, purple, amber, red.
 - The Layered Dark Rule. Dark mode lifts by surface tone (Canvas `#101722` below Surface `#192332`), never by shadow or pure black.
 - The Script Contrast Rule. Burmese and Mon stack vowel signs and medials above and below the line, and thin strokes vanish first.
-- The Script Room Rule. When the interface language is Burmese (`my`) or Mon (`mnw`), body text switches to Padauk at a 1.9 line height and headings to 1.6, with normal letter-spacing.
+- The Script Room Rule. Use the fixed Z20 Khit Haungg font for Mon (`mnw`) and Padauk for Burmese (`my`). Set line height to 1.9 for body text and 1.6 for headings, with normal letter spacing.
 - The No Lift Rule. Surfaces never float.
 Don't:
 - Don't use gold or coral as the default action colour.

@@ -145,12 +145,12 @@ export default function SystemSettings() {
               }}
             >
               <SelectTrigger id="system-language" className="w-full">
-                <SelectValue placeholder="Select language">
+                <SelectValue lang={watch('defaultLanguage')} placeholder="Select language">
                   {LANGUAGES.find((language) => language.code === watch('defaultLanguage'))?.label ?? watch('defaultLanguage')}
                 </SelectValue>
               </SelectTrigger>
               <SelectContent data-no-i18n>
-                {LANGUAGES.map((language) => <SelectItem key={language.code} value={language.code}>{language.label}</SelectItem>)}
+                {LANGUAGES.map((language) => <SelectItem key={language.code} lang={language.code} value={language.code}>{language.label}</SelectItem>)}
               </SelectContent>
             </Select>
             <p className="text-xs text-muted-foreground">Your own screen switches now so you can check it.</p>
