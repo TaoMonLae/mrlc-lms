@@ -47,7 +47,7 @@ import * as OTPAuth from "otpauth";
 import QRCode from "qrcode";
 import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
-import { Prisma, PrismaClient, type Homework, type Role } from "@prisma/client";
+import { Prisma, PrismaClient, type Homework, type Role, type VideoLesson } from "@prisma/client";
 import dotenv from "dotenv";
 import { spawn } from "child_process";
 import { ZipArchive } from "archiver";
@@ -57,7 +57,7 @@ import { registerExamPhase2Routes } from "./examPhase2";
 import { registerClassworkRoutes } from "./classworkRoutes";
 import { registerFocusRoutes } from "./focusRoutes";
 import { pgDumpConnection } from "./lib/pgDumpConnection";
-import { registerVideoLearningRoutes, canReadVideo } from "./videoLearningRoutes";
+import { registerVideoLearningRoutes, canReadVideo, videoCatalogScope, withLessonNames } from "./videoLearningRoutes";
 import { registerFinanceRoutes } from "./financeRoutes";
 import { registerDocumentRoutes } from "./documentRoutes";
 import { registerVolunteerDocumentRoutes } from "./volunteerDocumentRoutes";
@@ -65,11 +65,14 @@ import { registerDonationCertificateRoutes } from "./donationCertificateRoutes";
 import { registerCourseRoutes } from "./courseRoutes";
 import { importedMediaNeedsCourseReview } from "./lib/courseMediaReview";
 import { registerReportRoutes } from "./reportRoutes";
+import { registerBookRoutes } from "./bookRoutes";
 import { registerElibraryRoutes } from "./elibraryRoutes";
 import { registerHrRoutes } from "./hrRoutes";
 import { registerFinancialReportRoutes } from "./financialReportRoutes";
 import { registerDutyRoutes } from "./dutyRoutes";
 import { registerParticipationRoutes } from "./participationRoutes";
+import { libraryScope, registerLibraryRoutes } from "./libraryRoutes";
+import { isLibraryUpload, libraryExtensions, libraryFileLimit } from "./shared/libraryResources";
 import { registerCouncilRoutes } from "./councilRoutes";
 import { registerPlacementRoutes } from "./placementRoutes";
 import { registerFamilyRoutes, notifyFamiliesOfAbsences } from "./familyRoutes";
@@ -421,11 +424,10 @@ const libraryFileUpload = multer({
       cb(null, `${crypto.randomUUID()}${ext}`);
     },
   }),
-  limits: { fileSize: 50 * 1024 * 1024 },
+  limits: { fileSize: libraryFileLimit },
   fileFilter: (_req, file, cb) => {
-    const allowed = new Set([".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".txt"]);
     const ext = path.extname(file.originalname).toLowerCase();
-    if (allowed.has(ext)) cb(null, true);
+    if (libraryExtensions.includes(ext)) cb(null, true);
     else cb(new Error("Only PDF, Office documents, images, and text files are allowed"));
   },
 });
@@ -1125,6 +1127,18 @@ const attendanceRecords = z.array(z.object({
 })).min(1, "at least one record is required")
   .refine(rows => new Set(rows.map(row => row.studentId)).size === rows.length, "Duplicate student in attendance list");
 
+const videoFields = z.object({
+  title: reqStr,
+  videoUrl: reqStr.refine(isValidVideoSourceUrl, 'Invalid video URL or YouTube video ID').transform(normalizeVideoSourceUrl),
+  description: nullableStr, thumbnailUrl: nullableStr, captionsUrl: nullableStr,
+  duration: z.coerce.number().int().nonnegative().max(2147483647).nullable().optional(),
+  classId: nullableStr, subjectId: nullableStr,
+  visibility: z.enum(["ALL", "STUDENTS", "TEACHERS_ONLY"]).nullish(),
+  status: z.enum(["PUBLISHED", "DRAFT", "ARCHIVED"]).nullish(),
+  isRequired: z.union([z.boolean(), z.enum(["true", "false", "1", "0"])]).optional(),
+  dueDate: z.union([validDateStr, z.literal(""), z.null()]).optional(),
+});
+
 export const schemas = {
   // "identifier" accepts either an email address or a username so a single
   // login field can look up either kind of account.
@@ -1465,22 +1479,7 @@ export const schemas = {
     subjects: z.union([z.array(z.string()), optStr]).optional(), notes: optStr,
     baseSalary: optNum,
   }),
-  library: z.object({
-    title: reqStr, type: reqStr,
-    description: nullableStr, visibility: nullableStr, classId: nullableStr,
-    subjectId: nullableStr, externalUrl: nullableStr,
-  }),
-  video: z.object({
-    title: reqStr, videoUrl: reqStr.refine(isValidVideoSourceUrl, 'Invalid video URL or YouTube video ID').transform(normalizeVideoSourceUrl),
-    description: nullableStr, thumbnailUrl: nullableStr, captionsUrl: nullableStr, duration: optNum,
-    classId: nullableStr, subjectId: nullableStr, visibility: nullableStr,
-    status: nullableStr, uploadedByName: nullableStr,
-    isRequired: z.union([z.boolean(), z.string()]).optional(), dueDate: nullableStr,
-  }),
-  bookLoan: z.object({
-    borrowerName: reqStr, dueDate: reqStr,
-    borrowerType: optStr, studentId: optStr, notes: optStr,
-  }),
+  video: videoFields.extend({ uploadedByName: nullableStr }),
 
   // ── Update / additional schemas (fields optional for partial PUTs) ──
   studentUpdate: z.object({
@@ -1507,29 +1506,11 @@ export const schemas = {
   subjectUpdate: z.object({
     name: optStr, code: optStr, level: optStr, description: optStr, status: optStr,
   }),
-  libraryUpdate: z.object({
-    title: optStr, type: optStr, description: nullableStr, visibility: nullableStr,
-    classId: nullableStr, subjectId: nullableStr, externalUrl: nullableStr,
-  }),
-  videoUpdate: z.object({
-    title: optStr, description: nullableStr, videoUrl: z.string().trim().min(1).refine(isValidVideoSourceUrl, 'Invalid video URL or YouTube video ID').transform(normalizeVideoSourceUrl).optional(), thumbnailUrl: nullableStr, captionsUrl: nullableStr,
-    duration: optNum, classId: nullableStr, subjectId: nullableStr, visibility: nullableStr, status: nullableStr,
-    isRequired: z.union([z.boolean(), z.string()]).optional(), dueDate: nullableStr,
-  }),
-  bookCreate: z.object({
-    title: reqStr, author: optStr, isbn: optStr, publisher: optStr,
-    publishedYear: optNum, category: optStr, language: optStr, edition: optStr,
-    shelfLocation: optStr, description: optStr, coverUrl: optStr, totalCopies: optNum,
-  }),
-  bookUpdate: z.object({
-    title: optStr, author: optStr, isbn: optStr, publisher: optStr,
-    publishedYear: optNum, category: optStr, language: optStr, edition: optStr,
-    shelfLocation: optStr, description: optStr, coverUrl: optStr, totalCopies: optNum,
-  }),
+  videoUpdate: videoFields.partial(),
   ebookUpdate: z.object({
     title: optStr, author: optStr, description: optStr, category: optStr,
     seriesName: optStr, seriesNumber: z.union([z.number().int().positive(), z.string()]).optional().nullable(),
-    language: optStr, coverUrl: optStr,
+    language: optStr, coverUrl: nullableStr,
     visibility: z.enum(["ALL", "STUDENTS", "TEACHERS_ONLY"]).optional(),
     downloadAllowed: z.union([z.boolean(), z.string()]).optional(),
   }),
@@ -2184,7 +2165,7 @@ async function startServer() {
     }
 
     const filename = req.path.replace(/^\/+/, "");
-    if (!filename || filename !== path.basename(filename)) {
+    if (!isLibraryUpload(`/uploads/library/${filename}`)) {
       res.status(400).json({ error: "Invalid library file" });
       return;
     }
@@ -2192,28 +2173,22 @@ async function startServer() {
     try {
       const mediaUrl = `/uploads/library/${filename}`;
       const resource = await prisma.libraryResource.findFirst({
-        where: { externalUrl: mediaUrl },
-        select: { visibility: true },
+        where: { externalUrl: mediaUrl, AND: await libraryScope(jwtUser, prisma, getTeacherClassIds) },
+        select: { id: true },
       });
       if (!resource) {
         res.status(404).json({ error: "Library file not found" });
         return;
       }
-      const allowed = jwtUser.role === "ADMIN" ||
-        (jwtUser.role === "TEACHER" && ["ALL", "TEACHERS_ONLY"].includes(resource.visibility)) ||
-        (jwtUser.role === "STUDENT" && ["ALL", "STUDENTS"].includes(resource.visibility));
-      if (!allowed) {
-        res.status(403).json({ error: "Forbidden" });
-        return;
-      }
+      res.setHeader("Cache-Control", "private, no-store");
       next();
     } catch (err) {
       logger.error("Error authorizing library media:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   }, express.static(LIBRARY_FILE_DIR, {
-    maxAge: isProduction ? "30d" : 0,
-    immutable: isProduction,
+    cacheControl: false,
+    fallthrough: false,
     setHeaders: response => response.setHeader("X-Content-Type-Options", "nosniff"),
   }));
   // Uploaded lesson media is not public static content. Native <video> and
@@ -2237,16 +2212,10 @@ async function startServer() {
 
     try {
       const mediaUrl = `/uploads/videos/${filename}`;
-      const lesson = await prisma.videoLesson.findFirst({
-        where: { OR: [{ videoUrl: mediaUrl }, { captionsUrl: mediaUrl }, { thumbnailUrl: mediaUrl }] },
-      });
+      const scope = await videoCatalogScope(prisma, jwtUser);
+      const lesson = scope && await findVideoUsingFile(mediaUrl, scope);
       if (!lesson) {
         res.status(404).json({ error: "Video file not found" });
-        return;
-      }
-
-      if (!await canReadVideo(prisma, jwtUser, lesson)) {
-        res.status(403).json({ error: "Forbidden" });
         return;
       }
       next();
@@ -5882,282 +5851,7 @@ async function startServer() {
 
   registerPlacementRoutes({ app, prisma, authMiddleware, logger, createAuditLog, queueEmail, emailConfigured: () => Boolean(smtpTransport), appUrl: APP_URL, attemptSecret: JWT_SECRET as string, admissions: { nextAdmissionNo, addTimeline: addAdmissionTimeline, requiredDocuments: requiredAdmissionDocuments } });
 
-  app.get("/api/library", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    // Cursor pagination: clients that pass ?cursor= (or ?paginated=1 for the
-    // first page) get { items, nextCursor }; clients that don't get a legacy
-    // capped array so existing pages keep working without changes. Without
-    // pagination this returned every row, which scaled badly and sorted an
-    // unindexed column.
-    const LIBRARY_PAGE_SIZE = 50;
-    const wantsEnvelope = req.query.cursor != null || req.query.paginated === "1";
-    const cursor = typeof req.query.cursor === "string" && req.query.cursor ? req.query.cursor : null;
-    try {
-      let resources;
-      if (jwtUser.role === "STUDENT") {
-        resources = await prisma.libraryResource.findMany({
-          where: { visibility: { in: ["ALL", "STUDENTS"] } },
-          orderBy: { createdAt: "desc" },
-          take: LIBRARY_PAGE_SIZE + 1,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        });
-      } else if (jwtUser.role === "TEACHER") {
-        resources = await prisma.libraryResource.findMany({
-          where: { visibility: { in: ["ALL", "TEACHERS_ONLY"] } },
-          orderBy: { createdAt: "desc" },
-          take: LIBRARY_PAGE_SIZE + 1,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        });
-      } else {
-        resources = await prisma.libraryResource.findMany({
-          orderBy: { createdAt: "desc" },
-          take: LIBRARY_PAGE_SIZE + 1,
-          ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
-        });
-      }
-      const hasMore = resources.length > LIBRARY_PAGE_SIZE;
-      const page = hasMore ? resources.slice(0, LIBRARY_PAGE_SIZE) : resources;
-      const nextCursor = hasMore ? page[page.length - 1].id : null;
-      // Legacy clients get the bare array; paginated clients (cursor or
-      // paginated=1) get the envelope. nextCursor is null when there's no
-      // more to load.
-      if (wantsEnvelope) res.json({ items: page, nextCursor });
-      else res.json(page);
-    } catch (err) {
-      logger.error("Error fetching library resources:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.post("/api/library/files", authMiddleware, requireRoles("ADMIN", "TEACHER"), uploadLibraryFile, asyncHandler(async (req, res) => {
-    const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) {
-      res.status(400).json({ error: "File is required" });
-      return;
-    }
-    res.json({
-      url: `/uploads/library/${file.filename}`,
-      originalName: file.originalname,
-      size: file.size,
-      mimeType: file.mimetype,
-    });
-  }));
-
-  app.post("/api/library", authMiddleware, validate(schemas.library), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { title, description, type, visibility, classId, subjectId, externalUrl } = req.body;
-    if (!title || !type) {
-      res.status(400).json({ error: "Title and Type are required" });
-      return;
-    }
-    try {
-      const resource = await prisma.libraryResource.create({
-        data: {
-          title,
-          description,
-          type,
-          visibility: visibility || "ALL",
-          classId: classId || null,
-          subjectId: subjectId || null,
-          externalUrl: externalUrl || null,
-          uploadedById: jwtUser.userId,
-          uploadedByName: jwtUser.email,
-          totalCopies: 1,
-          availableCopies: 1,
-          // These are NOT NULL text[] columns without a DB default; Prisma 7
-          // sends NULL when omitted, which violates the constraint. Pass empty
-          // arrays explicitly so uploads succeed on the current schema.
-          tags: [],
-          subjectAreas: [],
-          gradeLevels: [],
-        }
-      });
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "CREATE",
-        "LIBRARY",
-        resource.id,
-        `Library resource '${title}' created.`,
-        req.ip,
-        req.headers["user-agent"] || null,
-        "SUCCESS"
-      );
-
-      res.status(201).json(resource);
-    } catch (err: any) {
-      logger.error("Error creating library resource:", err);
-      // Surface the real cause (admin/teacher-only route). A Prisma error here
-      // usually means the DB is out of sync with schema.prisma — run
-      // `npx prisma generate && npx prisma db push`, then restart the server.
-      const detail = err?.code ? `${err.code}: ${err?.message ?? ""}` : err?.message;
-      res.status(500).json({ error: detail || "Internal Server Error" });
-    }
-  });
-
-  app.get("/api/library/:id", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { id } = req.params;
-    try {
-      const resource = await prisma.libraryResource.findUnique({ where: { id } });
-      if (!resource) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      // Enforce the same visibility rules as the list endpoint so a student
-      // cannot fetch a TEACHERS_ONLY resource (or vice versa) by guessing its id.
-      const visibility = resource.visibility || "ALL";
-      if (jwtUser.role === "STUDENT" && !["ALL", "STUDENTS"].includes(visibility)) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      if (jwtUser.role === "TEACHER" && !["ALL", "TEACHERS_ONLY"].includes(visibility)) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      res.json(resource);
-    } catch (err) {
-      logger.error("Error fetching library resource:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.put("/api/library/:id", authMiddleware, validate(schemas.libraryUpdate), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { id } = req.params;
-    const { title, description, type, visibility, classId, subjectId, externalUrl } = req.body;
-    try {
-      const existing = await prisma.libraryResource.findUnique({ where: { id } });
-      if (!existing) { res.status(404).json({ error: "Resource not found" }); return; }
-      if (jwtUser.role === "TEACHER" && existing.uploadedById !== jwtUser.userId) {
-        res.status(403).json({ error: "You can only edit resources you uploaded" }); return;
-      }
-      const updated = await prisma.libraryResource.update({
-        where: { id },
-        data: {
-          title,
-          description,
-          type,
-          visibility,
-          classId: classId || null,
-          subjectId: subjectId || null,
-          externalUrl: externalUrl || null,
-        }
-      });
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "UPDATE",
-        "LIBRARY",
-        id,
-        `Library resource '${title}' updated.`,
-        req.ip,
-        req.headers["user-agent"] || null,
-        "SUCCESS"
-      );
-
-      res.json(updated);
-    } catch (err) {
-      logger.error("Error updating library resource:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  // Replace the attached file of an existing resource (PDF/image/etc.). Uploads
-  // the new file, swaps externalUrl + size + mime, and unlinks the old file on
-  // disk. Previously there was no way to swap a file after creation — only
-  // metadata could be edited.
-  app.put("/api/library/:id/file", authMiddleware, requireRoles("ADMIN", "TEACHER"), uploadLibraryFile, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const file = (req as any).file as Express.Multer.File | undefined;
-    if (!file) { res.status(400).json({ error: "File is required" }); return; }
-    const discardUpload = () => fs.promises.unlink(path.join(LIBRARY_FILE_DIR, file.filename)).catch(() => {});
-    try {
-      const existing = await prisma.libraryResource.findUnique({ where: { id: req.params.id } });
-      if (!existing) { discardUpload(); res.status(404).json({ error: "Resource not found" }); return; }
-      if (jwtUser.role === "TEACHER" && existing.uploadedById !== jwtUser.userId) {
-        discardUpload();
-        res.status(403).json({ error: "You can only edit resources you uploaded" });
-        return;
-      }
-      const updated = await prisma.libraryResource.update({
-        where: { id: req.params.id },
-        data: {
-          externalUrl: `/uploads/library/${file.filename}`,
-          fileSize: file.size,
-          mimeType: file.mimetype,
-          // A file replace doesn't bump downloadCount; reset lastDownloaded so
-          // stale analytics on the old file don't linger as if still accurate.
-          lastDownloaded: null,
-        },
-      });
-      // Best-effort removal of the superseded file (cover or prior upload).
-      if (existing.externalUrl?.startsWith("/uploads/library/")) {
-        const oldName = path.basename(existing.externalUrl);
-        if (oldName && oldName === path.basename(oldName) && oldName !== file.filename) {
-          fs.promises.unlink(path.join(LIBRARY_FILE_DIR, oldName)).catch(() => {});
-        }
-      }
-      res.json({
-        url: updated.externalUrl,
-        originalName: file.originalname,
-        size: file.size,
-        mimeType: file.mimetype,
-      });
-    } catch (err) {
-      discardUpload();
-      logger.error("Error replacing library file:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.delete("/api/library/:id", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (jwtUser.role !== "ADMIN" && jwtUser.role !== "TEACHER") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { id } = req.params;
-    try {
-      const existing = await prisma.libraryResource.findUnique({ where: { id } });
-      if (!existing) { res.status(404).json({ error: "Resource not found" }); return; }
-      if (jwtUser.role === "TEACHER" && existing.uploadedById !== jwtUser.userId) {
-        res.status(403).json({ error: "You can only delete resources you uploaded" }); return;
-      }
-      await prisma.libraryResource.delete({ where: { id } });
-      if (existing.externalUrl?.startsWith("/uploads/library/")) {
-        const filename = existing.externalUrl.slice("/uploads/library/".length);
-        if (filename && filename === path.basename(filename)) await fs.promises.unlink(path.join(LIBRARY_FILE_DIR, filename)).catch(() => {});
-      }
-
-      await createAuditLog(
-        jwtUser.userId,
-        jwtUser.email,
-        "DELETE",
-        "LIBRARY",
-        id,
-        `Library resource '${existing.title}' deleted.`,
-        req.ip,
-        req.headers["user-agent"] || null,
-        "SUCCESS"
-      );
-
-      res.json({ message: "Resource deleted successfully" });
-    } catch (err) {
-      logger.error("Error deleting library resource:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
+  registerLibraryRoutes(app, { authMiddleware, prisma, logger, createAuditLog, getTeacherClassIds, uploadLibraryFile, LIBRARY_FILE_DIR });
 
   // ── Video Lessons API ────────────────────────────────────────────────────────
   // Video file upload endpoint
@@ -6499,9 +6193,35 @@ async function startServer() {
     }
   });
 
-  // Discard an upload that has not been attached to a saved lesson. This is
-  // called by Remove and Cancel in the form and deliberately refuses to delete
-  // media already referenced by a lesson.
+  function findVideoUsingFile(url: string, scope: Prisma.VideoLessonWhereInput = {}) {
+    return prisma.videoLesson.findFirst({
+      where: { AND: [scope, { OR: [{ videoUrl: url }, { captionsUrl: url }, { thumbnailUrl: url }] }] },
+      select: { id: true },
+    });
+  }
+
+  async function removeVideoUpload(url: string) {
+    const filename = url.slice("/uploads/videos/".length);
+    if (!url.startsWith("/uploads/videos/") || !filename || filename !== path.basename(filename)) return false;
+    if (await findVideoUsingFile(url)) return false;
+    cancelledTranscodes.add(filename);
+    const target = path.join(VIDEO_FILES_DIR, filename);
+    await Promise.all(["", ".tmp.mp4", ".failed"].map(suffix => fs.promises.unlink(target + suffix).catch(() => {})));
+    if (!transcodeInputs.has(filename)) {
+      cancelledTranscodes.delete(filename);
+      await fs.promises.unlink(`${target}.job`).catch(() => {});
+    }
+    return true;
+  }
+
+  async function cleanVideoUploads(previous: VideoLesson, updated?: VideoLesson) {
+    const oldUrls = [previous.videoUrl, previous.captionsUrl, previous.thumbnailUrl];
+    const retained = [updated?.videoUrl, updated?.captionsUrl, updated?.thumbnailUrl];
+    for (const url of new Set(oldUrls)) {
+      if (!url || retained.includes(url)) continue;
+      await removeVideoUpload(url).catch(error => logger.error("Failed to clean up video upload:", error));
+    }
+  }
   app.delete("/api/videos/files", authMiddleware, requirePermission("manage_videos"), async (req, res) => {
     const url = String(req.query.url || "");
     const prefix = "/uploads/videos/";
@@ -6512,27 +6232,9 @@ async function startServer() {
     }
 
     try {
-      const linked = await prisma.videoLesson.findFirst({
-        where: { OR: [{ videoUrl: url }, { captionsUrl: url }, { thumbnailUrl: url }] },
-        select: { id: true },
-      });
-      if (linked) {
+      if (!await removeVideoUpload(url)) {
         res.status(409).json({ error: "Video file is already attached to a lesson" });
         return;
-      }
-
-      cancelledTranscodes.add(filename);
-      const target = path.join(VIDEO_FILES_DIR, filename);
-      await Promise.all([
-        fs.promises.unlink(target).catch(() => {}),
-        fs.promises.unlink(`${target}.tmp.mp4`).catch(() => {}),
-        fs.promises.unlink(`${target}.failed`).catch(() => {}),
-      ]);
-      // The source file is removed by the transcode promise. Keeping it open
-      // until ffmpeg exits avoids platform-specific failures during cancellation.
-      if (!transcodeInputs.has(filename)) {
-        cancelledTranscodes.delete(filename);
-        await fs.promises.unlink(`${target}.job`).catch(() => {});
       }
       res.json({ success: true });
     } catch (err) {
@@ -6632,28 +6334,13 @@ async function startServer() {
     res.json({ success: true });
   });
 
-  app.get("/api/videos", authMiddleware, async (req, res) => {
+  app.get("/api/videos", authMiddleware, requirePermission("view_videos"), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      let where: any = {};
-      if (jwtUser.role === "STUDENT") {
-        const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId }, select: { classId: true } });
-        where = {
-          visibility: { in: ["ALL", "STUDENTS"] },
-          status: "PUBLISHED",
-          OR: [
-            { classId: null },
-            ...(student?.classId ? [{ classId: student.classId }] : []),
-          ],
-        };
-      } else if (jwtUser.role === "TEACHER") {
-        where = { visibility: { in: ["ALL", "STUDENTS", "TEACHERS_ONLY"] } };
-      }
-      const videos = await prisma.videoLesson.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-      });
-      res.json(videos);
+      const where = await videoCatalogScope(prisma, jwtUser);
+      if (!where) { res.json([]); return; }
+      const videos = await prisma.videoLesson.findMany({ where, orderBy: { createdAt: "desc" } });
+      res.json(await withLessonNames(prisma, videos));
     } catch (err) {
       logger.error("Error fetching video lessons:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -6679,6 +6366,7 @@ async function startServer() {
       if (jwtUser.role !== 'ADMIN' && videoUrl.startsWith('/uploads/videos/') && await importedMediaNeedsCourseReview(prisma, path.basename(videoUrl))) {
         res.status(403).json({ error: 'Imported course media needs administrator approval before it can be reused or published.' }); return;
       }
+      const required = visibility !== 'TEACHERS_ONLY' && parseBoolean(isRequired);
       const video = await prisma.videoLesson.create({
         data: {
           title,
@@ -6691,8 +6379,8 @@ async function startServer() {
           subjectId: subjectId || null,
           visibility: visibility || "ALL",
           status: status || "PUBLISHED",
-          isRequired: parseBoolean(isRequired),
-          dueDate: dueDate ? new Date(dueDate) : null,
+          isRequired: required,
+          dueDate: required && dueDate ? new Date(dueDate) : null,
           uploadedById: jwtUser.userId,
           uploadedByName: uploadedByName || jwtUser.email,
         },
@@ -6722,10 +6410,10 @@ async function startServer() {
   app.get("/api/videos/progress", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const student = jwtUser.role === 'STUDENT' ? await prisma.student.findUnique({ where: { userId: jwtUser.userId }, select: { classId: true } }) : null;
-      if (!['ADMIN', 'TEACHER'].includes(jwtUser.role) && !student) { res.json([]); return; }
+      const scope = await videoCatalogScope(prisma, jwtUser);
+      if (!scope) { res.json([]); return; }
       const progress = await prisma.videoProgress.findMany({
-        where: { userId: jwtUser.userId, ...(student ? { video: { status: 'PUBLISHED', visibility: { in: ['ALL', 'STUDENTS'] }, OR: [{ classId: null }, { classId: student.classId }] } } : {}) },
+        where: { userId: jwtUser.userId, video: scope },
         include: { video: { select: { id: true, title: true, thumbnailUrl: true, duration: true } } },
         orderBy: { lastWatchedAt: 'desc' },
       });
@@ -6741,27 +6429,12 @@ async function startServer() {
     const { id } = req.params;
     try {
       const video = await prisma.videoLesson.findUnique({ where: { id } });
-      if (!video) {
+      if (!video || !await canReadVideo(prisma, jwtUser, video)) {
         res.status(404).json({ error: "Video lesson not found" });
         return;
       }
-      // Same visibility enforcement as the list endpoint.
-      if (jwtUser.role === "STUDENT" && (!["ALL", "STUDENTS"].includes(video.visibility) || video.status !== "PUBLISHED")) {
-        res.status(404).json({ error: "Video lesson not found" });
-        return;
-      }
-      if (jwtUser.role === "STUDENT" && video.classId) {
-        const student = await prisma.student.findUnique({ where: { userId: jwtUser.userId }, select: { classId: true } });
-        if (student?.classId !== video.classId) {
-          res.status(404).json({ error: "Video lesson not found" });
-          return;
-        }
-      }
-      if (jwtUser.role === "TEACHER" && !["ALL", "STUDENTS", "TEACHERS_ONLY"].includes(video.visibility)) {
-        res.status(404).json({ error: "Video lesson not found" });
-        return;
-      }
-      res.json(video);
+      const [lesson] = await withLessonNames(prisma, [video]);
+      res.json(lesson);
     } catch (err) {
       logger.error("Error fetching video lesson:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -6801,6 +6474,10 @@ async function startServer() {
         return;
       }
 
+      const required = (visibility ?? currentVideo.visibility) !== 'TEACHERS_ONLY'
+        && (isRequired === undefined ? currentVideo.isRequired : parseBoolean(isRequired));
+      const updateRequirement = isRequired !== undefined || visibility === 'TEACHERS_ONLY';
+      const updateDeadline = dueDate !== undefined || (updateRequirement && !required);
       const updated = await prisma.$transaction(async (tx) => {
         // Changing audience must not retain activities belonging to another class.
         if (classId !== undefined && (classId || null) !== currentVideo.classId) {
@@ -6819,45 +6496,13 @@ async function startServer() {
           ...(subjectId !== undefined && { subjectId: subjectId || null }),
           ...(visibility && { visibility }),
           ...(status && { status }),
-          ...(isRequired !== undefined && { isRequired: parseBoolean(isRequired) }),
-          ...(dueDate !== undefined && { dueDate: dueDate ? new Date(dueDate) : null }),
+          ...(updateRequirement && { isRequired: required }),
+          ...(updateDeadline && { dueDate: required && dueDate ? new Date(dueDate) : null }),
         },
         });
       });
 
-      // Delete the superseded file only after the database update commits. If
-      // the update fails, the existing lesson remains fully playable.
-      if (videoUrl && videoUrl !== currentVideo.videoUrl && currentVideo.videoUrl.startsWith("/uploads/videos/")) {
-        const filename = currentVideo.videoUrl.replace("/uploads/videos/", "");
-        if (filename === path.basename(filename)) {
-          cancelledTranscodes.add(filename);
-          const filePath = path.join(VIDEO_FILES_DIR, filename);
-          await Promise.all([
-            fs.promises.unlink(filePath).catch(() => {}),
-            fs.promises.unlink(`${filePath}.failed`).catch(() => {}),
-            fs.promises.unlink(`${filePath}.tmp.mp4`).catch(() => {}),
-          ]);
-          if (!transcodeInputs.has(filename)) {
-            cancelledTranscodes.delete(filename);
-            await fs.promises.unlink(`${filePath}.job`).catch(() => {});
-          }
-        }
-      }
-
-      if (captionsUrl !== undefined && captionsUrl !== currentVideo.captionsUrl && currentVideo.captionsUrl?.startsWith("/uploads/videos/")) {
-        const captionName = currentVideo.captionsUrl.replace("/uploads/videos/", "");
-        if (captionName === path.basename(captionName)) {
-          await fs.promises.unlink(path.join(VIDEO_FILES_DIR, captionName)).catch(() => {});
-        }
-      }
-
-      if (thumbnailUrl !== undefined && thumbnailUrl !== currentVideo.thumbnailUrl && currentVideo.thumbnailUrl?.startsWith("/uploads/videos/")) {
-        const thumbnailName = currentVideo.thumbnailUrl.replace("/uploads/videos/", "");
-        if (thumbnailName === path.basename(thumbnailName)) {
-          await fs.promises.unlink(path.join(VIDEO_FILES_DIR, thumbnailName)).catch(() => {});
-        }
-      }
-
+      await cleanVideoUploads(currentVideo, updated);
       await createAuditLog(
         jwtUser.userId,
         jwtUser.email,
@@ -6905,38 +6550,7 @@ async function startServer() {
       // surviving lesson record that points at a file we already destroyed.
       await prisma.videoLesson.delete({ where: { id } });
 
-      // Delete the video file from disk if it's an uploaded file
-      if (video.videoUrl.startsWith("/uploads/videos/")) {
-        const filename = video.videoUrl.replace("/uploads/videos/", "");
-        const filePath = path.join(VIDEO_FILES_DIR, filename);
-        if (filename === path.basename(filename)) {
-          cancelledTranscodes.add(filename);
-          await Promise.all([
-            fs.promises.unlink(filePath).catch(() => {}),
-            fs.promises.unlink(`${filePath}.failed`).catch(() => {}),
-            fs.promises.unlink(`${filePath}.tmp.mp4`).catch(() => {}),
-          ]);
-          if (!transcodeInputs.has(filename)) {
-            cancelledTranscodes.delete(filename);
-            await fs.promises.unlink(`${filePath}.job`).catch(() => {});
-          }
-        }
-      }
-
-      if (video.captionsUrl?.startsWith("/uploads/videos/")) {
-        const captionName = video.captionsUrl.replace("/uploads/videos/", "");
-        if (captionName === path.basename(captionName)) {
-          await fs.promises.unlink(path.join(VIDEO_FILES_DIR, captionName)).catch(() => {});
-        }
-      }
-
-      if (video.thumbnailUrl?.startsWith("/uploads/videos/")) {
-        const thumbnailName = video.thumbnailUrl.replace("/uploads/videos/", "");
-        if (thumbnailName === path.basename(thumbnailName)) {
-          await fs.promises.unlink(path.join(VIDEO_FILES_DIR, thumbnailName)).catch(() => {});
-        }
-      }
-
+      await cleanVideoUploads(video);
       await createAuditLog(
         jwtUser.userId,
         jwtUser.email,
@@ -7095,7 +6709,7 @@ async function startServer() {
       if (!video) { res.status(404).json({ error: "Video lesson not found" }); return; }
       if (jwtUser.role === 'TEACHER' && (video.uploadedById !== jwtUser.userId || video.classId && !await canManageExamClass(jwtUser, video.classId))) { res.status(403).json({ error: 'Only the lesson owner/admin can view analytics.' }); return; }
 
-      const students = await prisma.student.findMany({
+      const students = video.visibility === "TEACHERS_ONLY" ? [] : await prisma.student.findMany({
         where: { status: "ACTIVE", userId: { not: null }, ...(video.classId ? { classId: video.classId } : {}) },
         select: { id: true, userId: true, studentCode: true, user: { select: { firstName: true, lastName: true } } },
       });
@@ -7103,8 +6717,7 @@ async function startServer() {
       const progress = await prisma.videoProgress.findMany({ where: { videoId: id } });
       const byUser = new Map(progress.map((p) => [p.userId, p]));
 
-      const now = Date.now();
-      const overdue = video.dueDate ? now > new Date(video.dueDate).getTime() : false;
+      const overdue = Boolean(video.isRequired && video.dueDate && schoolDateKey(video.dueDate) < schoolDateKey());
 
       const roster = students.map((s) => {
         const p = s.userId ? byUser.get(s.userId) : undefined;
@@ -8033,306 +7646,7 @@ async function startServer() {
     }
   });
 
-  // ── Physical Library: Book Catalog API ───────────────────────────────────────
-  // Mutations are limited to ADMIN and LIBRARIAN; browsing the catalog is open
-  // to any authenticated user.
-  const canManageBooks = (role: string) => role === "ADMIN" || role === "LIBRARIAN";
-
-  app.get("/api/books", authMiddleware, async (req, res) => {
-    const { search } = req.query as { search?: string };
-    try {
-      const where = search
-        ? {
-            OR: [
-              { title: { contains: search, mode: "insensitive" as const } },
-              { author: { contains: search, mode: "insensitive" as const } },
-              { isbn: { contains: search, mode: "insensitive" as const } },
-              { category: { contains: search, mode: "insensitive" as const } },
-            ],
-          }
-        : {};
-      const books = await prisma.book.findMany({
-        where,
-        orderBy: { title: "asc" },
-      });
-      res.json(books);
-    } catch (err) {
-      logger.error("Error fetching books:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.post("/api/books", authMiddleware, validate(schemas.bookCreate), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const {
-      title, author, isbn, publisher, publishedYear, category,
-      language, edition, shelfLocation, description, coverUrl, totalCopies,
-    } = req.body;
-    if (!title) {
-      res.status(400).json({ error: "title is required" });
-      return;
-    }
-    const copies = totalCopies != null ? Math.max(1, parseInt(String(totalCopies), 10) || 1) : 1;
-    try {
-      const book = await prisma.book.create({
-        data: {
-          title,
-          author: author || null,
-          isbn: isbn || null,
-          publisher: publisher || null,
-          publishedYear: publishedYear != null && publishedYear !== "" ? Number(publishedYear) : null,
-          category: category || null,
-          language: language || null,
-          edition: edition || null,
-          shelfLocation: shelfLocation || null,
-          description: description || null,
-          coverUrl: coverUrl || null,
-          totalCopies: copies,
-          availableCopies: copies,
-        },
-      });
-
-      await createAuditLog(
-        jwtUser.userId, jwtUser.email, "CREATE", "BOOK", book.id,
-        `Book '${title}' added to catalog (${copies} copies).`,
-        req.ip, req.headers["user-agent"] || null, "SUCCESS"
-      );
-
-      res.status(201).json(book);
-    } catch (err) {
-      logger.error("Error creating book:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.get("/api/books/:id", authMiddleware, async (req, res) => {
-    const { id } = req.params;
-    try {
-      const book = await prisma.book.findUnique({
-        where: { id },
-        include: { loans: { orderBy: { borrowedDate: "desc" } } },
-      });
-      if (!book) {
-        res.status(404).json({ error: "Book not found" });
-        return;
-      }
-      res.json(book);
-    } catch (err) {
-      logger.error("Error fetching book:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.put("/api/books/:id", authMiddleware, validate(schemas.bookUpdate), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { id } = req.params;
-    const {
-      title, author, isbn, publisher, publishedYear, category,
-      language, edition, shelfLocation, description, coverUrl, totalCopies,
-    } = req.body;
-    try {
-      const existing = await prisma.book.findUnique({ where: { id } });
-      if (!existing) {
-        res.status(404).json({ error: "Book not found" });
-        return;
-      }
-
-      // If the total number of copies changes, shift availableCopies by the same
-      // delta so currently-borrowed counts stay consistent (never below 0).
-      let availableCopies = existing.availableCopies;
-      if (totalCopies != null && totalCopies !== "") {
-        const newTotal = Math.max(1, parseInt(String(totalCopies), 10) || existing.totalCopies);
-        const delta = newTotal - existing.totalCopies;
-        availableCopies = Math.max(0, Math.min(newTotal, existing.availableCopies + delta));
-      }
-
-      const book = await prisma.book.update({
-        where: { id },
-        data: {
-          ...(title && { title }),
-          ...(author !== undefined && { author: author || null }),
-          ...(isbn !== undefined && { isbn: isbn || null }),
-          ...(publisher !== undefined && { publisher: publisher || null }),
-          ...(publishedYear !== undefined && { publishedYear: publishedYear !== "" && publishedYear != null ? Number(publishedYear) : null }),
-          ...(category !== undefined && { category: category || null }),
-          ...(language !== undefined && { language: language || null }),
-          ...(edition !== undefined && { edition: edition || null }),
-          ...(shelfLocation !== undefined && { shelfLocation: shelfLocation || null }),
-          ...(description !== undefined && { description: description || null }),
-          ...(coverUrl !== undefined && { coverUrl: coverUrl || null }),
-          ...(totalCopies != null && totalCopies !== "" && {
-            totalCopies: Math.max(1, parseInt(String(totalCopies), 10) || existing.totalCopies),
-            availableCopies,
-          }),
-        },
-      });
-
-      await createAuditLog(
-        jwtUser.userId, jwtUser.email, "UPDATE", "BOOK", id,
-        `Book '${book.title}' updated.`,
-        req.ip, req.headers["user-agent"] || null, "SUCCESS"
-      );
-
-      res.json(book);
-    } catch (err) {
-      logger.error("Error updating book:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  app.delete("/api/books/:id", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { id } = req.params;
-    try {
-      await prisma.book.delete({ where: { id } });
-
-      await createAuditLog(
-        jwtUser.userId, jwtUser.email, "DELETE", "BOOK", id,
-        `Book ID ${id} removed from catalog.`,
-        req.ip, req.headers["user-agent"] || null, "SUCCESS"
-      );
-
-      res.json({ message: "Book deleted successfully" });
-    } catch (err: any) {
-      logger.error("Error deleting book:", err);
-      if (err.code === "P2025") {
-        res.status(404).json({ error: "Book not found" });
-        return;
-      }
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  // Issue (check out) a copy of a book to a borrower.
-  app.post("/api/books/:id/loans", authMiddleware, validate(schemas.bookLoan), async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { id } = req.params;
-    const { borrowerName, borrowerType, studentId, dueDate, notes } = req.body;
-    if (!borrowerName || !dueDate) {
-      res.status(400).json({ error: "borrowerName and dueDate are required" });
-      return;
-    }
-    try {
-      const loan = await prisma.$transaction(async (tx) => {
-        const book = await tx.book.findUnique({ where: { id } });
-        if (!book) throw Object.assign(new Error("Book not found"), { http: 404 });
-        if (book.availableCopies < 1) throw Object.assign(new Error("No copies available to borrow"), { http: 400 });
-
-        const created = await tx.bookLoan.create({
-          data: {
-            bookId: id,
-            borrowerName,
-            borrowerType: borrowerType || null,
-            studentId: studentId || null,
-            dueDate: new Date(dueDate),
-            status: "BORROWED",
-            recordedById: jwtUser.userId,
-            recordedByName: jwtUser.email,
-            notes: notes || null,
-          },
-        });
-        await tx.book.update({
-          where: { id },
-          data: { availableCopies: { decrement: 1 } },
-        });
-        return created;
-      });
-
-      await createAuditLog(
-        jwtUser.userId, jwtUser.email, "CHECKOUT", "BOOK", id,
-        `Book checked out to '${borrowerName}'.`,
-        req.ip, req.headers["user-agent"] || null, "SUCCESS"
-      );
-
-      res.status(201).json(loan);
-    } catch (err: any) {
-      if (err.http === 404) { res.status(404).json({ error: err.message }); return; }
-      if (err.http === 400) { res.status(400).json({ error: err.message }); return; }
-      logger.error("Error issuing book loan:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  // Return a borrowed copy.
-  app.post("/api/book-loans/:loanId/return", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { loanId } = req.params;
-    try {
-      const result = await prisma.$transaction(async (tx) => {
-        const loan = await tx.bookLoan.findUnique({ where: { id: loanId } });
-        if (!loan) throw Object.assign(new Error("Loan not found"), { http: 404 });
-        if (loan.status === "RETURNED") throw Object.assign(new Error("This loan has already been returned"), { http: 400 });
-
-        const updated = await tx.bookLoan.update({
-          where: { id: loanId },
-          data: { status: "RETURNED", returnedDate: new Date() },
-        });
-        const book = await tx.book.findUnique({ where: { id: loan.bookId } });
-        if (book) {
-          await tx.book.update({
-            where: { id: loan.bookId },
-            // Cap availableCopies at totalCopies to guard against double-returns.
-            data: { availableCopies: Math.min(book.totalCopies, book.availableCopies + 1) },
-          });
-        }
-        return updated;
-      });
-
-      await createAuditLog(
-        jwtUser.userId, jwtUser.email, "RETURN", "BOOK", result.bookId,
-        `Book returned by '${result.borrowerName}'.`,
-        req.ip, req.headers["user-agent"] || null, "SUCCESS"
-      );
-
-      res.json(result);
-    } catch (err: any) {
-      if (err.http === 404) { res.status(404).json({ error: err.message }); return; }
-      if (err.http === 400) { res.status(400).json({ error: err.message }); return; }
-      logger.error("Error returning book loan:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
-
-  // List loans across the catalog (optionally filtered by status).
-  app.get("/api/book-loans", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageBooks(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const { status } = req.query as { status?: string };
-    try {
-      const loans = await prisma.bookLoan.findMany({
-        where: status ? { status: status as any } : {},
-        include: { book: { select: { id: true, title: true, author: true } } },
-        orderBy: { borrowedDate: "desc" },
-      });
-      res.json(loans);
-    } catch (err) {
-      logger.error("Error fetching book loans:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
+  registerBookRoutes(app, { prisma, authMiddleware, requirePermission, validate, createAuditLog, logger });
 
   // ── School Operations API ───────────────────────────────────────────────────
   const toOptionalDate = (value: string | null | undefined): Date | null => {
@@ -12232,7 +11546,7 @@ async function startServer() {
   registerConductPdfRoutes({ app, prisma, authMiddleware, createAuditLog, logger });
   registerDictionaryRoutes({ app, prisma, authMiddleware, logger });
   // ── Project Gutenberg import (E-Library) ────────────────────────────────────
-  registerGutenbergRoutes({ app, prisma, authMiddleware, logger });
+  registerGutenbergRoutes({ app, prisma, authMiddleware, logger, EBOOK_DIR, EBOOK_COVER_DIR, MAX_STANDARD_EBOOK_UPLOAD_BYTES, createAuditLog });
 
   // ── Snake Game (educational mini-game) ───────────────────────────────────────
   registerSnakeGameRoutes({ app, prisma, authMiddleware });
@@ -14020,57 +13334,6 @@ async function startServer() {
     }
   });
 
-  // ── Library Resources API (Enhanced) ─────────────────────────────────────────────
-  // NOTE: an earlier duplicate `app.get("/api/library")` lived here with no
-  // visibility filtering. It was unreachable (Express uses first-match, and
-  // the secure handler at the top of the file wins) but was a latent leak
-  // trap — removed. The /download route below is the only one of its kind.
-  app.post("/api/library/:id/download", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    const { id } = req.params;
-    try {
-      // Enforce the same visibility rules as GET /api/library/:id — this route
-      // previously had no check at all, so any authenticated user could pull a
-      // resource's URL/metadata (and inflate its download count) regardless of
-      // role, even for TEACHERS_ONLY resources a student can't otherwise see.
-      const existing = await prisma.libraryResource.findUnique({ where: { id } });
-      if (!existing) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      const visibility = existing.visibility || "ALL";
-      if (jwtUser.role === "STUDENT" && !["ALL", "STUDENTS"].includes(visibility)) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-      if (jwtUser.role === "TEACHER" && !["ALL", "TEACHERS_ONLY"].includes(visibility)) {
-        res.status(404).json({ error: "Resource not found" });
-        return;
-      }
-
-      const resource = await prisma.libraryResource.update({
-        where: { id },
-        data: {
-          downloadCount: { increment: 1 },
-          lastDownloaded: new Date()
-        }
-      });
-
-      if (!resource.externalUrl) {
-        res.status(404).json({ error: "Resource has no download URL" });
-        return;
-      }
-
-      res.json({
-        url: resource.externalUrl,
-        downloadCount: resource.downloadCount,
-        lastDownloaded: resource.lastDownloaded
-      });
-    } catch (err) {
-      logger.error("Error tracking library download:", err);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  });
 
   // ── Generated Reports API ─────────────────────────────────────────────────────
   app.get("/api/reports/saved", authMiddleware, async (req, res) => {

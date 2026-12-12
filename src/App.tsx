@@ -291,7 +291,6 @@ const StudentExams = lazy(() => import("./pages/student/StudentExams"));
 const StudentResults = lazy(() => import("./pages/student/StudentResults"));
 const StudentLibrary = lazy(() => import("./pages/student/StudentLibrary"));
 const StudentFees = lazy(() => import("./pages/student/StudentFees"));
-const StudentVideos = lazy(() => import("./pages/student/StudentVideos"));
 
 const TeacherDashboard = lazy(() => import("./pages/teacher/TeacherDashboard"));
 const FocusMonitorPage = lazy(() => import("./pages/focus/FocusMonitorPage"));
@@ -301,7 +300,6 @@ const TeacherAttendance = lazy(() => import("./pages/teacher/TeacherAttendance")
 const TeacherExams = lazy(() => import("./pages/teacher/TeacherExams"));
 const TeacherLibrary = lazy(() => import("./pages/teacher/TeacherLibrary"));
 const TeacherTimetable = lazy(() => import("./pages/teacher/TeacherTimetable"));
-const TeacherVideos = lazy(() => import("./pages/teacher/TeacherVideos"));
 const LessonPlanner = lazy(() => import("./pages/teacher/LessonPlanner"));
 
 const VideoList = lazy(() => import("./pages/videos/VideoList"));
@@ -440,7 +438,7 @@ export default function App() {
                   <Route path="/teacher/library" element={<TeacherLibrary />} />
                   <Route path="/teacher/reports" element={<ReportsDashboard />} />
                   <Route path="/teacher/timetable" element={<TeacherTimetable />} />
-                  <Route path="/teacher/videos" element={<TeacherVideos />} />
+                  <Route path="/teacher/videos" element={<VideoList />} />
                   <Route path="/teacher/planner" element={<LessonPlanner />} />
                   <Route path="/teacher/profile" element={<TeacherMyProfile />} />
                   <Route path="/teacher/homework" element={<HomeworkList />} />
@@ -459,7 +457,7 @@ export default function App() {
                   <Route path="/student/library" element={<StudentLibrary />} />
                   <Route path="/student/fees" element={<StudentFees />} />
                   <Route path="/student/fees/receipts/:id" element={<PaymentReceipt />} />
-                  <Route path="/student/videos" element={<StudentVideos />} />
+                  <Route path="/student/videos" element={<VideoList />} />
                   <Route path="/student/flashcards" element={<StudentFlashcardDecks />} />
                   <Route path="/student/flashcards/:id" element={<StudentFlashcardStudy />} />
                   <Route path="/student/flashcards/:id/quiz" element={<FlashcardQuiz />} />
@@ -663,8 +661,10 @@ export default function App() {
                   <Route path="/placement-results/:id" element={<PlacementResultDetail />} />
                 </Route>
 
-                <Route path="/library" element={<LibraryList />} />
-                <Route path="/library/:id" element={<LibraryDetail />} />
+                <Route element={<ProtectedRoute requiredPermission="view_library" />}>
+                  <Route path="/library" element={<LibraryList />} />
+                  <Route path="/library/:id" element={<LibraryDetail />} />
+                </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="manage_own_library" />}>
                   <Route path="/library/new" element={<LibraryNew />} />
@@ -688,8 +688,10 @@ export default function App() {
                   <Route path="/elibrary/analytics" element={<EbookAnalytics />} />
                 </Route>
 
-                <Route path="/videos" element={<VideoList />} />
-                <Route path="/videos/:id" element={<VideoDetail />} />
+                <Route element={<ProtectedRoute requiredPermission="view_videos" />}>
+                  <Route path="/videos" element={<VideoList />} />
+                  <Route path="/videos/:id" element={<VideoDetail />} />
+                </Route>
 
                 <Route element={<ProtectedRoute requiredPermission="manage_videos" />}>
                   <Route path="/videos/new" element={<VideoNew />} />

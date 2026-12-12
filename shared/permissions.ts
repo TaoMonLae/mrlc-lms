@@ -87,7 +87,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
     'export_data', 'manage_conduct', 'view_conduct', 'manage_interventions', 'view_interventions',
   ],
   LIBRARIAN: [
-    'manage_library', 'manage_books', 'manage_ebooks', 'manage_documents', 'view_library',
+    'manage_library', 'manage_own_library', 'manage_books', 'manage_ebooks', 'manage_documents', 'view_library',
     'view_books', 'view_documents', 'view_students', 'view_teachers', 'export_data',
   ],
 };

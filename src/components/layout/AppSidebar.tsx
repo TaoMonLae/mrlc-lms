@@ -15,7 +15,7 @@ import {
   SidebarRail,
   useSidebar
 } from "@/components/ui/sidebar";
-import { NAVIGATION_ITEMS, ROLE_NAV, isNavGroup } from "@/src/lib/navigation";
+import { flatNavigation, ROLE_NAV, isNavGroup } from "@/src/lib/navigation";
 import { LogOut, User, ChevronDown, PanelLeftClose, ChevronsUpDown } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
@@ -50,7 +50,7 @@ export function AppSidebar() {
     const grouped = user ? ROLE_NAV[user.role] : undefined;
     const urls = grouped
       ? grouped.flatMap((e) => (isNavGroup(e) ? e.items.filter(isNavItemVisible).map((i) => i.url) : [e.url]))
-      : NAVIGATION_ITEMS.filter((i) => user && (!i.roles || i.roles.includes(user.role))).map((i) => i.url);
+      : user ? flatNavigation(user.role).map((i) => i.url) : [];
     const matches = urls.filter((u) => location.pathname === u || location.pathname.startsWith(u + '/'));
     return matches.sort((a, b) => b.length - a.length)[0] ?? null;
   }, [user, location.pathname]);
@@ -65,11 +65,7 @@ export function AppSidebar() {
     return 0;
   };
 
-  const filteredNavItems = NAVIGATION_ITEMS.filter(item => {
-    if (!user) return false;
-    if (!item.roles) return true; // Show to everyone if no roles defined
-    return item.roles.includes(user.role);
-  });
+  const filteredNavItems = user ? flatNavigation(user.role) : [];
 
   // Grouped sidebar for roles that have one (admin/teacher/student).
   const groupedNav = user ? ROLE_NAV[user.role] : undefined;

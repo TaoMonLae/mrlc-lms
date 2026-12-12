@@ -1,5 +1,5 @@
 import type { Express, Request, RequestHandler, Response } from 'express';
-import type { PrismaClient, VideoLesson } from '@prisma/client';
+import type { Prisma, PrismaClient, VideoLesson } from '@prisma/client';
 import { z } from 'zod';
 import { videoLearningSchema, quizPassed } from './shared/videoLearning';
 import { schoolDateKey } from './shared/schoolTime';
@@ -9,6 +9,36 @@ import { notificationService } from './lib/notifications';
 import { notificationPreferenceDefaults, notificationTypeEnabled } from './shared/notificationPreferences';
 
 export type VideoActor = { userId: string; role: string };
+
+export async function videoCatalogScope(prisma: PrismaClient, actor: VideoActor): Promise<Prisma.VideoLessonWhereInput | null> {
+  if (actor.role === 'ADMIN' || actor.role === 'TEACHER') return {};
+  if (actor.role !== 'STUDENT') return null;
+  const student = await prisma.student.findUnique({ where: { userId: actor.userId }, select: { classId: true } });
+  if (!student) return null;
+  return {
+    status: 'PUBLISHED',
+    visibility: { in: ['ALL', 'STUDENTS'] },
+    OR: [{ classId: null }, ...(student.classId ? [{ classId: student.classId }] : [])],
+  };
+}
+
+export async function withLessonNames(prisma: PrismaClient, videos: VideoLesson[]) {
+  const classIds = [...new Set(videos.flatMap(v => v.classId ? [v.classId] : []))];
+  const subjectIds = [...new Set(videos.flatMap(v => v.subjectId ? [v.subjectId] : []))];
+  const select = { id: true, name: true };
+  const [classes, subjects] = await Promise.all([
+    classIds.length ? prisma.class.findMany({ where: { id: { in: classIds } }, select }) : [],
+    subjectIds.length ? prisma.subject.findMany({ where: { id: { in: subjectIds } }, select }) : [],
+  ]);
+  const classNames = new Map(classes.map(c => [c.id, c.name] as const));
+  const subjectNames = new Map(subjects.map(s => [s.id, s.name] as const));
+  return videos.map(video => ({
+    ...video,
+    className: video.classId ? classNames.get(video.classId) ?? null : null,
+    subjectName: video.subjectId ? subjectNames.get(video.subjectId) ?? null : null,
+  }));
+}
+
 export async function canReadVideo(prisma: PrismaClient, actor: VideoActor, video: VideoLesson) {
   if (actor.role === 'ADMIN' || actor.role === 'TEACHER') return true;
   if (actor.role !== 'STUDENT' || video.status !== 'PUBLISHED' || !['ALL', 'STUDENTS'].includes(video.visibility)) return false;
@@ -119,9 +149,9 @@ export function registerVideoLearningRoutes({ app, prisma, authMiddleware, canMa
   app.get('/api/video-playlists', authMiddleware, wrap(async (req, res) => {
     if (!['ADMIN', 'TEACHER', 'STUDENT'].includes(actor(req).role)) throw new VideoError(403, 'Video playlists are for teachers and students.');
     const rows = await prisma.videoPlaylist.findMany({ orderBy: { updatedAt: 'desc' }, take: 100 });
-    const student = actor(req).role === 'STUDENT' ? await prisma.student.findUnique({ where: { userId: actor(req).userId }, select: { classId: true } }) : null;
-    if (actor(req).role === 'STUDENT' && !student) { res.json([]); return; }
-    const visibleVideos = await prisma.videoLesson.findMany({ where: { id: { in: [...new Set(rows.flatMap(row => row.videoIds))] }, ...(student ? { status: 'PUBLISHED', visibility: { in: ['ALL', 'STUDENTS'] }, OR: [{ classId: null }, { classId: student.classId }] } : {}) }, select: { id: true, title: true } });
+    const scope = await videoCatalogScope(prisma, actor(req));
+    if (!scope) { res.json([]); return; }
+    const visibleVideos = await prisma.videoLesson.findMany({ where: { ...scope, id: { in: [...new Set(rows.flatMap(row => row.videoIds))] } }, select: { id: true, title: true } });
     const byId = new Map(visibleVideos.map(v => [v.id, v]));
     const result = [];
     for (const row of rows) {

@@ -610,13 +610,19 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     title: "Library",
     url: "/library",
     icon: Library,
-    roles: ["ADMIN"],
+    roles: ["ADMIN", "LIBRARIAN", "STAFF"],
   },
   {
     title: "E-Library",
     url: "/elibrary",
     icon: Tablet,
-    roles: ["ADMIN"],
+    roles: ["ADMIN", "LIBRARIAN", "TEACHER", "STUDENT"],
+  },
+  {
+    title: "Reading Analytics",
+    url: "/elibrary/analytics",
+    icon: BarChart3,
+    roles: ["ADMIN", "LIBRARIAN", "TEACHER"],
   },
   {
     title: "Video Lessons",
@@ -629,12 +635,6 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     url: "/books",
     icon: BookMarked,
     roles: ["ADMIN", "LIBRARIAN"],
-  },
-  {
-    title: "E-Library",
-    url: "/elibrary",
-    icon: Tablet,
-    roles: ["LIBRARIAN"],
   },
   {
     title: "Fees",
@@ -837,12 +837,6 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     roles: ["TEACHER"],
   },
   {
-    title: "E-Library",
-    url: "/elibrary",
-    icon: Tablet,
-    roles: ["TEACHER"],
-  },
-  {
     title: "Video Lessons",
     url: "/teacher/videos",
     icon: Video,
@@ -911,12 +905,6 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     roles: ["STUDENT"],
   },
   {
-    title: "E-Library",
-    url: "/elibrary",
-    icon: Tablet,
-    roles: ["STUDENT"],
-  },
-  {
     title: "Video Lessons",
     url: "/student/videos",
     icon: Video,
@@ -930,3 +918,15 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     icon: Info,
   },
 ];
+
+const librarianOrder = ["/library", "/books", "/elibrary", "/elibrary/analytics"];
+
+export function flatNavigation(role: UserRole) {
+  const items = NAVIGATION_ITEMS.filter(item => !item.roles || item.roles.includes(role));
+  if (role !== "LIBRARIAN") return items;
+  const rank = (item: NavItem) => {
+    const index = librarianOrder.indexOf(item.url);
+    return index < 0 ? librarianOrder.length : index;
+  };
+  return items.sort((a, b) => rank(a) - rank(b));
+}

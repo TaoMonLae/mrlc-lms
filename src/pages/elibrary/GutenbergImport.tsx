@@ -1,11 +1,10 @@
-import React, { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import {
-  ArrowLeft, Search, Loader2, BookMarked, Download, CheckCircle2, BookOpen,
-} from 'lucide-react';
+import { ArrowLeft, Search, BookOpen, CheckCircle2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/src/components/ui/loading-skeleton';
+import { ApiError, apiGet, apiSend } from '@/src/lib/api';
 import { toast } from 'sonner';
 
 interface GutenbergResult {
@@ -13,187 +12,252 @@ interface GutenbergResult {
   title: string;
   author: string | null;
   languages: string[];
-  subjects: string[];
   category: string;
-  downloadCount: number;
   coverUrl: string | null;
-  hasEpub: boolean;
 }
-
 interface SearchResponse {
   count: number;
   hasNext: boolean;
   results: GutenbergResult[];
 }
+type Results = SearchResponse & { query: string; page: number };
+type ImportStatus = { state: 'adding' | 'added' | 'error'; message?: string; id?: string };
 
-function authHeaders(token: string | null, json = false) {
-  const h: Record<string, string> = { Authorization: `Bearer ${token}` };
-  if (json) h['Content-Type'] = 'application/json';
-  return h;
+function Cover({ url }: { url: string | null }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="flex h-16 w-12 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-border bg-muted text-muted-foreground">
+      {url && !failed ? (
+        <img
+          src={url}
+          alt=""
+          referrerPolicy="no-referrer"
+          loading="lazy"
+          className="size-full object-cover"
+          onError={() => setFailed(true)}
+        />
+      ) : (
+        <BookOpen aria-hidden className="size-5" />
+      )}
+    </div>
+  );
 }
 
 export default function GutenbergImport() {
-  const token = sessionStorage.getItem('auth_token');
-
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<GutenbergResult[]>([]);
-  const [count, setCount] = useState<number | null>(null);
-  const [page, setPage] = useState(1);
-  const [hasNext, setHasNext] = useState(false);
+  const [result, setResult] = useState<Results>();
   const [searching, setSearching] = useState(false);
-  const [searched, setSearched] = useState(false);
-  const [importing, setImporting] = useState<Set<number>>(new Set());
-  const [imported, setImported] = useState<Set<number>>(new Set());
+  const [error, setError] = useState('');
+  const [visibility, setVisibility] = useState('ALL');
+  const [downloadAllowed, setDownloadAllowed] = useState(true);
+  const [imports, setImports] = useState<Record<number, ImportStatus>>({});
+  const current = useRef<AbortController>(null);
 
-  const search = async (nextPage = 1) => {
-    const q = query.trim();
-    if (!q) return;
+  useEffect(() => () => current.current?.abort(), []);
+
+  function editQuery(value: string) {
+    current.current?.abort();
+    setQuery(value);
+    setSearching(false);
+    setError('');
+    setResult(undefined);
+  }
+
+  async function search(previous?: Results) {
+    const term = previous?.query || query.trim();
+    if (!term) return;
+    current.current?.abort();
+    const request = new AbortController();
+    current.current = request;
+    const page = previous ? previous.page + 1 : 1;
     setSearching(true);
+    setError('');
+    setResult(previous);
     try {
-      const res = await fetch(`/api/admin/gutenberg/search?q=${encodeURIComponent(q)}&page=${nextPage}`, {
-        headers: authHeaders(token),
+      const params = new URLSearchParams({ q: term, page: String(page) });
+      const data = await apiGet<SearchResponse>('/api/admin/gutenberg/search?' + params, {
+        signal: request.signal,
+        timeoutMs: 18000,
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Search failed.');
-      }
-      const data: SearchResponse = await res.json();
-      setResults((prev) => (nextPage === 1 ? data.results : [...prev, ...data.results]));
-      setCount(data.count);
-      setHasNext(data.hasNext);
-      setPage(nextPage);
-      setSearched(true);
-    } catch (e: any) {
-      toast.error(e.message || 'Search failed.');
+      if (request.signal.aborted) return;
+      const unique = new Map(
+        [...(previous?.results || []), ...data.results].map((book) => [book.gutenbergId, book]),
+      );
+      setResult({ ...data, query: term, page, results: Array.from(unique.values()) });
+    } catch (reason) {
+      if (!request.signal.aborted)
+        setError(reason instanceof Error ? reason.message : 'Could not search the catalog.');
     } finally {
-      setSearching(false);
+      if (!request.signal.aborted) setSearching(false);
     }
-  };
+  }
 
-  const onSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    search(1);
-  };
-
-  const importBook = async (book: GutenbergResult) => {
-    setImporting((prev) => new Set(prev).add(book.gutenbergId));
+  async function importBook(book: GutenbergResult) {
+    const gutenbergId = book.gutenbergId;
+    const update = (status: ImportStatus) => setImports((prev) => ({ ...prev, [gutenbergId]: status }));
+    update({ state: 'adding' });
     try {
-      const res = await fetch('/api/admin/gutenberg/import', {
-        method: 'POST',
-        headers: authHeaders(token, true),
-        body: JSON.stringify({ gutenbergId: book.gutenbergId }),
+      const created = await apiSend<{ id: string }>('/api/admin/gutenberg/import', 'POST', {
+        gutenbergId,
+        visibility,
+        downloadAllowed,
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        if (res.status === 409) {
-          setImported((prev) => new Set(prev).add(book.gutenbergId));
-          toast.message('Already in your library.');
-          return;
-        }
-        throw new Error(err.error || 'Import failed.');
-      }
-      setImported((prev) => new Set(prev).add(book.gutenbergId));
-      toast.success(`"${book.title}" added to the E-Library.`);
-    } catch (e: any) {
-      toast.error(e.message || 'Import failed.');
-    } finally {
-      setImporting((prev) => {
-        const next = new Set(prev);
-        next.delete(book.gutenbergId);
-        return next;
-      });
+      update({ state: 'added', id: created.id });
+      toast.success('Book added to the E-Library.');
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.code === 'ALREADY_IMPORTED') update({ state: 'added' });
+      else
+        update({
+          state: 'error',
+          message: reason instanceof Error ? reason.message : 'Could not import this book.',
+        });
     }
-  };
+  }
 
   return (
-    <div className="space-y-6 pb-10">
-      <div className="flex items-center gap-3">
-        <Button aria-label="Back to E-Library" variant="ghost" size="icon" title="Back to E-Library" render={<Link to="/elibrary" />} nativeButton={false}>
-          <ArrowLeft className="h-4 w-4" />
-        </Button>
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground flex items-center gap-2">
-            <BookMarked className="h-6 w-6 text-accent-purple" /> Import from Project Gutenberg
-          </h1>
-          <p className="text-sm text-muted-foreground mt-1">
-            Search 70,000+ free, public-domain books and add them to your E-Library with one click.
+    <div className="mx-auto max-w-5xl space-y-5 pb-10 text-sm">
+      <header>
+        <Link
+          to="/elibrary"
+          className="mb-2 inline-flex min-h-10 items-center gap-2 font-medium text-primary hover:underline focus-visible:outline-ring"
+        >
+          <ArrowLeft className="size-4" aria-hidden /> E-Library
+        </Link>
+        <h1 className="text-2xl font-semibold tracking-tight">Import from Project Gutenberg</h1>
+        <p className="mt-1 text-muted-foreground">
+          Find an EPUB by title or author and choose who can read it in the E-Library.
+        </p>
+      </header>
+      <section className="rounded-lg border border-border bg-card" aria-label="Gutenberg search">
+        <form
+          className="flex gap-2 p-4 sm:p-5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void search();
+          }}
+        >
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground"
+              aria-hidden
+            />
+            <Input
+              type="search"
+              maxLength={120}
+              aria-label="Title or author"
+              value={query}
+              onChange={(event) => editQuery(event.target.value)}
+              placeholder="Title or author"
+              className="pl-9"
+            />
+          </div>
+          <Button type="submit" disabled={searching || !query.trim()}>
+            Search
+          </Button>
+        </form>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border px-4 py-3 sm:px-5">
+          <label className="flex flex-wrap items-center gap-2 font-medium">
+            Visible to
+            <select
+              className="h-10 rounded-sm border border-input bg-card px-3 font-normal focus-visible:outline-ring"
+              value={visibility}
+              onChange={(event) => setVisibility(event.target.value)}
+            >
+              <option value="ALL">Everyone</option>
+              <option value="STUDENTS">Students only</option>
+              <option value="TEACHERS_ONLY">Teachers only</option>
+            </select>
+          </label>
+          <label className="inline-flex min-h-10 cursor-pointer items-center gap-2">
+            <input
+              className="size-4 accent-primary"
+              type="checkbox"
+              checked={downloadAllowed}
+              onChange={(event) => setDownloadAllowed(event.target.checked)}
+            />
+            Allow downloads
+          </label>
+        </div>
+      </section>
+      {searching && !result && (
+        <div className="space-y-3">
+          {[1, 2, 3].map((n) => (
+            <Skeleton key={n} className="h-20 motion-reduce:animate-none" />
+          ))}
+        </div>
+      )}
+      {result && (
+        <section className="space-y-3 [overflow-wrap:anywhere]">
+          <p role="status" className="text-muted-foreground">
+            {result.results.length
+              ? `Showing ${result.results.length} of ${result.count.toLocaleString()} matches for “${result.query}”`
+              : result.hasNext
+                ? 'No importable editions on this page. Load more results.'
+                : `No EPUBs found for “${result.query}”. Try a different title or author.`}
           </p>
-        </div>
-      </div>
-
-      <form onSubmit={onSubmit} className="flex gap-2 max-w-xl">
-        <div className="relative flex-1">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by title or author…"
-            className="pl-9"
-            autoFocus
-          />
-        </div>
-        <Button type="submit" disabled={searching || !query.trim()} className="bg-primary hover:bg-primary/90 text-primary-foreground">
-          {searching && page === 1 ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Search'}
-        </Button>
-      </form>
-
-      {searched && !searching && results.length === 0 && (
-        <p className="text-sm text-muted-foreground py-6 text-center">No books found for "{query}". Try a different title or author spelling.</p>
+          {result.results.length > 0 && (
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+              {result.results.map((book) => {
+                const status = imports[book.gutenbergId];
+                return (
+                  <li
+                    key={book.gutenbergId}
+                    className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-2 p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center sm:px-5"
+                  >
+                    <Cover url={book.coverUrl} />
+                    <div>
+                      <h2 className="font-semibold">{book.title}</h2>
+                      {book.author && <p className="text-muted-foreground">{book.author}</p>}
+                      <p className="mt-1 text-muted-foreground">
+                        {[book.category, ...book.languages.map((language) => language.toUpperCase())].join(' · ')}
+                      </p>
+                      {status?.state === 'error' && (
+                        <p role="alert" className="mt-2 text-destructive">
+                          {status.message}
+                        </p>
+                      )}
+                    </div>
+                    <div className="col-start-2 sm:col-start-3">
+                      {status?.state === 'added' ? (
+                        <Link
+                          className="inline-flex min-h-10 items-center gap-2 font-medium text-primary hover:underline focus-visible:outline-ring"
+                          to={status.id ? '/elibrary/' + status.id + '/read' : '/elibrary'}
+                        >
+                          <CheckCircle2 aria-hidden className="size-4" /> {status.id ? 'Read book' : 'In library'}
+                        </Link>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          disabled={status?.state === 'adding'}
+                          onClick={() => importBook(book)}
+                        >
+                          {status?.state === 'adding' ? 'Importing…' : 'Import'}
+                          <span className="sr-only"> {book.title}</span>
+                        </Button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
       )}
-
-      {count !== null && results.length > 0 && (
-        <p className="text-xs text-muted-foreground">{count.toLocaleString()} result{count === 1 ? '' : 's'} on Project Gutenberg</p>
-      )}
-
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {results.map((b) => {
-          const isImporting = importing.has(b.gutenbergId);
-          const isImported = imported.has(b.gutenbergId);
-          return (
-            <div key={b.gutenbergId} className="flex gap-3 rounded-lg border border-border bg-card p-3">
-              <div className="w-14 h-20 shrink-0 rounded bg-muted overflow-hidden flex items-center justify-center">
-                {b.coverUrl ? (
-                  <img src={b.coverUrl} alt="" className="w-full h-full object-cover" />
-                ) : (
-                  <BookOpen className="h-6 w-6 text-slate-300" />
-                )}
-              </div>
-              <div className="min-w-0 flex-1 flex flex-col">
-                <p className="text-sm font-medium text-foreground line-clamp-2">{b.title}</p>
-                {b.author && <p className="text-xs text-muted-foreground mt-0.5 truncate">{b.author}</p>}
-                <div className="flex flex-wrap gap-1 mt-1.5">
-                  {b.languages.slice(0, 1).map((l) => (
-                    <Badge key={l} variant="outline" className="text-[11px] uppercase">{l}</Badge>
-                  ))}
-                  {b.subjects.slice(0, 1).map((s) => (
-                    <Badge key={s} variant="outline" className="text-[11px] truncate max-w-[100px]">{s}</Badge>
-                  ))}
-                  <Badge variant="outline" className="text-[11px] truncate max-w-[100px]">{b.category}</Badge>
-                </div>
-                <div className="mt-auto pt-2">
-                  {isImported ? (
-                    <span className="inline-flex items-center gap-1 text-xs font-medium text-green-600">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> In library
-                    </span>
-                  ) : (
-                    <Button size="sm" variant="outline" disabled={isImporting} onClick={() => importBook(b)}>
-                      {isImporting ? <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" /> : <Download className="h-3.5 w-3.5 mr-1.5" />}
-                      Import
-                    </Button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
-      {hasNext && (
-        <div className="flex justify-center">
-          <Button variant="outline" disabled={searching} onClick={() => search(page + 1)}>
-            {searching ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : null} Load more
+      {error ? (
+        <div role="alert" className="space-y-3">
+          <p className="text-destructive">{error}</p>
+          <Button variant="outline" onClick={() => search(result)}>
+            Retry
           </Button>
         </div>
+      ) : (
+        result?.hasNext && (
+          <div className="flex justify-center">
+            <Button variant="outline" disabled={searching} onClick={() => search(result)}>
+              {searching ? 'Loading more…' : 'Load more'}
+            </Button>
+          </div>
+        )
       )}
     </div>
   );

@@ -1,304 +1,247 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router';
-import { Plus, Search, Filter, FileText, Image as ImageIcon, Video, Link as LinkIcon, File, Download, ExternalLink, MoreVertical, Edit2, Trash2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
+import { useEffect, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { File, FileImage, FileText, FileVideo, Link2, Plus, Search } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
+import { apiGet } from '@/src/lib/api';
+import { libraryFormats, libraryAudiences } from '@/shared/libraryResources';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-  DropdownMenuSeparator,
-} from '@/components/ui/dropdown-menu';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { usePermissions, useUser } from '../../lib/permissions';
-import { formatDistanceToNow } from 'date-fns';
-import { toast } from 'sonner';
+  LoadingError,
+  ResourceControls,
+  resourceMeta,
+  selectClass,
+  useLibraryAccess,
+  type Resource,
+} from './ResourceControls';
 
-export interface Resource {
-  id: string;
-  title: string;
-  description: string;
-  type: 'PDF' | 'IMAGE' | 'VIDEO' | 'LINK' | 'DOCUMENT' | 'OTHER';
-  fileUrl?: string;
-  externalUrl?: string;
-  classId?: string;
-  subjectId?: string;
-  visibility: 'TEACHERS_ONLY' | 'STUDENTS' | 'ALL';
-  uploadedById: string;
-  uploadedByName: string;
-  createdAt: string;
-  updatedAt: string;
-}
+const icons = { PDF: FileText, DOCUMENT: FileText, IMAGE: FileImage, VIDEO: FileVideo, LINK: Link2, OTHER: File };
+type Page = { items: Resource[]; nextCursor: string | null };
 
 export default function LibraryList() {
-  const { user } = useUser();
-  const { isAdmin, isTeacher } = usePermissions();
-
-  const [searchTerm, setSearchTerm] = useState('');
-  const [typeFilter, setTypeFilter] = useState('ALL');
-  // 'ANY' means "no visibility filter applied" — kept distinct from the real
-  // visibility value 'ALL' (= "Everyone"), which is also a selectable option.
-  const [visibilityFilter, setVisibilityFilter] = useState('ANY');
-  const [resources, setResources] = useState<Resource[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const { canAdd, isStudent } = useLibraryAccess();
+  const [initial, setParams] = useSearchParams();
+  const [params, setFilters] = useState(initial);
+  const [rows, setRows] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
-
+  const [more, setMore] = useState<string | null>(null);
+  const [request, setRequest] = useState({ cursor: '', version: 0 });
+  const [error, setError] = useState('');
+  const query = params.get('q') || '';
+  const type = params.get('type') || '';
+  const visibility = params.get('visibility') || '';
+  const mine = canAdd && params.get('mine') === '1';
+  const filtered = !!(query || type || visibility || mine);
+  const update = (key?: string, value?: string) => {
+    const next = new URLSearchParams(key ? params : undefined);
+    if (key) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setRequest({ cursor: '', version: 0 });
+    setFilters(next);
+    setParams(next, { replace: true, preventScrollReset: true });
+  };
   useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    // Refresh the scoped library-media cookie so browser <a>/<img> requests to
-    // /uploads/library carry auth (the route rejects unauthenticated GETs).
-    if (token) {
-      fetch('/api/library/media-session', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    const controller = new AbortController();
+    const { cursor } = request;
+    const search = new URLSearchParams({ paginated: '1' });
+    if (query.trim()) search.set('q', query.trim());
+    if (type) search.set('type', type);
+    if (visibility) search.set('visibility', visibility);
+    if (mine) search.set('mine', '1');
+    if (cursor) search.set('cursor', cursor);
+    setLoading(true);
+    setError('');
+    if (!cursor) {
+      setRows([]);
+      setMore(null);
     }
-    const fetchResources = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const res = await fetch('/api/library?paginated=1', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!res.ok) throw new Error('Failed to fetch library resources');
-        const data = await res.json();
-        const items = Array.isArray(data?.items) ? data.items : [];
-        setResources(items.map((r: any) => ({ ...r, uploadedByName: r.uploadedByName || 'School Library' })));
-        setNextCursor(data?.nextCursor ?? null);
-      } catch (error) {
-        console.error('Error fetching library resources:', error);
-        toast.error('Failed to load library resources');
-      } finally {
-        setLoading(false);
-      }
+    const timer = setTimeout(
+      async () => {
+        try {
+          const data = await apiGet<Page | Resource[]>('/api/library?' + search, {
+            signal: controller.signal,
+            timeoutMs: 15000,
+          });
+          if (controller.signal.aborted) return;
+          const items = Array.isArray(data) ? data : data.items;
+          if (!Array.isArray(items)) throw new Error('Missing resources');
+          setRows((old) => (cursor ? [...old, ...items] : items));
+          setMore(Array.isArray(data) ? null : data.nextCursor);
+        } catch {
+          if (!controller.signal.aborted)
+            setError(
+              cursor ? 'Could not load more resources.' : 'Could not load the library. Check your connection.',
+            );
+        } finally {
+          if (!controller.signal.aborted) setLoading(false);
+        }
+      },
+      query && !cursor ? 250 : 0,
+    );
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
     };
-    fetchResources();
-  }, []);
-
-  const loadMore = async () => {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/library?paginated=1&cursor=${encodeURIComponent(nextCursor)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) throw new Error('Failed to load more');
-      const data = await res.json();
-      const items = Array.isArray(data?.items) ? data.items : [];
-      setResources((prev) => [...prev, ...items.map((r: any) => ({ ...r, uploadedByName: r.uploadedByName || 'School Library' }))]);
-      setNextCursor(data?.nextCursor ?? null);
-    } catch (error) {
-      console.error('Error loading more:', error);
-      toast.error('Failed to load more');
-    } finally {
-      setLoadingMore(false);
-    }
-  };
-
-  const deleteResource = async (resource: Resource) => {
-    if (!confirm(`Delete "${resource.title}"? This cannot be undone.`)) return;
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/library/${resource.id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) { const e = await res.json().catch(() => ({})); throw new Error(e.error || 'Failed to delete'); }
-      setResources((prev) => prev.filter((r) => r.id !== resource.id));
-      toast.success('Resource deleted');
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to delete resource');
-    }
-  };
-
-  const getIconForType = (type: string) => {
-    switch (type) {
-      case 'PDF': return <FileText className="text-red-500" />;
-      case 'IMAGE': return <ImageIcon className="text-blue-500" />;
-      case 'VIDEO': return <Video className="text-accent-purple" />;
-      case 'LINK': return <LinkIcon className="text-emerald-500" />;
-      case 'DOCUMENT': return <File className="text-blue-700" />;
-      default: return <File className="text-muted-foreground" />;
-    }
-  };
-
-  const filteredResources = resources.filter(r => {
-    // Role-based visibility check. The server already excludes TEACHERS_ONLY
-    // resources from students (and STUDENTS resources from teachers) — this
-    // just mirrors the TEACHERS_ONLY rule client-side as a safety net. It
-    // should only ever narrow results, never short-circuit past the filters
-    // below (a prior version had a stray early `return true` here that did).
-    if (!isAdmin && user && !isTeacher && r.visibility === 'TEACHERS_ONLY') {
-      return false;
-    }
-
-    const matchesSearch = r.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                          r.description.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesType = typeFilter === 'ALL' || r.type === typeFilter;
-    const matchesVisibility = visibilityFilter === 'ANY' || r.visibility === visibilityFilter;
-
-    return matchesSearch && matchesType && matchesVisibility;
-  });
-
-  const canManage = (resource: Resource) => {
-    if (isAdmin) return true;
-    return isTeacher && resource.uploadedById === user?.id;
-  };
-
+  }, [query, type, visibility, mine, request]);
   return (
-    <div className="space-y-6 max-w-full mx-auto">
-      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+    <div className="space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Library Central</h1>
-          <p className="text-sm text-muted-foreground mt-1">Discover and manage learning resources.</p>
+          <h1 className="text-2xl font-bold">Library</h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {canAdd
+              ? 'Share teaching materials with classes and colleagues.'
+              : 'Find resources shared with you by the school.'}
+          </p>
         </div>
-        <div className="flex gap-2 w-full sm:w-auto">
-          {(isAdmin || isTeacher) && (
-            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground w-full sm:w-auto" render={<Link to="/library/new" />} nativeButton={false}>
-              <Plus className="mr-2 h-4 w-4" />
-              Upload Resource
+        {canAdd && (
+          <Link to="/library/new" className={buttonVariants()}>
+            <Plus />
+            Add resource
+          </Link>
+        )}
+      </header>
+      <section className="rounded-lg border border-border bg-card" aria-label="Library resources">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border p-4">
+          <div className="relative w-full md:w-auto md:min-w-56 md:flex-1">
+            <Search
+              aria-hidden
+              className="pointer-events-none absolute left-3 top-3 size-4 text-muted-foreground"
+            />
+            <Input
+              type="search"
+              maxLength={150}
+              value={query}
+              onChange={(e) => update('q', e.target.value)}
+              aria-label="Search resources"
+              placeholder="Search resources"
+              className="pl-9"
+            />
+          </div>
+          <select
+            className={selectClass + ' flex-auto sm:flex-none'}
+            value={type}
+            aria-label="Format"
+            onChange={(e) => update('type', e.target.value)}
+          >
+            <option value="">All formats</option>
+            {Object.entries(libraryFormats).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+          {canAdd && (
+            <>
+              <select
+                className={selectClass + ' flex-auto sm:flex-none'}
+                value={visibility}
+                aria-label="Audience"
+                onChange={(e) => update('visibility', e.target.value)}
+              >
+                <option value="">All audiences</option>
+                {Object.entries(libraryAudiences).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm font-medium">
+                <input
+                  type="checkbox"
+                  className="size-4 accent-primary"
+                  checked={mine}
+                  onChange={(e) => update('mine', e.target.checked ? '1' : '')}
+                />
+                My uploads
+              </label>
+            </>
+          )}
+        </div>
+        {filtered && (
+          <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/50 px-4 py-1 text-sm">
+            <span role="status">
+              {loading
+                ? 'Searching…'
+                : error
+                  ? 'Search results'
+                  : rows.length + (more ? '+' : '') + (rows.length === 1 ? ' result' : ' results')}
+            </span>
+            <Button variant="ghost" onClick={() => update()}>
+              Clear filters
             </Button>
-          )}
-        </div>
-      </div>
-
-      <div className="bg-card p-4 rounded-sm border border-border shadow-sm flex flex-col md:flex-row gap-4 items-center">
-        <div className="relative flex-1 w-full md:w-auto">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input 
-            placeholder="Search resources by title or description..." 
-            className="pl-9"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
-        </div>
-        <div className="flex w-full md:w-auto gap-3">
-          <Select value={typeFilter} onValueChange={setTypeFilter}>
-            <SelectTrigger className="w-[140px]">
-              <div className="flex items-center gap-2"><Filter className="h-3 w-3" /><SelectValue placeholder="File Type" /></div>
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="ALL">All Types</SelectItem>
-              <SelectItem value="PDF">PDFs</SelectItem>
-              <SelectItem value="IMAGE">Images</SelectItem>
-              <SelectItem value="VIDEO">Videos</SelectItem>
-              <SelectItem value="DOCUMENT">Documents</SelectItem>
-              <SelectItem value="LINK">Links</SelectItem>
-            </SelectContent>
-          </Select>
-
-          {(isAdmin || isTeacher) && (
-            <Select value={visibilityFilter} onValueChange={setVisibilityFilter}>
-              <SelectTrigger className="w-[140px]">
-                <SelectValue placeholder="Visibility" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ANY">All Access</SelectItem>
-                <SelectItem value="ALL">Everyone</SelectItem>
-                <SelectItem value="STUDENTS">Students Only</SelectItem>
-                <SelectItem value="TEACHERS_ONLY">Teachers Only</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-      </div>
-
-      {loading ? (
-        <div className="flex items-center justify-center py-20">
-          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-          <span className="ml-3 text-muted-foreground">Loading resources...</span>
-        </div>
-      ) : filteredResources.length === 0 ? (
-        <div className="text-center py-20 bg-card border border-border rounded-sm shadow-sm">
-          <FileText className="mx-auto h-12 w-12 text-slate-300 dark:text-slate-600 mb-4" />
-          <h3 className="text-lg font-medium text-foreground">No resources found</h3>
-          <p className="text-muted-foreground mt-1">Try adjusting your filters or search query.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {filteredResources.map((resource) => (
-            <div key={resource.id} className="bg-card border border-border rounded-sm overflow-hidden hover:shadow-none transition-shadow group flex flex-col h-full">
-              <div className="p-5 flex-1 flex flex-col">
-                <div className="flex items-start justify-between mb-4">
-                  <div className="p-3 bg-muted/50 rounded-sm">
-                    {getIconForType(resource.type)}
+          </div>
+        )}
+        {rows.length > 0 && (
+          <ul className="divide-y divide-border">
+            {rows.map((r) => {
+              const Icon = icons[r.type] || File;
+              return (
+                <li
+                  key={r.id}
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 p-4 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-4 sm:px-5"
+                >
+                  <Icon
+                    aria-hidden
+                    className="row-span-2 hidden size-6 self-center text-muted-foreground sm:block"
+                  />
+                  <div className="min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                    <h2 className="font-semibold leading-relaxed">
+                      <Link className="text-primary hover:underline" to={'/library/' + encodeURIComponent(r.id)}>
+                        {r.title}
+                      </Link>
+                    </h2>
+                    {r.description && <p className="line-clamp-2 text-sm leading-relaxed">{r.description}</p>}
                   </div>
-                  {canManage(resource) && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity" />} nativeButton={true}>
-                        <MoreVertical className="h-4 w-4 text-muted-foreground" />
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        <DropdownMenuItem render={<Link to={`/library/${resource.id}/edit`} className="flex w-full" />} nativeButton={false}>
-                          <Edit2 className="h-4 w-4 mr-2" /> Edit Details
-                        </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem className="text-red-600" onClick={() => deleteResource(resource)}>
-                          <Trash2 className="h-4 w-4 mr-2" /> Delete
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </div>
-                
-                <h3 className="font-semibold text-foreground mb-2 line-clamp-2">
-                  <Link to={`/library/${resource.id}`} className="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
-                    {resource.title}
-                  </Link>
-                </h3>
-                <p className="text-sm text-muted-foreground line-clamp-2 mb-4 flex-1">
-                  {resource.description}
-                </p>
-
-                <div className="flex flex-wrap items-center gap-2 mt-auto">
-                   <Badge variant="secondary" className="text-xs font-normal">
-                     {resource.type}
-                   </Badge>
-                   {resource.visibility === 'TEACHERS_ONLY' && (
-                     <Badge variant="outline" className="text-xs font-normal border-border text-accent-purple">
-                       Teachers Only
-                     </Badge>
-                   )}
-                </div>
-              </div>
-              
-              <div className="bg-muted/50 p-4 border-t border-border flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                <div className="min-w-0">
-                  <span className="block truncate max-w-[140px]">By {resource.uploadedByName || 'School Library'}</span>
-                  <span>{formatDistanceToNow(new Date(resource.createdAt))} ago</span>
-                </div>
-                {resource.externalUrl && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-8 shrink-0"
-                    render={<a href={resource.externalUrl} target="_blank" rel="noopener noreferrer" />}
-                    nativeButton={false}
-                  >
-                    {resource.type === 'LINK' || resource.type === 'VIDEO' ? (
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                  </Button>
-                )}
-              </div>
+                  <div className="sm:row-span-2 sm:self-center">
+                    <ResourceControls
+                      resource={r}
+                      onDeleted={() => setRows((prev) => prev.filter((item) => item.id !== r.id))}
+                    />
+                  </div>
+                  <p className="col-span-full text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere] sm:col-span-1">
+                    {resourceMeta(r)}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {error ? (
+          <LoadingError message={error} retry={() => setRequest((s) => ({ ...s, version: s.version + 1 }))} />
+        ) : loading ? (
+          <p className="p-6 text-sm text-muted-foreground" role="status">
+            Loading resources…
+          </p>
+        ) : rows.length === 0 && !more ? (
+          <div className="space-y-1 px-5 py-10 text-center">
+            <h2 className="font-semibold">{filtered ? 'No matching resources' : 'No resources yet'}</h2>
+            <p className="text-sm text-muted-foreground">
+              {filtered
+                ? 'Try another search or clear the filters.'
+                : canAdd
+                  ? 'Add a file or link to start sharing.'
+                  : 'Materials shared with you will appear here.'}
+            </p>
+          </div>
+        ) : (
+          more && (
+            <div className="border-t border-border p-4 text-center">
+              <Button
+                variant="outline"
+                onClick={() => setRequest((s) => ({ cursor: more, version: s.version + 1 }))}
+              >
+                Load more
+              </Button>
             </div>
-          ))}
-        </div>
-      )}
-      {nextCursor && (
-        <div className="flex justify-center py-4">
-          <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
-            {loadingMore ? 'Loading…' : 'Load more'}
-          </Button>
-        </div>
+          )
+        )}
+      </section>
+      {isStudent && (
+        <p className="text-sm text-muted-foreground">
+          These materials are for private study only. Do not share them with others or post them online.
+        </p>
       )}
     </div>
   );

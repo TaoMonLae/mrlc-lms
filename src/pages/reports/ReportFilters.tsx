@@ -1,11 +1,12 @@
-import { useEffect, useState } from 'react';
 import { RotateCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { feeMonthLabel, feeMonthOptions, normalizeFeeMonth } from '@/shared/feePeriods';
 import { schoolDateKey } from '@/shared/schoolTime';
-import { apiGet } from '../../lib/api';
+import { useRequest } from '../../hooks/useRequest';
+
+export { useRequest };
 
 type Option = { value: string; label: string };
 export type Filter = { name: string; label: string; options: Option[]; source?: string; monthInput?: boolean };
@@ -42,29 +43,6 @@ export function monthFilter(kind: 'summary' | 'billing' | 'attendance' = 'summar
 
 export function hasValidMonth({ month }: Filters) {
   return !month || month.value === 'all' || !!normalizeFeeMonth(month.value);
-}
-
-export function useRequest<T>(path?: string) {
-  const [version, setVersion] = useState(0);
-  const [result, setResult] = useState<{ path: string; version: number; data?: T; error?: string }>();
-  useEffect(() => {
-    setResult(undefined);
-    if (!path) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    apiGet<T>(path, { signal, timeoutMs: 30000 })
-      .then((data) => {
-        if (!signal.aborted) setResult({ path, version, data });
-      })
-      .catch((error) => {
-        if (!signal.aborted)
-          setResult({ path, version, error: error.message || 'Check your connection and try again.' });
-      });
-    return () => controller.abort();
-  }, [path, version]);
-
-  const current = path && result?.path === path && result.version === version ? result : undefined;
-  return { data: current?.data, error: current?.error, retry: () => setVersion((v) => v + 1) };
 }
 
 export function FilterField({

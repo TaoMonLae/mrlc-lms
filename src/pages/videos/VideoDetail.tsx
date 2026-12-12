@@ -6,7 +6,9 @@ import { usePermissions, useUser } from '../../lib/permissions';
 import { format } from 'date-fns';
 import { toast } from 'sonner';
 import { getVideoEmbedUrl, getVideoPlaybackSrc, isDirectVideoUrl, normalizeVideoSourceUrl, isValidVideoSourceUrl } from '../../lib/video';
-import { apiGet } from '../../lib/api';
+import { apiGet, ApiError, apiSend } from '../../lib/api';
+import { LoadError } from '../../components/ui/load-error';
+import { lessonDate } from '../../lib/video/catalog';
 import { useVideoProgress } from '../../hooks/useVideoProgress';
 import { VideoPlayerControls } from '../../components/VideoPlayerControls';
 import { VIDEO_RESUME_MIN_SECONDS } from '../../lib/video/constants';
@@ -27,6 +29,10 @@ export default function VideoDetail() {
 
   const [video, setVideo] = useState<VideoLesson | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const backPath = isAdmin ? '/videos' : isTeacher ? '/teacher/videos' : '/student/videos';
+  const canManage = !!video && (isAdmin || (isTeacher && video.uploadedById === user?.id));
   const [analytics, setAnalytics] = useState<VideoAnalytics | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const youtubeRef = useRef<LessonPlayerHandle>(null);
@@ -55,24 +61,19 @@ export default function VideoDetail() {
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    setLoading(true); setVideo(null); setAnalytics(null); setNoteCapture({ sequence: 0, seconds: 0 }); setResumeNoticeDismissed(false);
+    setLoadFailed(false); setLoading(true); setVideo(null); setAnalytics(null); setNoteCapture({ sequence: 0, seconds: 0 }); setResumeNoticeDismissed(false);
     const fetchVideo = async () => {
       try {
-        const v = await apiGet<VideoLesson>(`/api/videos/${id}`, { signal: controller.signal });
+        const v = await apiGet<VideoLesson>(`/api/videos/${id}`, { signal: controller.signal, timeoutMs: 20000 });
         if (v.videoUrl.startsWith('/uploads/videos/')) {
-          // Refresh the scoped media cookie for private uploads. A failure here
-          // must not hide the lesson page; playback will report its own error.
-          const token = sessionStorage.getItem('auth_token');
-          await fetch('/api/videos/media-session', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, signal: controller.signal }).catch(() => undefined);
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+          await apiSend('/api/videos/media-session', 'POST', {}, { signal }).catch(() => undefined);
         }
         if (controller.signal.aborted) return;
         setVideo(v);
       } catch (error) {
         if (controller.signal.aborted) return;
-        console.error('Error fetching video:', error);
-        if ((error as Error).message !== 'Request failed (404)') {
-          toast.error('Failed to load video');
-        }
+        setLoadFailed(!(error instanceof ApiError && error.status === 404));
         setVideo(null);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
@@ -80,11 +81,11 @@ export default function VideoDetail() {
     };
     fetchVideo();
     return () => controller.abort();
-  }, [id]);
+  }, [id, revision]);
 
   // Teachers/admins: load watch analytics for the intended audience.
   useEffect(() => {
-    if (!id || !(isAdmin || isTeacher)) return;
+    if (!id || video?.id !== id || !canManage || video.visibility === 'TEACHERS_ONLY') return;
     let active = true;
     const loadAnalytics = () => {
       apiGet<VideoAnalytics>(`/api/videos/${id}/analytics`)
@@ -99,7 +100,7 @@ export default function VideoDetail() {
       active = false;
       window.clearInterval(interval);
     };
-  }, [id, isAdmin, isTeacher]);
+  }, [id, video, canManage]);
 
   // Uploaded videos in a non-web format are transcoded to MP4 in the background;
   // poll until the file is ready so we can show "Converting…" instead of a
@@ -226,11 +227,13 @@ export default function VideoDetail() {
     );
   }
 
+  if (loadFailed) return <LoadError message="The lesson couldn’t load. Check your connection and retry." onRetry={() => setRevision(r => r + 1)} />;
+
   if (!video) {
     return (
       <div className="text-center py-20">
         <h2 className="text-xl font-semibold text-foreground">Video not found</h2>
-        <Button variant="link" onClick={() => navigate('/videos')} className="mt-2">Back to Video Lessons</Button>
+        <Button variant="link" onClick={() => navigate(backPath)} className="mt-2">Back to Video Lessons</Button>
       </div>
     );
   }
@@ -241,17 +244,15 @@ export default function VideoDetail() {
       <div className="text-center py-20">
         <h2 className="text-xl font-semibold text-foreground">Access Denied</h2>
         <p className="text-muted-foreground mt-1 text-sm">This video is only available to teachers.</p>
-        <Button variant="link" onClick={() => navigate('/videos')} className="mt-2">Back to Video Lessons</Button>
+        <Button variant="link" onClick={() => navigate(backPath)} className="mt-2">Back to Video Lessons</Button>
       </div>
     );
   }
 
-  const canManage = isAdmin || (isTeacher && (video.uploadedById === user?.id || video.uploadedById === user?.teacherId));
   const embedUrl = getVideoEmbedUrl(video.videoUrl);
   const isYouTube = !!getYouTubeVideoId(video.videoUrl);
   const originalUrl = normalizeVideoSourceUrl(video.videoUrl);
   const safeOriginalUrl = isValidVideoSourceUrl(originalUrl) ? originalUrl : null;
-  const backPath = isAdmin ? '/videos' : isTeacher ? '/teacher/videos' : '/student/videos';
   const isDirectVideo = !embedUrl && isDirectVideoUrl(video.videoUrl);
   const supportsTimestamps = isYouTube || isDirectVideo;
   const rawPlaybackSrc = getVideoPlaybackSrc(video.videoUrl);
@@ -451,7 +452,7 @@ export default function VideoDetail() {
 
           {analytics.isRequired && analytics.dueDate && (
             <p className={`text-xs font-medium ${analytics.overdue ? 'text-rose-600' : 'text-muted-foreground'}`}>
-              {analytics.overdue ? 'Past due' : 'Due'} {format(new Date(analytics.dueDate), 'dd MMM yyyy')}
+              {analytics.overdue ? 'Past due' : 'Due'} {lessonDate(analytics.dueDate)}
               {analytics.overdue && analytics.notStarted + analytics.inProgress > 0 &&
                 ` · ${analytics.notStarted + analytics.inProgress} student(s) have not finished`}
             </p>

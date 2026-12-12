@@ -34,12 +34,15 @@ export default function EbookEdit() {
   const [coverUploading, setCoverUploading] = useState(false);
 
   useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
     (async () => {
       try {
         const token = sessionStorage.getItem('auth_token');
-        const res = await fetch(`/api/ebooks/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+        const res = await fetch(`/api/ebooks/${id}`, { signal: controller.signal, headers: { Authorization: `Bearer ${token}` } });
         if (!res.ok) throw new Error('E-book not found');
         const b = await res.json();
+        if (controller.signal.aborted) return;
         setFormat(b.format || '');
         setTitle(b.title || '');
         setAuthor(b.author || '');
@@ -52,12 +55,14 @@ export default function EbookEdit() {
         setDownloadAllowed(Boolean(b.downloadAllowed));
         setCoverUrl(b.coverUrl || null);
       } catch (e: any) {
+        if (controller.signal.aborted) return;
         toast.error(e.message || 'Failed to load e-book');
         navigate('/elibrary');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     })();
+    return () => controller.abort();
   }, [id, navigate]);
 
   const handleCoverChange = async (file: File | null) => {
@@ -82,6 +87,7 @@ export default function EbookEdit() {
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || coverUploading) return;
     if (!title.trim()) { toast.error('Title is required.'); return; }
     if (seriesName.trim() && (!Number.isInteger(Number(seriesNumber)) || Number(seriesNumber) < 1)) {
       toast.error('Series volume must be a positive whole number.');
@@ -149,7 +155,7 @@ export default function EbookEdit() {
               className="hidden"
               onChange={(e) => { handleCoverChange(e.target.files?.[0] || null); e.target.value = ''; }}
             />
-            <Button type="button" variant="outline" size="sm" onClick={() => coverInputRef.current?.click()} disabled={coverUploading}>
+            <Button type="button" variant="outline" size="sm" onClick={() => coverInputRef.current?.click()} disabled={coverUploading || saving}>
               <ImagePlus className="h-3.5 w-3.5 mr-1.5" /> {coverUrl ? 'Replace cover' : 'Add cover'}
             </Button>
             <p className="text-xs text-muted-foreground mt-1">Optional — shown on the E-Library list.</p>
@@ -158,16 +164,16 @@ export default function EbookEdit() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-2 sm:col-span-2">
-            <Label>Title *</Label>
-            <Input value={title} onChange={(e) => setTitle(e.target.value)} required />
+            <Label htmlFor="ebook-title">Title *</Label>
+            <Input id="ebook-title" value={title} onChange={(e) => setTitle(e.target.value)} required />
           </div>
           <div className="space-y-2">
-            <Label>Author</Label>
-            <Input value={author} onChange={(e) => setAuthor(e.target.value)} />
+            <Label htmlFor="ebook-author">Author</Label>
+            <Input id="ebook-author" value={author} onChange={(e) => setAuthor(e.target.value)} />
           </div>
           <div className="space-y-2">
-            <Label>Genre / category</Label>
-            <Input
+            <Label htmlFor="ebook-category">Genre / category</Label>
+            <Input id="ebook-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
               placeholder="Choose or type a genre/category"
@@ -176,20 +182,20 @@ export default function EbookEdit() {
             <EbookCategoryOptions />
           </div>
           <div className="space-y-2">
-            <Label>Language</Label>
-            <Input value={language} onChange={(e) => setLanguage(e.target.value)} />
+            <Label htmlFor="ebook-language">Language</Label>
+            <Input id="ebook-language" value={language} onChange={(e) => setLanguage(e.target.value)} />
           </div>
           <div className="space-y-2">
-            <Label>Book series</Label>
-            <Input
+            <Label htmlFor="ebook-series">Book series</Label>
+            <Input id="ebook-series"
               value={seriesName}
               onChange={(e) => setSeriesName(e.target.value)}
               placeholder="Series name (optional)"
             />
           </div>
           <div className="space-y-2">
-            <Label>Volume number</Label>
-            <Input
+            <Label htmlFor="ebook-volume">Volume number</Label>
+            <Input id="ebook-volume"
               type="number"
               min={1}
               step={1}
@@ -200,9 +206,9 @@ export default function EbookEdit() {
             />
           </div>
           <div className="space-y-2">
-            <Label>Visible to</Label>
+            <Label htmlFor="ebook-audience">Visible to</Label>
             <Select value={visibility} onValueChange={setVisibility}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectTrigger id="ebook-audience" className="w-full"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="ALL">Everyone</SelectItem>
                 <SelectItem value="STUDENTS">Students only</SelectItem>
@@ -211,8 +217,8 @@ export default function EbookEdit() {
             </Select>
           </div>
           <div className="space-y-2 sm:col-span-2">
-            <Label>Description</Label>
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
+            <Label htmlFor="ebook-description">Description</Label>
+            <Textarea id="ebook-description" value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
           </div>
         </div>
 
@@ -222,18 +228,18 @@ export default function EbookEdit() {
               {downloadAllowed ? <Download className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
             </div>
             <div>
-              <Label className="text-base">Allow download</Label>
+              <Label htmlFor="ebook-download" className="text-base">Allow download</Label>
               <p className="text-xs text-muted-foreground mt-0.5">
                 {downloadAllowed ? 'Readers can download the original file.' : 'Read online only — no download.'}
               </p>
             </div>
           </div>
-          <Switch checked={downloadAllowed} onCheckedChange={setDownloadAllowed} />
+          <Switch id="ebook-download" checked={downloadAllowed} onCheckedChange={setDownloadAllowed} />
         </div>
 
         <div className="flex justify-end gap-3">
           <Button type="button" variant="outline" render={<Link to="/elibrary" />} nativeButton={false}>Cancel</Button>
-          <Button type="submit" disabled={saving} className="bg-primary hover:bg-primary/90 text-primary-foreground">
+          <Button type="submit" disabled={saving || coverUploading} className="bg-primary hover:bg-primary/90 text-primary-foreground">
             {saving ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Saving…</> : <><Save className="h-4 w-4 mr-2" /> Save changes</>}
           </Button>
         </div>

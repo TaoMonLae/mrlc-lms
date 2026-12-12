@@ -1,337 +1,151 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { ArrowLeft, Pencil, Trash2, BookUp, BookDown, BookMarked } from 'lucide-react';
-import { toast } from 'sonner';
-import { format } from 'date-fns';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { Badge } from '@/components/ui/badge';
+import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { Pencil } from 'lucide-react';
+import { buttonVariants } from '@/components/ui/button';
+import BookAction from './BookAction';
 import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
+  BookCover,
+  CatalogBackLink,
+  DueDate,
+  bookDate,
+  useCatalog,
+  type BookDetailRecord,
+  type Loan,
+} from './catalog';
 
-interface BookLoan {
-  id: string;
-  borrowerName: string;
-  borrowerType?: string | null;
-  status: 'BORROWED' | 'RETURNED' | 'OVERDUE';
-  borrowedDate: string;
-  dueDate: string;
-  returnedDate?: string | null;
-  notes?: string | null;
+function Borrower({ loan }: { loan: Loan }) {
+  return (
+    <div className="min-w-0 [overflow-wrap:anywhere]">
+      <p className="font-semibold">
+        {loan.borrowerName}
+        {loan.borrowerType && (
+          <span className="ml-2 font-normal capitalize text-muted-foreground">
+            {loan.borrowerType.toLowerCase()}
+          </span>
+        )}
+      </p>
+      <p className="text-muted-foreground">Borrowed {bookDate(loan.borrowedDate)}</p>
+      {loan.notes && <p className="mt-1 whitespace-pre-wrap">{loan.notes}</p>}
+    </div>
+  );
 }
-
-interface Book {
-  id: string;
-  title: string;
-  author?: string | null;
-  isbn?: string | null;
-  publisher?: string | null;
-  publishedYear?: number | null;
-  category?: string | null;
-  language?: string | null;
-  edition?: string | null;
-  shelfLocation?: string | null;
-  description?: string | null;
-  totalCopies: number;
-  availableCopies: number;
-  loans: BookLoan[];
-}
-
-function fmt(date?: string | null) {
-  if (!date) return '—';
-  try {
-    return format(new Date(date), 'dd MMM yyyy');
-  } catch {
-    return '—';
-  }
-}
-
-const detailRows: { key: keyof Book; label: string }[] = [
-  { key: 'author', label: 'Author' },
-  { key: 'isbn', label: 'ISBN' },
-  { key: 'publisher', label: 'Publisher' },
-  { key: 'publishedYear', label: 'Published Year' },
-  { key: 'category', label: 'Category' },
-  { key: 'language', label: 'Language' },
-  { key: 'edition', label: 'Edition' },
-  { key: 'shelfLocation', label: 'Shelf Location' },
-];
 
 export default function BookDetail() {
-  const { id } = useParams<{ id: string }>();
+  const { id } = useParams();
+  const { state } = useLocation();
   const navigate = useNavigate();
-  const [book, setBook] = useState<Book | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  const [checkoutOpen, setCheckoutOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const defaultDue = format(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000), 'yyyy-MM-dd');
-  const [borrowerName, setBorrowerName] = useState('');
-  const [borrowerType, setBorrowerType] = useState('STUDENT');
-  const [dueDate, setDueDate] = useState(defaultDue);
-  const [notes, setNotes] = useState('');
-
-  const load = useCallback(async () => {
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/books/${id}`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error('Book not found');
-      setBook(await res.json());
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to load book');
-      navigate('/books');
-    } finally {
-      setLoading(false);
-    }
-  }, [id, navigate]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const handleCheckout = async () => {
-    if (!borrowerName.trim()) {
-      toast.error('Borrower name is required');
-      return;
-    }
-    if (!dueDate) {
-      toast.error('Due date is required');
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/books/${id}/loans`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ borrowerName, borrowerType, dueDate, notes }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to check out book');
-      }
-      toast.success(`Checked out to ${borrowerName}.`);
-      setCheckoutOpen(false);
-      setBorrowerName('');
-      setNotes('');
-      setDueDate(defaultDue);
-      await load();
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to check out book');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleReturn = async (loanId: string) => {
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/book-loans/${loanId}/return`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to mark as returned');
-      }
-      toast.success('Book marked as returned.');
-      await load();
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to mark as returned');
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!window.confirm('Remove this book from the catalog? This cannot be undone.')) return;
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/books/${id}`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Failed to delete book');
-      }
-      toast.success('Book removed from catalog.');
-      navigate('/books');
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to delete book');
-    }
-  };
-
-  if (loading || !book) {
-    return <div className="flex items-center justify-center py-20 text-sm text-muted-foreground">Loading book…</div>;
-  }
-
-  const statusVariant = (s: BookLoan['status']) =>
-    s === 'RETURNED' ? 'secondary' : s === 'OVERDUE' ? 'destructive' : 'default';
-
+  const { data: book, reload, fallback } = useCatalog<BookDetailRecord>('/api/books/' + id);
+  if (!book)
+    return (
+      <div className="space-y-4">
+        <CatalogBackLink />
+        {fallback}
+      </div>
+    );
+  const active = book.loans
+    .filter((loan) => loan.status !== 'RETURNED')
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const returned = book.loans
+    .filter((loan) => loan.status === 'RETURNED')
+    .sort((a, b) => (b.returnedDate || '').localeCompare(a.returnedDate || ''));
+  const details = [
+    ['Shelf', book.shelfLocation],
+    ['ISBN', book.isbn],
+    ['Category', book.category],
+    ['Language', book.language],
+    ['Publisher', book.publisher],
+    ['Published', book.publishedYear],
+    ['Edition', book.edition],
+  ].filter(([, value]) => value != null && value !== '');
   return (
-    <div className="space-y-6 max-w-[900px] mx-auto pb-10">
-      <div>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-3 mb-2 text-muted-foreground hover:text-foreground"
-          render={<Link to="/books" />}
-          nativeButton={false}
-        >
-          <ArrowLeft className="mr-2 h-4 w-4" /> Back to Book Catalog
-        </Button>
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2">
-              <BookMarked className="h-6 w-6 text-aubergine-600" /> {book.title}
-            </h1>
-            <div className="mt-2">
-              <Badge variant={book.availableCopies > 0 ? 'default' : 'secondary'}>
-                {book.availableCopies} / {book.totalCopies} available
-              </Badge>
-            </div>
-          </div>
-          <div className="flex gap-2">
-            <Button
-              className="bg-primary hover:bg-primary/90 text-primary-foreground"
-              disabled={book.availableCopies < 1}
-              onClick={() => setCheckoutOpen(true)}
-            >
-              <BookUp className="mr-2 h-4 w-4" /> Check Out
-            </Button>
-            <Button variant="outline" render={<Link to={`/books/${id}/edit`} />} nativeButton={false}>
-              <Pencil className="mr-2 h-4 w-4" /> Edit
-            </Button>
-            <Button aria-label="Delete" variant="outline" className="text-red-600 hover:text-red-700" onClick={handleDelete}>
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
+    <div
+      key={book.id}
+      className="mx-auto max-w-5xl space-y-5 pb-8 text-sm text-foreground [overflow-wrap:anywhere]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <CatalogBackLink />
+        <Link to={'/books/' + id + '/edit'} state={state} className={buttonVariants({ variant: 'outline' })}>
+          <Pencil aria-hidden /> Edit book
+        </Link>
       </div>
-
-      <div className="bg-card border border-border rounded-sm p-6 shadow-sm">
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-4">
-          {detailRows.map((row) => (
-            <div key={row.key} className="flex justify-between gap-4 border-b border-border pb-2">
-              <dt className="text-sm text-muted-foreground">{row.label}</dt>
-              <dd className="text-sm font-medium text-foreground text-right">
-                {book[row.key] != null && book[row.key] !== '' ? String(book[row.key]) : '—'}
-              </dd>
-            </div>
-          ))}
-        </dl>
+      <section className="space-y-5 rounded-lg border border-border bg-card p-4 sm:p-6">
+        <header className="flex flex-wrap items-start gap-4 sm:gap-5">
+          <BookCover book={book} large />
+          <div className="min-w-0 flex-[1_1_10rem]">
+            <h1 className="text-2xl font-bold tracking-tight">{book.title}</h1>
+            {book.author && <p className="mt-1 text-base text-muted-foreground">{book.author}</p>}
+            <p className="mt-3 font-semibold tabular-nums">
+              {book.availableCopies} of {book.totalCopies} {book.totalCopies === 1 ? 'copy' : 'copies'} available
+            </p>
+          </div>
+          <BookAction action="checkout" book={book} disabled={!book.availableCopies} onRefresh={reload} />
+        </header>
+        {details.length > 0 && (
+          <dl className="grid grid-cols-2 gap-4 border-t border-border pt-4 sm:grid-cols-3 lg:grid-cols-4">
+            {details.map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-muted-foreground">{label}</dt>
+                <dd className="font-medium">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         {book.description && (
-          <div className="mt-4 pt-4 border-t border-border">
-            <p className="text-sm text-muted-foreground mb-1">Description / Notes</p>
-            <p className="text-sm text-foreground whitespace-pre-wrap">{book.description}</p>
+          <div>
+            <h2 className="font-medium">Description and notes</h2>
+            <p className="mt-1 max-w-prose whitespace-pre-wrap text-muted-foreground">{book.description}</p>
           </div>
         )}
-      </div>
-
-      <div className="bg-card border border-border rounded-sm shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-border">
-          <h2 className="text-sm font-semibold text-foreground">Borrowing History</h2>
-        </div>
-        {book.loans.length === 0 ? (
-          <div className="py-10 text-center text-sm text-muted-foreground">No borrowing records yet.</div>
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Borrower</TableHead>
-                <TableHead>Borrowed</TableHead>
-                <TableHead>Due</TableHead>
-                <TableHead>Returned</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead className="text-right">Action</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {book.loans.map((loan) => (
-                <TableRow key={loan.id}>
-                  <TableCell className="font-medium text-foreground">
-                    {loan.borrowerName}
-                    {loan.borrowerType && <span className="ml-1 text-xs text-muted-foreground">({loan.borrowerType})</span>}
-                  </TableCell>
-                  <TableCell className="text-muted-foreground">{fmt(loan.borrowedDate)}</TableCell>
-                  <TableCell className="text-muted-foreground">{fmt(loan.dueDate)}</TableCell>
-                  <TableCell className="text-muted-foreground">{fmt(loan.returnedDate)}</TableCell>
-                  <TableCell><Badge variant={statusVariant(loan.status)}>{loan.status}</Badge></TableCell>
-                  <TableCell className="text-right">
-                    {loan.status !== 'RETURNED' ? (
-                      <Button size="sm" variant="outline" onClick={() => handleReturn(loan.id)}>
-                        <BookDown className="mr-2 h-4 w-4" /> Return
-                      </Button>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">—</span>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+      </section>
+      <section className="rounded-lg border border-border bg-card">
+        <h2 className="px-4 py-4 text-lg font-semibold sm:px-6">On loan ({active.length})</h2>
+        {active.length === 0 && (
+          <p className="px-4 pb-5 text-muted-foreground sm:px-6">All copies are available.</p>
         )}
+        <ul>
+          {active.map((loan) => (
+            <li key={loan.id} className="flex flex-wrap items-center gap-3 border-t border-border p-4 sm:px-6">
+              <div className="min-w-0 flex-[1_1_14rem]">
+                <Borrower loan={loan} />
+              </div>
+              <DueDate loan={loan} />
+              <BookAction action="return" loan={loan} book={book} onRefresh={reload} />
+            </li>
+          ))}
+        </ul>
+      </section>
+      {returned.length > 0 && (
+        <details className="rounded-lg border border-border bg-card">
+          <summary className="cursor-pointer p-4 font-semibold hover:text-primary sm:px-6">
+            Returned copies ({returned.length})
+          </summary>
+          <ul>
+            {returned.map((loan) => (
+              <li
+                className="flex flex-wrap justify-between gap-3 border-t border-border p-4 sm:px-6"
+                key={loan.id}
+              >
+                <Borrower loan={loan} />
+                <div>
+                  <p>{loan.returnedDate ? 'Returned ' + bookDate(loan.returnedDate) : 'Returned'}</p>
+                  <p className="text-muted-foreground">Due {bookDate(loan.dueDate)}</p>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {active.length > 0 && (
+          <span className="text-muted-foreground">Return all copies before deleting this book.</span>
+        )}
+        <BookAction
+          action="delete"
+          disabled={active.length > 0}
+          book={book}
+          onRefresh={reload}
+          onDelete={() => navigate('/books', { state, replace: true })}
+        />
       </div>
-
-      <Dialog open={checkoutOpen} onOpenChange={setCheckoutOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Check Out Book</DialogTitle>
-            <DialogDescription>Issue a copy of “{book.title}” to a borrower.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-2">
-              <Label htmlFor="borrowerName">Borrower Name *</Label>
-              <Input id="borrowerName" value={borrowerName} onChange={(e) => setBorrowerName(e.target.value)} placeholder="Full name" />
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="borrowerType">Borrower Type</Label>
-                <select
-                  id="borrowerType"
-                  value={borrowerType}
-                  onChange={(e) => setBorrowerType(e.target.value)}
-                  className="w-full h-9 rounded-md border border-border bg-transparent px-3 text-sm"
-                >
-                  <option value="STUDENT">Student</option>
-                  <option value="TEACHER">Teacher</option>
-                  <option value="STAFF">Staff</option>
-                  <option value="OTHER">Other</option>
-                </select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="dueDate">Due Date *</Label>
-                <Input id="dueDate" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-              </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="loanNotes">Notes</Label>
-              <Textarea id="loanNotes" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="Optional" />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setCheckoutOpen(false)}>Cancel</Button>
-            <Button className="bg-primary hover:bg-primary/90 text-primary-foreground" onClick={handleCheckout} disabled={submitting}>
-              {submitting ? 'Issuing…' : 'Confirm Check Out'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }

@@ -6,10 +6,9 @@
  *   - SPA navigations: network-first, falling back to the cached app shell,
  *     then an offline page.
  */
-const VERSION = 'mrlc-v4-brand';
+const VERSION = 'mrlc-v5-library';
 const STATIC_CACHE = `static-${VERSION}`;
 const FONT_CACHE = `fonts-${VERSION}`;
-const RESOURCE_CACHE = 'mrlc-learning-resources-v1';
 
 const PRECACHE = [
   '/',
@@ -40,7 +39,7 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k !== STATIC_CACHE && k !== FONT_CACHE && k !== RESOURCE_CACHE)
+            .filter((k) => k !== STATIC_CACHE && k !== FONT_CACHE)
             .map((k) => caches.delete(k)),
         ),
       )
@@ -78,20 +77,14 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Never intercept the API or the dev/HMR pipeline.
-  if (url.origin === location.origin && (url.pathname.startsWith('/api/') || isViteDev(url))) {
+  const protectedMedia = /^\/uploads\/(?:library|videos)\//.test(url.pathname);
+  if (url.origin === location.origin && (url.pathname.startsWith('/api/') || protectedMedia || isViteDev(url))) {
     return;
   }
 
   // Google Fonts — cache-first.
   if (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com') {
     event.respondWith(cacheFirst(req, FONT_CACHE));
-    return;
-  }
-
-  // Teaching resources explicitly saved for offline use survive app-shell
-  // upgrades and are served from their dedicated cache.
-  if (url.origin === location.origin && url.pathname.startsWith('/uploads/library/')) {
-    event.respondWith(cacheFirst(req, RESOURCE_CACHE));
     return;
   }
 

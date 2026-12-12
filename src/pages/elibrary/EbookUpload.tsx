@@ -4,7 +4,7 @@ import {
   ArrowLeft, UploadCloud, FileText, Loader2, Lock, Download, X,
   CheckCircle2, AlertCircle, BookMarked, LibraryBig,
 } from 'lucide-react';
-import { pdfjs } from 'react-pdf';
+import { pdfjs } from './pdfReader';
 import ePub from 'epubjs';
 import JSZip from 'jszip';
 import { Button } from '@/components/ui/button';
@@ -17,7 +17,6 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from '@/components/ui/select';
 import { toast } from 'sonner';
-import { useUser } from '../../lib/permissions';
 import { EBOOK_CATEGORY_DATALIST_ID, EbookCategoryOptions } from '../../lib/ebookCategories';
 import { normalizeEbookTitle } from '../../../lib/ebookTitles';
 
@@ -39,6 +38,7 @@ interface QueuedFile {
   extracting: boolean;
   status: 'pending' | 'uploading' | 'done' | 'error';
   error?: string;
+  volume?: number;
 }
 
 interface KnownSeries {
@@ -90,9 +90,10 @@ async function extractEpubMeta(file: File): Promise<{ title?: string; author?: s
 // Renders a PDF's first page to a small canvas to use as a cover thumbnail,
 // and reads the document Title from its metadata if present.
 async function extractPdfMeta(file: File): Promise<{ title?: string; coverBlob?: Blob }> {
+  let task: ReturnType<typeof pdfjs.getDocument> | undefined;
   try {
-    const buf = await file.arrayBuffer();
-    const pdf = await pdfjs.getDocument({ data: buf }).promise;
+    task = pdfjs.getDocument({ data: await file.arrayBuffer() });
+    const pdf = await task.promise;
     let title: string | undefined;
     try {
       const meta: any = await pdf.getMetadata();
@@ -114,6 +115,8 @@ async function extractPdfMeta(file: File): Promise<{ title?: string; coverBlob?:
     return { title, coverBlob };
   } catch {
     return {};
+  } finally {
+    await task?.destroy().catch(() => {});
   }
 }
 
@@ -138,7 +141,6 @@ async function extractCbzMeta(file: File): Promise<{ coverBlob?: Blob }> {
 
 export default function EbookUpload() {
   const navigate = useNavigate();
-  const { user } = useUser();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
 
@@ -153,6 +155,11 @@ export default function EbookUpload() {
   const [visibility, setVisibility] = useState('ALL');
   const [downloadAllowed, setDownloadAllowed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const isBatch = queue.length > 1;
+  const partial = queue.some(entry => entry.status === 'done');
+  const extracting = queue.some(entry => entry.extracting);
+  const pendingCount = queue.filter(entry => entry.status !== 'done').length;
 
   useEffect(() => () => {
     previewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
@@ -204,7 +211,7 @@ export default function EbookUpload() {
   };
 
   const pickFiles = (files: FileList | File[] | null) => {
-    if (!files) return;
+    if (!files || submitting || partial) return;
     const list = Array.from(files);
     const accepted: QueuedFile[] = [];
     const existingKeys = new Set(queue.map((entry) => entry.key));
@@ -247,15 +254,19 @@ export default function EbookUpload() {
     accepted.forEach(async (entry) => {
       // Avoid decoding a very large book twice in the browser. The server will
       // compress it during upload; metadata remains editable in this form.
-      const result: { title?: string; author?: string; coverBlob?: Blob } = entry.file.size > COMPRESSION_THRESHOLD_MB * 1024 * 1024
+      const extraction = entry.file.size > COMPRESSION_THRESHOLD_MB * 1024 * 1024
         ? {}
         : isEpub(entry.file)
-          ? await extractEpubMeta(entry.file)
+          ? extractEpubMeta(entry.file)
           : isPdf(entry.file)
-            ? await extractPdfMeta(entry.file)
+            ? extractPdfMeta(entry.file)
             : isCbz(entry.file)
-              ? await extractCbzMeta(entry.file)
+              ? extractCbzMeta(entry.file)
               : {};
+      let timer: number | undefined;
+      const timeout = new Promise<Record<string, never>>(resolve => { timer = window.setTimeout(() => resolve({}), 15000); });
+      const result: { title?: string; author?: string; coverBlob?: Blob } = await Promise.race([extraction, timeout]);
+      window.clearTimeout(timer);
       const coverPreview = result.coverBlob ? URL.createObjectURL(result.coverBlob) : null;
       if (coverPreview) previewUrlsRef.current.add(coverPreview);
       setQueue((prev) => {
@@ -269,8 +280,8 @@ export default function EbookUpload() {
         return prev.map((q) => (q.key === entry.key
           ? {
             ...q,
-            title: result.title || q.title,
-            author: result.author || q.author,
+            title: q.title === entry.title && result.title ? result.title : q.title,
+            author: q.author || result.author || '',
             coverBlob: result.coverBlob || null,
             coverPreview,
             extracting: false,
@@ -292,7 +303,8 @@ export default function EbookUpload() {
   };
 
   const uploadOne = async (entry: QueuedFile, token: string | null, queueIndex: number): Promise<boolean> => {
-    updateEntry(entry.key, { status: 'uploading' });
+    const volume = seriesMode ? (partial ? entry.volume : Number(seriesStart) + queueIndex) : undefined;
+    updateEntry(entry.key, { status: 'uploading', volume, error: undefined });
     let chunkUploadId: string | null = null;
     try {
       const availabilityRes = await fetch(`/api/ebooks/title-availability?title=${encodeURIComponent(entry.title.trim())}`, {
@@ -328,12 +340,11 @@ export default function EbookUpload() {
         author: entry.author,
         category,
         seriesName: seriesMode ? seriesName.trim() : '',
-        seriesNumber: seriesMode && seriesName.trim() ? String(Number(seriesStart) + queueIndex) : '',
+        seriesNumber: volume ? String(volume) : '',
         language,
         description,
         visibility,
         downloadAllowed: String(downloadAllowed),
-        uploadedByName: user?.name || user?.email || '',
         coverUrl,
       };
 
@@ -393,6 +404,7 @@ export default function EbookUpload() {
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting || queue.some(entry => entry.extracting)) return;
     if (queue.length === 0) { toast.error('Add at least one PDF, EPUB, CBR, or CBZ file.'); return; }
     if (queue.some((q) => !q.title.trim())) { toast.error('Every file needs a title.'); return; }
     const titleKeys = queue.map((q) => normalizeEbookTitle(q.title));
@@ -431,8 +443,6 @@ export default function EbookUpload() {
     }
   };
 
-  const isBatch = queue.length > 1;
-
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-10">
       <div className="flex items-center gap-3">
@@ -440,242 +450,244 @@ export default function EbookUpload() {
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight text-foreground">Upload E-book{isBatch ? 's' : ''}</h1>
+          <h1 className="text-2xl font-bold text-foreground">Upload E-book{isBatch ? 's' : ''}</h1>
           <p className="text-sm text-muted-foreground">Add PDF, EPUB, CBR, or CBZ books to the E-Library.</p>
         </div>
       </div>
 
-      <form onSubmit={onSubmit} className="space-y-6">
-        {/* File picker */}
-        <div
-          onClick={() => fileInputRef.current?.click()}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              fileInputRef.current?.click();
-            }
-          }}
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => { e.preventDefault(); pickFiles(e.dataTransfer.files); }}
-          role="button"
-          tabIndex={0}
-          aria-label="Choose PDF, EPUB, CBR, or CBZ files to upload"
-          className="cursor-pointer rounded-lg border-2 border-dashed border-input hover:border-primary/60 transition-colors p-8 text-center bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".pdf,.epub,.cbr,.cbz,application/pdf,application/epub+zip,application/vnd.rar,application/zip"
-            className="hidden"
-            onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }}
-          />
-          <UploadCloud className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
-          <p className="text-sm font-medium text-foreground">Click or drag files here</p>
-          <p className="text-xs text-muted-foreground mt-1">PDF or EPUB up to 100 MB · CBR or CBZ up to {MAX_CBZ_UPLOAD_MB} MB (compressed from 50 MB)</p>
-        </div>
+      <form onSubmit={onSubmit} aria-busy={submitting}>
+        <fieldset className="min-w-0 space-y-6" disabled={submitting}>
+          <div
+            onClick={() => !submitting && !partial && fileInputRef.current?.click()}
+            onKeyDown={(event) => {
+              if (!partial && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault();
+                fileInputRef.current?.click();
+              }
+            }}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); pickFiles(e.dataTransfer.files); }}
+            role="button"
+            tabIndex={submitting || partial ? -1 : 0}
+            aria-disabled={submitting || partial}
+            aria-label="Choose PDF, EPUB, CBR, or CBZ files to upload"
+            className="cursor-pointer rounded-lg border-2 border-dashed border-input hover:border-primary/60 transition-colors p-8 text-center bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".pdf,.epub,.cbr,.cbz,application/pdf,application/epub+zip,application/vnd.rar,application/zip"
+              className="hidden"
+              onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }}
+            />
+            <UploadCloud className="h-8 w-8 text-muted-foreground mx-auto mb-2" />
+            <p className="text-sm font-medium text-foreground">{partial ? 'Saved books will be skipped. Retry the remaining files or return to the library.' : 'Choose files or drop them here'}</p>
+            <p className="text-xs text-muted-foreground mt-1">PDF or EPUB up to 100 MB · CBR or CBZ up to {MAX_CBZ_UPLOAD_MB} MB (compressed from 50 MB)</p>
+          </div>
 
-        {/* Queued files */}
-        {queue.length > 0 && (
-          <div className="space-y-3">
-            {queue.map((q, queueIndex) => (
-              <div key={q.key} className="flex gap-3 rounded-lg border border-border bg-card p-3">
-                <div className="h-16 w-11 shrink-0 rounded-sm bg-accent-purple/10 border border-border flex items-center justify-center overflow-hidden">
-                  {q.extracting ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
-                  ) : q.coverPreview ? (
-                    <img src={q.coverPreview} alt="" className="h-full w-full object-cover" />
-                  ) : (
-                    <BookMarked className="h-5 w-5 text-accent-purple" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                    <p className="text-xs text-muted-foreground truncate">{q.file.name} · {(q.file.size / (1024 * 1024)).toFixed(1)} MB</p>
-                    {((q.file.size > COMPRESSION_THRESHOLD_MB * 1024 * 1024 && (isPdf(q.file) || isEpub(q.file)))
-                      || (q.file.size >= COMIC_COMPRESSION_THRESHOLD_MB * 1024 * 1024 && (isCbr(q.file) || isCbz(q.file)))) && (
-                      <span className="shrink-0 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                        {isCbr(q.file) ? 'Will optimize to CBZ' : isCbz(q.file) ? 'Will compress' : 'Will try to compress'}
-                      </span>
-                    )}
-                    {seriesMode && seriesName.trim() && (
-                      <Badge variant="outline" className="shrink-0 text-[11px]">Vol. {Number(seriesStart) + queueIndex}</Badge>
+          {queue.length > 0 && (
+            <div className="space-y-3">
+              {queue.map((q, queueIndex) => (
+                <div key={q.key} className="flex gap-3 rounded-lg border border-border bg-card p-3">
+                  <div className="h-16 w-11 shrink-0 rounded-sm bg-accent-purple/10 border border-border flex items-center justify-center overflow-hidden">
+                    {q.extracting ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                    ) : q.coverPreview ? (
+                      <img src={q.coverPreview} alt="" className="h-full w-full object-cover" />
+                    ) : (
+                      <BookMarked className="h-5 w-5 text-accent-purple" />
                     )}
                   </div>
-                  <Input
-                    value={q.title}
-                    onChange={(e) => updateEntry(q.key, { title: e.target.value })}
-                    aria-label={`Title for ${q.file.name}`}
-                    placeholder="Title"
-                    className="h-8 text-sm"
-                    disabled={q.status === 'uploading' || q.status === 'done'}
-                  />
-                  <Input
-                    value={q.author}
-                    onChange={(e) => updateEntry(q.key, { author: e.target.value })}
-                    aria-label={`Author for ${q.file.name}`}
-                    placeholder="Author (optional)"
-                    className="h-8 text-sm"
-                    disabled={q.status === 'uploading' || q.status === 'done'}
-                  />
-                  {q.status === 'error' && <p className="text-xs text-red-600">{q.error}</p>}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <p className="text-xs text-muted-foreground truncate">{q.file.name} · {(q.file.size / (1024 * 1024)).toFixed(1)} MB</p>
+                      {((q.file.size > COMPRESSION_THRESHOLD_MB * 1024 * 1024 && (isPdf(q.file) || isEpub(q.file)))
+                        || (q.file.size >= COMIC_COMPRESSION_THRESHOLD_MB * 1024 * 1024 && (isCbr(q.file) || isCbz(q.file)))) && (
+                        <span className="shrink-0 text-xs font-medium text-amber-600 dark:text-amber-400">
+                          {isCbr(q.file) ? 'Will optimize to CBZ' : isCbz(q.file) ? 'Will compress' : 'Will try to compress'}
+                        </span>
+                      )}
+                      {seriesMode && seriesName.trim() && (
+                        <Badge variant="outline" className="shrink-0 text-xs">Vol. {partial ? q.volume : Number(seriesStart) + queueIndex}</Badge>
+                      )}
+                    </div>
+                    <Input
+                      value={q.title}
+                      onChange={(e) => updateEntry(q.key, { title: e.target.value })}
+                      aria-label={`Title for ${q.file.name}`}
+                      placeholder="Title"
+                      className="h-8 text-sm"
+                      disabled={submitting || q.status === 'done'}
+                    />
+                    <Input
+                      value={q.author}
+                      onChange={(e) => updateEntry(q.key, { author: e.target.value })}
+                      aria-label={`Author for ${q.file.name}`}
+                      placeholder="Author (optional)"
+                      className="h-8 text-sm"
+                      disabled={submitting || q.status === 'done'}
+                    />
+                    {q.status === 'error' && <p className="text-xs text-red-600">{q.error}</p>}
+                  </div>
+                  <div className="flex flex-col items-center justify-between shrink-0">
+                    {q.status === 'uploading' && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
+                    {q.status === 'done' && <CheckCircle2 className="h-4 w-4 text-green-600" />}
+                    {q.status === 'error' && <AlertCircle className="h-4 w-4 text-red-600" />}
+                    {!submitting && q.status !== 'done' && (
+                      <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={`Remove ${q.file.name} from upload queue`} onClick={() => removeEntry(q.key)}>
+                        <X className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex flex-col items-center justify-between shrink-0">
-                  {q.status === 'uploading' && <Loader2 className="h-4 w-4 animate-spin text-primary" />}
-                  {q.status === 'done' && <CheckCircle2 className="h-4 w-4 text-green-600" />}
-                  {q.status === 'error' && <AlertCircle className="h-4 w-4 text-red-600" />}
-                  {q.status === 'pending' && (
-                    <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={`Remove ${q.file.name} from upload queue`} onClick={() => removeEntry(q.key)}>
-                      <X className="h-3.5 w-3.5" />
-                    </Button>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <section className={`rounded-sm border p-4 transition-colors ${seriesMode ? 'border-primary/40 bg-primary/[0.04]' : 'border-border bg-card'}`} aria-labelledby="series-upload-heading">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex min-w-0 items-start gap-3">
-              <div className="shrink-0 rounded-lg bg-primary/10 p-2 text-primary"><LibraryBig className="h-5 w-5" /></div>
-              <div>
-                <h2 id="series-upload-heading" className="font-semibold text-foreground">Upload as a book series</h2>
-                <p className="mt-0.5 text-xs leading-5 text-muted-foreground">Group these books in one expandable series card, such as Harry Potter.</p>
-              </div>
-            </div>
-            <Switch
-              checked={seriesMode}
-              onCheckedChange={setSeriesMode}
-              aria-label="Upload these books as a series"
-            />
-          </div>
-
-          {seriesMode && (
-            <div className="mt-4 space-y-4 border-t border-primary/15 pt-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-2">
-                  <Label htmlFor="ebook-series-name">Series name *</Label>
-                  <Input
-                    id="ebook-series-name"
-                    value={seriesName}
-                    onChange={(e) => handleSeriesNameChange(e.target.value)}
-                    placeholder="e.g. Harry Potter"
-                    list={EBOOK_SERIES_DATALIST_ID}
-                    required
-                    className="min-h-11 text-base sm:text-sm"
-                  />
-                  <datalist id={EBOOK_SERIES_DATALIST_ID}>
-                    {knownSeries.map((series) => <option key={series.name} value={series.name} />)}
-                  </datalist>
-                  <p className="text-[11px] text-muted-foreground">Choose an existing name to add volumes to that series, or type a new one.</p>
-                </div>
-                <div className="space-y-2">
-                  <Label htmlFor="ebook-series-start">{isBatch ? 'Starting volume *' : 'Volume number *'}</Label>
-                  <Input
-                    id="ebook-series-start"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    step={1}
-                    value={seriesStart}
-                    onChange={(e) => setSeriesStart(e.target.value)}
-                    required
-                    className="min-h-11 text-base sm:text-sm"
-                  />
-                  <p className="text-[11px] text-muted-foreground">
-                    {isBatch ? 'Files are numbered consecutively from top to bottom.' : 'Each volume number can only be used once in a series.'}
-                  </p>
-                </div>
-              </div>
-
-              {matchingSeries && (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-card px-3 py-2 text-xs text-muted-foreground ring-1 ring-primary/15">
-                  <Badge className="bg-primary/10 text-primary hover:bg-primary/10">Existing series</Badge>
-                  <span>{matchingSeries.bookCount} {matchingSeries.bookCount === 1 ? 'book' : 'books'} already grouped · next volume is {matchingSeries.nextVolume}</span>
-                </div>
-              )}
-
-              {queue.length > 0 && seriesName.trim() && Number.isInteger(Number(seriesStart)) && Number(seriesStart) > 0 && (
-                <div className="rounded-lg border border-dashed border-primary/25 bg-white/70 p-3 dark:bg-black/10">
-                  <p className="text-xs font-semibold text-foreground">Series preview</p>
-                  <ol className="mt-2 space-y-1.5 text-xs text-muted-foreground">
-                    {queue.slice(0, 5).map((entry, index) => (
-                      <li key={entry.key} className="flex min-w-0 gap-2">
-                        <span className="shrink-0 font-semibold text-primary">Vol. {Number(seriesStart) + index}</span>
-                        <span className="truncate">{entry.title || entry.file.name}</span>
-                      </li>
-                    ))}
-                  </ol>
-                  {queue.length > 5 && <p className="mt-2 text-[11px] text-muted-foreground">+ {queue.length - 5} more volumes</p>}
-                </div>
-              )}
+              ))}
             </div>
           )}
-        </section>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <p className="text-xs text-muted-foreground sm:col-span-2 -mb-2">
-            {isBatch ? 'These settings apply to all files above.' : 'Book settings.'}
-          </p>
-          <div className="space-y-2">
-            <Label>Genre / category</Label>
-            <Input
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              placeholder="Choose or type a genre/category"
-              list={EBOOK_CATEGORY_DATALIST_ID}
-            />
-            <EbookCategoryOptions />
-          </div>
-          <div className="space-y-2">
-            <Label>Language</Label>
-            <Input value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="e.g. English" />
-          </div>
-          <div className="space-y-2">
-            <Label>Visible to</Label>
-            <Select value={visibility} onValueChange={setVisibility}>
-              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">Everyone</SelectItem>
-                <SelectItem value="STUDENTS">Students only</SelectItem>
-                <SelectItem value="TEACHERS_ONLY">Teachers only</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2 sm:col-span-2">
-            <Label>Description</Label>
-            <Textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description (optional)" rows={3} />
-          </div>
-        </div>
-
-        {/* Permission */}
-        <div className="flex items-center justify-between rounded-lg border border-border p-4 bg-card">
-          <div className="flex items-start gap-3">
-            <div className="p-2 rounded-lg bg-primary/10 text-primary h-fit">
-              {downloadAllowed ? <Download className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+          <section className={`rounded-sm border p-4 transition-colors ${seriesMode ? 'border-primary/40 bg-primary/[0.04]' : 'border-border bg-card'}`} aria-labelledby="series-upload-heading">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex min-w-0 items-start gap-3">
+                <div className="shrink-0 rounded-lg bg-primary/10 p-2 text-primary"><LibraryBig className="h-5 w-5" /></div>
+                <div>
+                  <h2 id="series-upload-heading" className="font-semibold text-foreground">Upload as a book series</h2>
+                  <p className="mt-0.5 text-xs leading-5 text-muted-foreground">Number volumes in upload order and group them in their collection.</p>
+                </div>
+              </div>
+              <Switch
+                disabled={partial || submitting}
+                checked={seriesMode}
+                onCheckedChange={setSeriesMode}
+                aria-label="Upload these books as a series"
+              />
             </div>
-            <div>
-              <Label className="text-base">Allow download</Label>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                {downloadAllowed
-                  ? 'Readers can download the original file.'
-                  : 'Read online only — no download (recommended for licensed material).'}
-              </p>
+
+            {seriesMode && (
+              <div className="mt-4 space-y-4 border-t border-primary/15 pt-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <Label htmlFor="ebook-series-name">Series name *</Label>
+                    <Input
+                      id="ebook-series-name" disabled={partial}
+                      value={seriesName}
+                      onChange={(e) => handleSeriesNameChange(e.target.value)}
+                      placeholder="e.g. Harry Potter"
+                      list={EBOOK_SERIES_DATALIST_ID}
+                      required
+                      className="min-h-11 text-base sm:text-sm"
+                    />
+                    <datalist id={EBOOK_SERIES_DATALIST_ID}>
+                      {knownSeries.map((series) => <option key={series.name} value={series.name} />)}
+                    </datalist>
+                    <p className="text-xs text-muted-foreground">Choose an existing name to add volumes to that series, or type a new one.</p>
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="ebook-series-start">{isBatch ? 'Starting volume *' : 'Volume number *'}</Label>
+                    <Input
+                      id="ebook-series-start"
+                      type="number"
+                      inputMode="numeric"
+                      min={1}
+                      step={1}
+                      disabled={partial}
+                      value={seriesStart}
+                      onChange={(e) => setSeriesStart(e.target.value)}
+                      required
+                      className="min-h-11 text-base sm:text-sm"
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      {isBatch ? 'Files are numbered consecutively from top to bottom.' : 'Each volume number can only be used once in a series.'}
+                    </p>
+                  </div>
+                </div>
+
+                {matchingSeries && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg bg-card px-3 py-2 text-xs text-muted-foreground ring-1 ring-primary/15">
+                    <Badge className="bg-primary/10 text-primary hover:bg-primary/10">Existing series</Badge>
+                    <span>{matchingSeries.bookCount} {matchingSeries.bookCount === 1 ? 'book' : 'books'} already grouped · next volume is {matchingSeries.nextVolume}</span>
+                  </div>
+                )}
+
+                {queue.length > 0 && seriesName.trim() && Number.isInteger(Number(seriesStart)) && Number(seriesStart) > 0 && (
+                  <div className="rounded-lg border border-dashed border-primary/25 bg-white/70 p-3 dark:bg-black/10">
+                    <p className="text-xs font-semibold text-foreground">Series preview</p>
+                    <ol className="mt-2 space-y-1.5 text-xs text-muted-foreground">
+                      {queue.slice(0, 5).map((entry, index) => (
+                        <li key={entry.key} className="flex min-w-0 gap-2">
+                          <span className="shrink-0 font-semibold text-primary">Vol. {partial ? entry.volume : Number(seriesStart) + index}</span>
+                          <span className="truncate">{entry.title || entry.file.name}</span>
+                        </li>
+                      ))}
+                    </ol>
+                    {queue.length > 5 && <p className="mt-2 text-xs text-muted-foreground">+ {queue.length - 5} more volumes</p>}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <p className="text-xs text-muted-foreground sm:col-span-2 -mb-2">
+              {isBatch ? 'These settings apply to all files above.' : 'Book settings.'}
+            </p>
+            <div className="space-y-2">
+              <Label htmlFor="ebook-category">Genre / category</Label>
+              <Input id="ebook-category"
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                placeholder="Choose or type a genre/category"
+                list={EBOOK_CATEGORY_DATALIST_ID}
+              />
+              <EbookCategoryOptions />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="ebook-language">Language</Label>
+              <Input id="ebook-language" value={language} onChange={(e) => setLanguage(e.target.value)} placeholder="e.g. English" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="ebook-audience">Visible to</Label>
+              <Select value={visibility} onValueChange={setVisibility} disabled={submitting}>
+                <SelectTrigger id="ebook-audience" className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">Everyone</SelectItem>
+                  <SelectItem value="STUDENTS">Students only</SelectItem>
+                  <SelectItem value="TEACHERS_ONLY">Teachers only</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="ebook-description">Description</Label>
+              <Textarea id="ebook-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description (optional)" rows={3} />
             </div>
           </div>
-          <Switch checked={downloadAllowed} onCheckedChange={setDownloadAllowed} />
-        </div>
 
-        <div className="flex justify-end gap-3">
-          <Button type="button" variant="outline" render={<Link to="/elibrary" />} nativeButton={false}>Cancel</Button>
-          <Button type="submit" disabled={submitting || queue.length === 0} className="bg-primary hover:bg-primary/90 text-primary-foreground">
-            {submitting
-              ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Uploading…</>
-              : <><UploadCloud className="h-4 w-4 mr-2" /> Upload {queue.length > 1 ? `${queue.length} Books` : 'Book'}</>}
-          </Button>
-        </div>
+          <div className="flex items-center justify-between rounded-lg border border-border p-4 bg-card">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-primary/10 text-primary h-fit">
+                {downloadAllowed ? <Download className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+              </div>
+              <div>
+                <Label htmlFor="ebook-download" className="text-base">Allow download</Label>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {downloadAllowed
+                    ? 'Readers can download the original file.'
+                    : 'Read online only — no download (recommended for licensed material).'}
+                </p>
+              </div>
+            </div>
+            <Switch id="ebook-download" disabled={submitting} checked={downloadAllowed} onCheckedChange={setDownloadAllowed} />
+          </div>
+
+          <div className="flex flex-wrap justify-end gap-3">
+            {!submitting && <Button type="button" variant="outline" render={<Link to="/elibrary" />} nativeButton={false}>{partial ? 'Back to library' : 'Cancel'}</Button>}
+            <Button type="submit" disabled={submitting || extracting || !pendingCount} className="bg-primary hover:bg-primary/90 text-primary-foreground">
+              {extracting ? 'Reading files…' : submitting
+                ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" /> Uploading…</>
+                : <><UploadCloud className="h-4 w-4 mr-2" /> Upload {pendingCount > 1 ? `${pendingCount} books` : 'book'}</>}
+            </Button>
+          </div>
+        </fieldset>
       </form>
     </div>
   );

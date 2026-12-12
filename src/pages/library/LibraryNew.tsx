@@ -1,372 +1,323 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { ArrowLeft, Save, UploadCloud, Link as LinkIcon, FileCheck } from 'lucide-react';
-import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
-import * as z from 'zod';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Link, useNavigate, useParams } from 'react-router';
+import { FileUp, Link2 } from 'lucide-react';
 import { toast } from 'sonner';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { apiGet, authHeaders } from '@/src/lib/api';
+import {
+  isLibraryLink,
+  isLibraryUpload,
+  libraryAudiences,
+  libraryExtensions,
+  libraryFileFormat,
+  libraryFileLimit,
+  libraryFormats,
+  type LibraryFormat,
+} from '@/shared/libraryResources';
+import {
+  BackToLibrary,
+  LoadingError,
+  fileSize,
+  selectClass,
+  useLibraryAccess,
+  useResource,
+  type Resource,
+} from './ResourceControls';
 
-const resourceSchema = z
-  .object({
-    title: z.string().min(3, 'Title must be at least 3 characters'),
-    description: z.string().min(10, 'Provide a brief description'),
-    type: z.enum(['PDF', 'IMAGE', 'VIDEO', 'LINK', 'DOCUMENT', 'OTHER']),
-    visibility: z.enum(['TEACHERS_ONLY', 'STUDENTS', 'ALL']),
-    classId: z.string().optional(),
-    subjectId: z.string().optional(),
-    // Only VIDEO/LINK resources (the "External Link" tab) need a real URL here;
-    // for uploads this holds the server-returned file URL, not user input, so
-    // it shouldn't fail a blanket .url() check if it's ever briefly stale.
-    externalUrl: z.string().optional().or(z.literal('')),
-  })
-  .superRefine((data, ctx) => {
-    if (data.type === 'VIDEO' || data.type === 'LINK') {
-      const url = (data.externalUrl || '').trim();
-      if (!url) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['externalUrl'], message: 'Please provide a valid link/URL' });
-        return;
-      }
-      try {
-        // eslint-disable-next-line no-new
-        new URL(url);
-      } catch {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['externalUrl'], message: 'Must be a valid URL' });
-      }
-    }
-  });
+type Option = { id: string; name: string };
+type Options = { classes: Option[]; subjects: Option[] };
+const labelClass = 'flex min-w-0 flex-col gap-2 text-sm font-medium';
 
-type FormValues = z.infer<typeof resourceSchema>;
-
-export default function LibraryNew() {
+function ResourceForm({ item, options }: { item: Resource | null; options: Options }) {
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<'upload' | 'link'>('upload');
+  const { libraryPath } = useLibraryAccess();
+  const original = item?.externalUrl || '';
+  const hasFile = isLibraryUpload(original);
+  const [upload, setUpload] = useState(!item || hasFile);
   const [file, setFile] = useState<File | null>(null);
-  const [classes, setClasses] = useState<any[]>([]);
-  const [subjects, setSubjects] = useState<any[]>([]);
-
-  useEffect(() => {
-    const fetchClassesAndSubjects = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const headers = { 'Authorization': `Bearer ${token}` };
-        const [cRes, sRes] = await Promise.all([
-          fetch('/api/classes', { headers }),
-          fetch('/api/subjects', { headers })
-        ]);
-        if (cRes.ok) setClasses(await cRes.json());
-        if (sRes.ok) setSubjects(await sRes.json());
-      } catch (err) {
-        console.error('Error fetching library options:', err);
-      }
-    };
-    fetchClassesAndSubjects();
-  }, []);
-
-  const {
-    register,
-    handleSubmit,
-    setValue,
-    watch,
-    formState: { errors, isSubmitting }
-  } = useForm<FormValues>({
-    resolver: zodResolver(resourceSchema),
-    defaultValues: {
-      type: 'DOCUMENT',
-      visibility: 'ALL',
+  const [title, setTitle] = useState(item?.title || '');
+  const [url, setUrl] = useState(isLibraryLink(original) ? original : '');
+  const [type, setType] = useState<LibraryFormat>(
+    !hasFile && item && Object.hasOwn(libraryFormats, item.type) ? item.type : 'LINK',
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const cancel = item ? '/library/' + item.id : libraryPath;
+  const problem = file
+    ? !file.size
+      ? 'This file is empty.'
+      : file.size > libraryFileLimit
+        ? 'Choose a file up to 50 MB.'
+        : !libraryFileFormat(file.name)
+          ? 'Choose a supported file type.'
+          : ''
+    : '';
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (saving) return;
+    const format = upload ? libraryFileFormat(file?.name || original) : type;
+    if (!title.trim()) {
+      setError('Enter a title.');
+      return;
     }
-  });
-
-  const onInvalid = (formErrors: typeof errors) => {
-    const first = Object.values(formErrors)[0] as { message?: string } | undefined;
-    toast.error(first?.message || 'Please fix the highlighted fields before saving.');
-  };
-
-  const onSubmit = async (data: FormValues) => {
+    if (upload && (problem || !format)) {
+      setError(problem || 'Choose a file.');
+      return;
+    }
+    if (!upload && !isLibraryLink(url.trim())) {
+      setError('Enter a valid link starting with https:// or http://.');
+      return;
+    }
+    const values = new FormData(e.currentTarget);
+    values.set('type', format!);
+    values.set('title', title.trim());
+    if (upload && file) values.set('file', file);
+    if (!upload) values.set('externalUrl', url.trim());
+    setSaving(true);
+    setError('');
     try {
-      if (activeTab === 'upload' && !file) {
-        toast.error('Please select a file to upload');
-        return;
-      }
-      if (activeTab === 'link' && !data.externalUrl) {
-        toast.error('Please provide a valid link/URL');
-        return;
-      }
-
-      const token = sessionStorage.getItem('auth_token');
-      let uploadedUrl: string | null = null;
-      if (activeTab === 'upload' && file) {
-        const formData = new FormData();
-        formData.append('file', file);
-        const uploadRes = await fetch('/api/library/files', {
-          method: 'POST',
-          headers: { 'Authorization': `Bearer ${token}` },
-          body: formData,
-        });
-        if (!uploadRes.ok) {
-          const errData = await uploadRes.json().catch(() => ({}));
-          throw new Error(errData.error || 'Failed to upload file');
-        }
-        const uploaded = await uploadRes.json();
-        uploadedUrl = uploaded.url;
-      }
-
-      const payload = {
-        title: data.title,
-        description: data.description,
-        // data.type already reflects the user's selection (defaulted to LINK when
-        // the Link tab is opened, but overridable to VIDEO for embeddable links —
-        // don't clobber that choice back to LINK on submit).
-        type: data.type,
-        visibility: data.visibility,
-        classId: data.classId || null,
-        subjectId: data.subjectId || null,
-        externalUrl: activeTab === 'upload' ? uploadedUrl : data.externalUrl,
-      };
-
-      const res = await fetch('/api/library', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
-        },
-        body: JSON.stringify(payload)
+      const res = await fetch(item ? '/api/library/' + item.id : '/api/library', {
+        method: item ? 'PUT' : 'POST',
+        headers: authHeaders(),
+        body: values,
       });
-
-      if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.error || 'Failed to upload resource');
-      }
-
-      toast.success('Resource added to library successfully.');
-      navigate('/library');
-    } catch (error: any) {
-      console.error(error);
-      toast.error(error.message || 'Failed to add resource');
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.error || 'Could not save the resource.');
+      toast.success(item ? 'Resource updated.' : 'Resource added.');
+      navigate('/library/' + result.id, { replace: true });
+    } catch (e) {
+      setError(
+        e instanceof Error && !(e instanceof SyntaxError)
+          ? e.message
+          : 'Could not save the resource. Check your connection and try again.',
+      );
+      setSaving(false);
     }
+  }
+  function chooseFile(next: File | null) {
+    setFile(next);
+    setError('');
+    if (next && !title.trim()) setTitle(next.name.replace(/\.[^.]+$/, '').slice(0, 250));
+  }
+  const target = (name: 'classId' | 'subjectId', label: string, all: string, items: Option[]) => {
+    const initial = item?.[name] || '';
+    return (
+      <label className={labelClass}>
+        {label}
+        <select name={name} defaultValue={initial} className={selectClass}>
+          <option value="">{all}</option>
+          {initial && !items.some((x) => x.id === initial) && (
+            <option value={initial}>Current {label.toLowerCase()}</option>
+          )}
+          {items.map((x) => (
+            <option key={x.id} value={x.id}>
+              {x.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
   };
-
-  const resourceType = watch('type');
-  const selectedClassId = watch('classId') || 'none';
-  const selectedSubjectId = watch('subjectId') || 'none';
-  const selectedClassLabel =
-    selectedClassId === 'none'
-      ? '-- Global (All Classes) --'
-      : classes.find((c) => c.id === selectedClassId)?.name || 'Select class';
-  const selectedSubjectLabel =
-    selectedSubjectId === 'none'
-      ? '-- General System --'
-      : subjects.find((s) => s.id === selectedSubjectId)?.name || 'Select subject';
-
   return (
-    <div className="space-y-6 max-w-[800px] mx-auto pb-10">
-      <div>
-        <Button variant="ghost" size="sm" className="-ml-3 mb-2 text-muted-foreground hover:text-foreground" render={<Link to="/library" />} nativeButton={false}>
-          <ArrowLeft className="mr-2 h-4 w-4" />
-          Back to Library
-        </Button>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Add New Resource</h1>
-        <p className="text-sm text-muted-foreground mt-1">Upload files or link external content to the central library.</p>
-      </div>
-
-      <form onSubmit={handleSubmit(onSubmit, onInvalid)} className="space-y-6">
-        <div className="bg-card border border-border rounded-sm overflow-hidden shadow-sm">
-           
-          {/* Tabs */}
-          <div className="flex border-b border-border">
-            <button
-              type="button"
-              className={`flex-1 py-4 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
-                activeTab === 'upload' 
-                  ? 'border-b-2 border-foreground text-foreground' 
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              onClick={() => {
-                setActiveTab('upload');
-                // Switching away from the Link tab: clear its URL (so a stale/invalid
-                // value can't fail validation for a resource that's now a file upload)
-                // and reset the type off LINK/VIDEO so the saved resource matches what's
-                // actually being uploaded.
-                setValue('externalUrl', '');
-                // 'VIDEO' stays as-is — the Upload tab also supports uploading a
-                // self-hosted video file. 'LINK' only makes sense for an external
-                // URL, so reset it to a sensible file default.
-                if (resourceType === 'LINK') {
-                  setValue('type', 'DOCUMENT');
-                }
-              }}
-            >
-              <UploadCloud className="h-4 w-4" /> File Upload
-            </button>
-            <button
-              type="button"
-              className={`flex-1 py-4 text-sm font-medium flex items-center justify-center gap-2 transition-colors ${
-                activeTab === 'link' 
-                  ? 'border-b-2 border-foreground text-foreground' 
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              onClick={() => {
-                setActiveTab('link');
-                if (resourceType !== 'LINK' && resourceType !== 'VIDEO') {
-                  setValue('type', 'LINK');
-                }
-              }}
-            >
-              <LinkIcon className="h-4 w-4" /> External Link
-            </button>
-          </div>
-
-          <div className="p-6 space-y-6">
-            
-            {/* Input Method Content */}
-            {activeTab === 'upload' ? (
+    <form onSubmit={submit} className="rounded-lg border border-border bg-card">
+      <fieldset disabled={saving} className="min-w-0 divide-y divide-border">
+        <div className="space-y-5 p-5 sm:p-6">
+          <fieldset className="min-w-0 space-y-3">
+            <legend className="text-sm font-semibold">Source</legend>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant={upload ? 'secondary' : 'ghost'}
+                aria-pressed={upload}
+                onClick={() => {
+                  setUpload(true);
+                  setError('');
+                }}
+              >
+                <FileUp />
+                File
+              </Button>
+              <Button
+                type="button"
+                variant={!upload ? 'secondary' : 'ghost'}
+                aria-pressed={!upload}
+                onClick={() => {
+                  setUpload(false);
+                  setError('');
+                }}
+              >
+                <Link2 />
+                Web link
+              </Button>
+            </div>
+            {upload ? (
               <div className="space-y-2">
-                <Label>Select File *</Label>
-                <div className="border-2 border-dashed border-border rounded-sm p-8 flex flex-col items-center justify-center text-center bg-muted/50 hover:bg-muted transition-colors">
-                  {file ? (
-                    <div className="flex flex-col items-center gap-2">
-                      <div className="h-12 w-12 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center text-emerald-600 mb-2">
-                         <FileCheck className="h-6 w-6" />
-                      </div>
-                      <p className="font-medium text-foreground">{file.name}</p>
-                      <p className="text-xs text-muted-foreground">{(file.size / (1024 * 1024)).toFixed(2)} MB</p>
-                      <Button type="button" variant="ghost" size="sm" onClick={() => setFile(null)} className="mt-2 text-red-500 hover:text-red-600">Remove</Button>
-                    </div>
-                  ) : (
-                    <>
-                      <UploadCloud className="h-10 w-10 text-muted-foreground mb-4" />
-                      <p className="text-sm font-medium text-foreground">Click to upload or drag and drop</p>
-                      <p className="text-xs text-muted-foreground mt-1 mb-4">PDF, PPTX, DOCX, JPG, PNG (Max 50MB)</p>
-                      <Label htmlFor="file-upload" className="cursor-pointer">
-                        <div className="bg-card border border-border px-4 py-2 rounded-md justify-center text-sm font-medium hover:bg-muted/50 transition-colors">
-                          Browse Files
-                        </div>
-                      </Label>
-                      <input id="file-upload" type="file" className="hidden" accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.png,.jpg,.jpeg,.webp,.gif,.txt" onChange={(e) => {
-                        if (e.target.files?.[0]) setFile(e.target.files[0]);
-                      }} />
-                    </>
-                  )}
-                </div>
+                {hasFile && (
+                  <p className="text-sm">
+                    Current file · {libraryFormats[item!.type]} {fileSize(item!.fileSize)}
+                  </p>
+                )}
+                <label className="relative flex min-h-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-md border border-dashed border-input bg-muted/40 p-4 text-center text-sm focus-within:outline-2 focus-within:outline-ring">
+                  <input
+                    type="file"
+                    ref={input}
+                    className="absolute inset-0 size-full cursor-pointer opacity-0"
+                    aria-label={hasFile ? 'Replace file' : 'Choose file'}
+                    accept={libraryExtensions.join(',')}
+                    required={!hasFile && !file}
+                    onChange={(e) => chooseFile(e.target.files?.[0] || null)}
+                  />
+                  <span className="max-w-full font-semibold text-primary [overflow-wrap:anywhere]">
+                    {file
+                      ? file.name + ' · ' + fileSize(file.size)
+                      : hasFile
+                        ? 'Choose a replacement file'
+                        : 'Choose a file or drag it here'}
+                  </span>
+                  <span className="text-muted-foreground">PDF, Office, image or text · Up to 50 MB</span>
+                </label>
+                {problem && (
+                  <p role="alert" className="text-sm text-destructive">
+                    {problem}
+                  </p>
+                )}
+                {file && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      if (input.current) input.current.value = '';
+                      chooseFile(null);
+                    }}
+                  >
+                    Remove selection
+                  </Button>
+                )}
               </div>
             ) : (
-              <div className="space-y-4">
-                <div className="space-y-2">
-                  <Label htmlFor="externalUrl">External URL *</Label>
-                  <Input id="externalUrl" {...register('externalUrl')} placeholder="https://youtube.com/..." />
-                  {errors.externalUrl && <p className="text-xs text-red-500 font-medium">{errors.externalUrl.message}</p>}
-                </div>
-                <div className="bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 p-3 rounded-lg text-sm border border-blue-100 dark:border-blue-900">
-                  You can paste links to YouTube videos, external articles, or Google Drive files here. Make sure they are accessible to your intended audience.
-                </div>
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem]">
+                <label className={labelClass}>
+                  Web address
+                  <Input
+                    type="url"
+                    maxLength={4096}
+                    required
+                    placeholder="https://example.org"
+                    value={url}
+                    onChange={(e) => setUrl(e.target.value)}
+                  />
+                </label>
+                <label className={labelClass}>
+                  Format
+                  <select
+                    className={selectClass}
+                    value={type}
+                    onChange={(e) => setType(e.target.value as LibraryFormat)}
+                  >
+                    {Object.entries(libraryFormats).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
               </div>
             )}
-
-            <div className="space-y-4 pt-4 border-t border-border">
-              <div className="space-y-2">
-                <Label htmlFor="title">Resource Title *</Label>
-                <Input id="title" {...register('title')} placeholder="e.g. Intro to Biology Worksheet" />
-                {errors.title && <p className="text-xs text-red-500 font-medium">{errors.title.message}</p>}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="description">Description *</Label>
-                <Textarea id="description" {...register('description')} placeholder="Briefly describe the contents of this resource..." rows={3} />
-                {errors.description && <p className="text-xs text-red-500 font-medium">{errors.description.message}</p>}
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <Label>Resource Type *</Label>
-                  <Select value={resourceType} onValueChange={(val: any) => setValue('type', val)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Format" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="DOCUMENT">Document (Word, Excel)</SelectItem>
-                      <SelectItem value="PDF">PDF File</SelectItem>
-                      <SelectItem value="IMAGE">Image</SelectItem>
-                      <SelectItem value="VIDEO">Video</SelectItem>
-                      <SelectItem value="LINK">External Link</SelectItem>
-                      <SelectItem value="OTHER">Other</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {errors.type && <p className="text-xs text-red-500 font-medium">{errors.type.message}</p>}
-                </div>
-
-                <div className="space-y-2">
-                  <Label>Visibility *</Label>
-                  <Select value={watch('visibility')} onValueChange={(val: any) => setValue('visibility', val)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Who can see this?" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ALL">Everyone</SelectItem>
-                      <SelectItem value="STUDENTS">Students Only</SelectItem>
-                      <SelectItem value="TEACHERS_ONLY">Teachers Only</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  {errors.visibility && <p className="text-xs text-red-500 font-medium">{errors.visibility.message}</p>}
-                </div>
-
-                <div className="space-y-2">
-                  <Label>Assign to Class (Optional)</Label>
-                  <Select value={selectedClassId} onValueChange={(val) => setValue('classId', val === "none" ? undefined : val)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="Global Resource">{selectedClassLabel}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">-- Global (All Classes) --</SelectItem>
-                      {classes.map(c => (
-                        <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-2">
-                  <Label>Assign to Subject (Optional)</Label>
-                  <Select value={selectedSubjectId} onValueChange={(val) => setValue('subjectId', val === "none" ? undefined : val)}>
-                    <SelectTrigger>
-                      <SelectValue placeholder="General Resource">{selectedSubjectLabel}</SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">-- General System --</SelectItem>
-                      {subjects.map(s => (
-                        <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
+            {hasFile && (!upload || file) && (
+              <p className="text-sm text-muted-foreground">Saving will replace the current file.</p>
+            )}
+          </fieldset>
+          <label className={labelClass}>
+            Title
+            <Input value={title} maxLength={250} required onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label className={labelClass}>
+            Description (optional)
+            <textarea
+              name="description"
+              defaultValue={item?.description || ''}
+              maxLength={10000}
+              className="min-h-24 rounded-sm border border-input bg-card p-3 font-normal leading-relaxed focus-visible:outline-2 focus-visible:outline-ring"
+            />
+          </label>
+        </div>
+        <div className="grid gap-4 p-5 sm:grid-cols-3 sm:p-6">
+          <label className={labelClass}>
+            Audience
+            <select name="visibility" className={selectClass} defaultValue={item?.visibility || 'ALL'}>
+              {Object.entries(libraryAudiences).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {target('classId', 'Class', 'All classes', options.classes)}
+          {target('subjectId', 'Subject', 'All subjects', options.subjects)}
+        </div>
+        <div className="space-y-3 p-5 sm:px-6">
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            {!saving && (
+              <Link to={cancel} className={buttonVariants({ variant: 'outline' })}>
+                Cancel
+              </Link>
+            )}
+            <Button type="submit" disabled={saving || (upload && !!problem)}>
+              {saving ? 'Saving…' : item ? 'Save changes' : 'Add resource'}
+            </Button>
           </div>
         </div>
+      </fieldset>
+    </form>
+  );
+}
 
-        <div className="flex justify-end gap-3">
-           <Button type="button" variant="outline" onClick={() => navigate('/library')}>
-             Cancel
-           </Button>
-           <Button type="submit" className="bg-primary hover:bg-primary/90 text-primary-foreground" disabled={isSubmitting}>
-             {isSubmitting ? 'Uploading...' : (
-               <>
-                 <Save className="mr-2 h-4 w-4" />
-                 Save Resource
-               </>
-             )}
-           </Button>
-        </div>
-      </form>
+export default function LibraryNew() {
+  const { id } = useParams();
+  const { canEdit } = useLibraryAccess();
+  const { resource, error, retry } = useResource(id);
+  const [options, setOptions] = useState<Options | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setFailed(false);
+    apiGet<Options>('/api/library/options', { signal: controller.signal, timeoutMs: 15000 })
+      .then((data) => {
+        if (!Array.isArray(data?.classes) || !Array.isArray(data?.subjects)) throw new Error('Missing options');
+        if (!controller.signal.aborted) setOptions(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [revision]);
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <BackToLibrary />
+      <h1 className="text-2xl font-bold">{id ? 'Edit resource' : 'Add resource'}</h1>
+      {failed || error ? (
+        <LoadingError
+          message={error || 'Could not load classes and subjects.'}
+          retry={() => {
+            retry();
+            refresh((n) => n + 1);
+          }}
+        />
+      ) : !options || (id && !resource) ? (
+        <p role="status">Loading details…</p>
+      ) : resource && !canEdit(resource) ? (
+        <p role="alert">You can only edit your own resources.</p>
+      ) : (
+        <ResourceForm key={id || 'new'} item={resource} options={options} />
+      )}
     </div>
   );
 }

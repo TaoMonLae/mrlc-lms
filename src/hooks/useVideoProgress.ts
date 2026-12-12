@@ -200,25 +200,30 @@ export function useVideoProgress({
 }
 
 // Hook to get all video progress for the current user
-export function useAllVideoProgress() {
+export function useAllVideoProgress(enabled: boolean) {
   const [progressMap, setProgressMap] = useState<Record<string, VideoProgress>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
+  const [error, setError] = useState(false);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
-    apiGet<VideoProgress[]>('/api/videos/progress')
-      .then((data) => {
-        const map = data.reduce((acc, p) => {
-          acc[p.videoId] = p;
-          return acc;
-        }, {} as Record<string, VideoProgress>);
-        setProgressMap(map);
+    if (!enabled) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoading(true);
+    setError(false);
+    apiGet<VideoProgress[]>('/api/videos/progress', { signal, timeoutMs: 20000 })
+      .then(rows => {
+        if (!signal.aborted) setProgressMap(Object.fromEntries(rows.map(row => [row.videoId, row])));
       })
-      .catch((error) => {
-        console.warn('Failed to load video progress:', error);
-        setProgressMap({});
+      .catch(() => {
+        if (!signal.aborted) setError(true);
       })
-      .finally(() => setLoading(false));
-  }, []);
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [enabled, revision]);
 
-  return { progressMap, loading };
+  return { progressMap, loading: enabled && loading, error: enabled && error, retry: () => setRevision(r => r + 1) };
 }

@@ -1,24 +1,33 @@
-import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import {
-  ArrowUpDown, BarChart3, BookMarked, BookOpen, ChevronDown, ChevronLeft,
-  ChevronRight, ClipboardList, Download, LibraryBig, Pencil, Plus,
-  Search, Trash2, X,
+  ArrowUpDown,
+  BarChart3,
+  BookMarked,
+  BookOpen,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Download,
+  LibraryBig,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
 } from 'lucide-react';
-import './EbookList.css';
+import { apiSend, downloadAuthenticatedFile } from '../../lib/api';
+import { useRequest } from '../../hooks/useRequest';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog, DialogContent, DialogDescription, DialogTitle,
-} from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import {
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-} from '@/components/ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { ebookHomeworkPrefill } from '../../lib/ebookHomeworkPrefill';
 import { useUser } from '../../lib/permissions';
+import { roleHasPermission } from '@/shared/permissions';
 import { ebookMatchesSearch } from '../../../lib/ebookSearch';
 
 export interface Ebook {
@@ -58,35 +67,23 @@ function fmtSize(bytes?: number | null) {
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function hashText(value: string) {
-  return Array.from(value).reduce((hash, char) => ((hash << 5) - hash + char.charCodeAt(0)) | 0, 0);
-}
-
-function BookCover({ book, className = '' }: { book: Ebook; className?: string }) {
-  const [coverFailed, setCoverFailed] = useState(false);
-
-  useEffect(() => setCoverFailed(false), [book.coverUrl]);
-
-  if (book.coverUrl && !coverFailed) {
+function BookCover({ book }: { book: Pick<Ebook, 'coverUrl' | 'format'> }) {
+  const [failed, setFailed] = useState(false);
+  if (book.coverUrl && !failed)
     return (
       <img
         src={book.coverUrl}
-        alt={`Cover of ${book.title}`}
-        className={`h-full w-full object-cover ${className}`}
+        alt=""
         loading="lazy"
-        onError={() => setCoverFailed(true)}
+        onError={() => setFailed(true)}
+        className="size-full object-cover"
       />
     );
-  }
   return (
-    <div className={`elibrary-cover-placeholder ${className}`} style={{ '--cover-hue': `${Math.abs(hashText(book.title)) % 360}` } as React.CSSProperties}>
-      <span>MRLC / DIGITAL EDITION</span>
-      <BookMarked className="h-8 w-8" />
-      <div>
-        <p>{book.title}</p>
-        <small>{book.author || 'Unknown author'}</small>
-      </div>
-    </div>
+    <span className="flex size-full flex-col items-center justify-center gap-1 bg-accent text-accent-foreground">
+      <BookMarked aria-hidden="true" className="size-5" />
+      <span className="text-xs font-medium">{book.format}</span>
+    </span>
   );
 }
 
@@ -95,58 +92,36 @@ const SORT_OPTIONS = [
   { value: 'title', label: 'Title A–Z' },
   { value: 'author', label: 'Author A–Z' },
 ] as const;
-type SortValue = typeof SORT_OPTIONS[number]['value'];
+type SortValue = (typeof SORT_OPTIONS)[number]['value'];
 
 export default function EbookList() {
   const navigate = useNavigate();
   const { user } = useUser();
-  const canManage = user?.role === 'ADMIN' || user?.role === 'TEACHER' || user?.role === 'LIBRARIAN';
+  const canManage = roleHasPermission(user?.role, 'manage_ebooks');
   const canAssignHomework = user?.role === 'ADMIN' || user?.role === 'TEACHER';
 
-  const [ebooks, setEbooks] = useState<Ebook[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const catalog = useRequest<Ebook[]>('/api/ebooks');
+  const reading = useRequest<ProgressEntry[]>('/api/ebooks/my/progress');
+  const ebooks = catalog.data ?? [];
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [query, setQuery] = useState('');
   const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
   const [collectionQuery, setCollectionQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortValue>('title');
   const [selectedGenreKey, setSelectedGenreKey] = useState<string | null>(null);
   const [selectedBook, setSelectedBook] = useState<Ebook | null>(null);
-  const [continueReading, setContinueReading] = useState<ProgressEntry[]>([]);
+
   const [expandedSeries, setExpandedSeries] = useState<Set<string>>(new Set());
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const deferredQuery = useDeferredValue(query);
   const [visibleLimit, setVisibleLimit] = useState(24);
   useEffect(() => setVisibleLimit(24), [deferredQuery, sortBy, selectedGenreKey]);
 
-  const load = async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch('/api/ebooks', { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error('Failed to load e-library');
-      setEbooks(await res.json());
-    } catch (e: any) {
-      const message = e.message || 'Failed to load e-library';
-      setLoadError(message);
-      toast.error(message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadProgress = async () => {
-    try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch('/api/ebooks/my/progress', { headers: { Authorization: `Bearer ${token}` } });
-      if (res.ok) setContinueReading(await res.json());
-    } catch {
-      // The library remains usable if reading progress cannot be loaded.
-    }
-  };
-
-  useEffect(() => { load(); loadProgress(); }, []);
+  const resume = useMemo(() => {
+    const available = new Set(ebooks.map((book) => book.id));
+    return (reading.data ?? []).filter((row) => available.has(row.ebook.id) && row.location);
+  }, [ebooks, reading.data]);
 
   const genreGroups = useMemo<GenreGroup[]>(() => {
     const groups = new Map<string, GenreGroup>();
@@ -166,33 +141,32 @@ export default function EbookList() {
 
   const selectedGroup = genreGroups.find((group) => group.key === selectedGenreKey) || null;
 
-  const sortBooks = useCallback((books: Ebook[]) => {
-    const sorted = [...books];
-    if (sortBy === 'title') sorted.sort((a, b) => a.title.localeCompare(b.title));
-    else if (sortBy === 'author') sorted.sort((a, b) => (a.author || '').localeCompare(b.author || ''));
-    else sorted.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    return sorted;
-  }, [sortBy]);
-
-  const searchBooks = useMemo(() => sortBooks(
-    ebooks.filter((book) => ebookMatchesSearch(book, deferredQuery)),
-  ), [deferredQuery, ebooks, sortBooks]);
+  const sortBooks = useCallback(
+    (books: Ebook[]) => {
+      const sorted = [...books];
+      if (sortBy === 'title') sorted.sort((a, b) => a.title.localeCompare(b.title));
+      else if (sortBy === 'author') sorted.sort((a, b) => (a.author || '').localeCompare(b.author || ''));
+      else sorted.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+      return sorted;
+    },
+    [sortBy],
+  );
 
   useEffect(() => {
-    if (!loading && selectedGenreKey && !selectedGroup) setSelectedGenreKey(null);
-  }, [loading, selectedGenreKey, selectedGroup]);
+    if (catalog.data && selectedGenreKey && !selectedGroup) setSelectedGenreKey(null);
+  }, [catalog.data, selectedGenreKey, selectedGroup]);
 
-  const shelfBooks = useMemo(() => {
-    if (!selectedGroup) return [];
-    return sortBooks(selectedGroup.books.filter((book) => ebookMatchesSearch(book, deferredQuery)));
-  }, [deferredQuery, selectedGroup, sortBooks]);
+  const shelfBooks = useMemo(
+    () => sortBooks((selectedGroup?.books ?? ebooks).filter((book) => ebookMatchesSearch(book, deferredQuery))),
+    [deferredQuery, selectedGroup, ebooks, sortBooks],
+  );
 
   const shelfGroups = useMemo(() => {
     const series = new Map<string, { key: string; name: string; books: Ebook[] }>();
     const standalone: Ebook[] = [];
     shelfBooks.forEach((book) => {
       const name = book.seriesName?.trim();
-      if (!name) {
+      if (!name || !selectedGroup || deferredQuery.trim()) {
         standalone.push(book);
         return;
       }
@@ -205,64 +179,49 @@ export default function EbookList() {
       standalone,
       series: Array.from(series.values()).map((group) => ({
         ...group,
-        books: [...group.books].sort((a, b) =>
-          (a.seriesNumber ?? Number.MAX_SAFE_INTEGER) - (b.seriesNumber ?? Number.MAX_SAFE_INTEGER)
-          || a.title.localeCompare(b.title)),
+        books: [...group.books].sort(
+          (a, b) =>
+            (a.seriesNumber ?? Number.MAX_SAFE_INTEGER) - (b.seriesNumber ?? Number.MAX_SAFE_INTEGER) ||
+            a.title.localeCompare(b.title),
+        ),
       })),
     };
-  }, [shelfBooks]);
+  }, [shelfBooks, selectedGroup, deferredQuery]);
 
-  const selectGenre = useCallback((key: string) => {
+  const selectGenre = (key: string | null) => {
     setSelectedGenreKey(key);
     setExpandedSeries(new Set());
-  }, []);
-
-  const returnToGenres = () => {
-    setSelectedGenreKey(null);
-    setQuery('');
-    setExpandedSeries(new Set());
+    setCollectionMenuOpen(false);
+    setCollectionQuery('');
   };
 
   const handleDownload = async (book: Ebook) => {
     setDownloadingId(book.id);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/ebooks/${book.id}/download`, { headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({}));
-        throw new Error(error.error || 'Download not allowed');
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = `${book.title}.${book.format.toLowerCase()}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e: any) {
-      toast.error(e.message || 'Download failed');
+      await downloadAuthenticatedFile(
+        `/api/ebooks/${book.id}/download`,
+        `${book.title}.${book.format.toLowerCase()}`,
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Download failed.');
     } finally {
       setDownloadingId(null);
     }
   };
 
   const handleDelete = async (book: Ebook) => {
-    if (!window.confirm(`Delete "${book.title}" from the e-library?`)) return;
+    setDeleting(true);
     try {
-      const token = sessionStorage.getItem('auth_token');
-      const res = await fetch(`/api/ebooks/${book.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-      if (!res.ok) {
-        const error = await res.json().catch(() => ({}));
-        throw new Error(error.error || 'Failed to delete');
-      }
-      setEbooks((current) => current.filter((item) => item.id !== book.id));
+      await apiSend(`/api/ebooks/${book.id}`, 'DELETE');
       setSelectedBook(null);
-      setContinueReading(current => current.filter(entry => entry.ebook.id !== book.id));
+      setConfirmDelete(false);
+      catalog.retry();
+      reading.retry();
       toast.success('E-book deleted.');
-    } catch (e: any) {
-      toast.error(e.message || 'Failed to delete');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Failed to delete this book.');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -275,283 +234,399 @@ export default function EbookList() {
     });
   };
 
-  const formatCount = useMemo(() => new Set(ebooks.map((book) => book.format.toUpperCase())).size, [ebooks]);
-  const renderBookTile = (book: Ebook) => (
-    <article key={book.id} className="elibrary-book-card group min-w-0">
-      <button
-        type="button"
-        onClick={() => setSelectedBook(book)}
-        aria-label={`View information for ${book.title}`}
-        className="elibrary-book-card__button"
-      >
-        <div className="elibrary-book-card__cover">
-          <BookCover book={book} />
-          <span className="elibrary-book-card__format">{book.format}</span>
-          {book.seriesNumber != null && (
-            <span className="elibrary-book-card__volume">
-              Vol. {book.seriesNumber}
-            </span>
-          )}
-        </div>
-        <div className="elibrary-book-card__copy">
-          <span>{book.category?.trim() || 'Open collection'}</span>
-          <h3>{book.title}</h3>
-          <p>{book.author || 'Unknown author'}</p>
-        </div>
-      </button>
-    </article>
+  const collections = genreGroups.filter((group) =>
+    group.genre.toLocaleLowerCase().includes(collectionQuery.trim().toLocaleLowerCase()),
   );
-
+  const renderBooks = (books: Ebook[]) => (
+    <ul className="grid grid-cols-1 gap-x-6 md:grid-cols-2 2xl:grid-cols-3">
+      {books.map((book) => (
+        <li key={book.id} className="elibrary-book-card min-w-0 border-t border-border">
+          <button
+            aria-label={'View information for ' + book.title}
+            onClick={() => setSelectedBook(book)}
+            className="group flex h-full w-full cursor-pointer items-center gap-3 py-4 pr-2 text-left hover:bg-muted/50 focus-visible:outline-primary"
+          >
+            <span className="aspect-[3/4] w-16 shrink-0 overflow-hidden rounded-md border border-border">
+              <BookCover book={book} />
+            </span>
+            <span className="min-w-0 grow space-y-1 text-sm">
+              <span className="line-clamp-2 break-words text-base font-semibold group-hover:text-primary">
+                {book.title}
+              </span>
+              {book.author && <span className="block truncate">{book.author}</span>}
+              <span className="block truncate text-muted-foreground">
+                {[
+                  book.category,
+                  book.seriesNumber && 'Vol. ' + book.seriesNumber,
+                  book.language,
+                  book.coverUrl && book.format,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            </span>
+            <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
-    <div className="elibrary-catalog-page elibrary-workspace">
-      <header className="library-heading">
-        <div><p>MRLC / Reading room</p><h1>E-library</h1><span>Find your next read. Keep your place in the books you love.</span></div>
-        <div className="library-totals" aria-label="Library summary"><strong>{loading ? '—' : ebooks.length}<span>books</span></strong><strong>{loading ? '—' : genreGroups.length}<span>collections</span></strong><strong>{loading ? '—' : formatCount}<span>formats</span></strong></div>
-      </header>
-
-      {canManage && (
-        <nav className="elibrary-staff-rail" aria-label="E-Library management">
-          <div><span>Staff desk</span><strong>Curate the collection</strong></div>
-          <div className="elibrary-staff-rail__actions">
-            <Link to="/elibrary/analytics"><BarChart3 /> Reading analytics</Link>
-            <Link to="/elibrary/gutenberg"><BookMarked /> Gutenberg</Link>
-            <Link to="/elibrary/upload" className="is-primary"><Plus /> Upload book</Link>
-          </div>
-        </nav>
-      )}
-
-      {!selectedGroup && !query.trim() && continueReading.length > 0 && (
-        <div className="elibrary-continue" aria-labelledby="continue-reading-heading">
-          <div className="elibrary-section-heading">
-            <p>Your reading</p>
-            <h2 id="continue-reading-heading">Continue reading</h2>
-            <span>{continueReading.length} {continueReading.length === 1 ? 'book' : 'books'} in progress</span>
-          </div>
-          <div className="elibrary-continue__rail custom-scrollbar">
-            {continueReading.map((progress) => (
-              <button
-                key={progress.ebook.id}
-                type="button"
-                onClick={() => navigate(`/elibrary/${progress.ebook.id}/read`)}
-                className="elibrary-continue-card"
-              >
-                <div className="elibrary-continue-card__cover">
-                  {progress.ebook.coverUrl ? <img src={progress.ebook.coverUrl} alt="" /> : <BookMarked />}
-                </div>
-                <div className="elibrary-continue-card__copy">
-                  <span>Resume</span>
-                  <strong>{progress.ebook.title}</strong>
-                  <small>{progress.ebook.author || progress.ebook.format}</small>
-                  {progress.percent != null && (
-                    <div className="elibrary-reading-progress" aria-label={`${Math.round(progress.percent)}% complete`}>
-                      <i style={{ width: `${Math.min(100, Math.max(3, progress.percent))}%` }} />
-                      <em>{Math.round(progress.percent)}%</em>
-                    </div>
-                  )}
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="elibrary-search-panel">
+    <div className="mx-auto max-w-7xl space-y-5">
+      <header className="grid grid-cols-[1fr_auto] items-center gap-3 md:flex md:flex-wrap md:justify-between">
         <div>
-          <h2>Explore the library</h2><p className="library-search-caption">Search by title, author, subject or language.</p>
-        </div>
-        <div className="elibrary-search-panel__controls">
-          <label className="elibrary-search-field" htmlFor="elibrary-global-search">
-            <Search aria-hidden="true" />
-            <span className="sr-only">Search all books</span>
-            <Input
-              id="elibrary-global-search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={selectedGroup ? `Search ${selectedGroup.genre}…` : "Search all books…"}
-              autoComplete="off"
-            />
-            {query && (
-              <button type="button" onClick={() => setQuery('')} aria-label="Clear library search"><X /></button>
-            )}
-          </label>
-          <Select value={sortBy} onValueChange={(value) => setSortBy(value as SortValue)}>
-            <SelectTrigger aria-label="Sort books">
-              <div><ArrowUpDown /><SelectValue /></div>
-            </SelectTrigger>
-            <SelectContent>
-              {SORT_OPTIONS.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {!loading && !loadError && ebooks.length > 0 && (
-        <nav className="library-collection-bar" aria-label="Book collections">
-          <Popover open={collectionMenuOpen} onOpenChange={(open) => { setCollectionMenuOpen(open); if (!open) setCollectionQuery(''); }}>
-            <PopoverTrigger className="library-collection-trigger" aria-label="Choose collection">
-              <LibraryBig size={16} aria-hidden="true" /><span>{selectedGroup?.genre || 'All collections'}</span><ChevronDown size={14} aria-hidden="true" />
-            </PopoverTrigger>
-            <PopoverContent align="start" className="library-collection-menu" aria-label="Choose a book collection">
-              <label className="library-collection-search"><Search size={16} aria-hidden="true" /><input autoFocus aria-label="Find a collection" placeholder="Find a collection…" value={collectionQuery} onChange={event => setCollectionQuery(event.target.value)} /></label>
-              <div className="library-collection-options">
-                <button type="button" aria-pressed={!selectedGroup} onClick={() => { setSelectedGenreKey(null); setExpandedSeries(new Set()); setCollectionMenuOpen(false); setCollectionQuery(''); }}><span>All books</span><small>{ebooks.length}</small></button>
-                {genreGroups.filter(group => group.genre.toLocaleLowerCase().includes(collectionQuery.trim().toLocaleLowerCase())).map(group => <button key={group.key} type="button" aria-pressed={group.key === selectedGenreKey} onClick={() => { selectGenre(group.key); setCollectionMenuOpen(false); setCollectionQuery(''); }}><span>{group.genre}</span><small>{group.books.length}</small></button>)}
-                {collectionQuery.trim() && !genreGroups.some(group => group.genre.toLocaleLowerCase().includes(collectionQuery.trim().toLocaleLowerCase())) && <p role="status">No matching collections.</p>}
-              </div>
-            </PopoverContent>
-          </Popover>
-          <span className="library-collection-summary">{selectedGroup ? `${selectedGroup.books.length} books in this collection` : `${ebooks.length} books across ${genreGroups.length} collections`}</span>
-          {selectedGroup && <button type="button" className="library-collection-reset" onClick={() => { setSelectedGenreKey(null); setExpandedSeries(new Set()); }}><X size={13} aria-hidden="true" />Clear collection</button>}
-        </nav>
-      )}
-
-      {loading ? (
-        <div className="elibrary-state" role="status"><BookOpen /> Loading your library…</div>
-      ) : loadError ? (
-        <div className="elibrary-state is-error" role="alert">
-          <BookOpen /><strong>The shelves are temporarily unavailable.</strong><p>{loadError}</p>
-          <Button variant="outline" onClick={() => void load()}>Try again</Button>
-        </div>
-      ) : ebooks.length === 0 ? (
-        <div className="elibrary-state">
-          <BookOpen /><strong>Your library starts here.</strong>
-          {canManage && <p>Upload a PDF, EPUB, CBR, or CBZ file to begin the school collection.</p>}
-        </div>
-      ) : query.trim() && !selectedGroup ? (
-        <div className="elibrary-sheet" aria-labelledby="search-results-heading">
-          <div className="elibrary-sheet__heading">
-            <div><p>Search index</p><h2 id="search-results-heading">Results for “{query.trim()}”</h2></div>
-            <span aria-live="polite">{searchBooks.length} {searchBooks.length === 1 ? 'title' : 'titles'}</span>
-          </div>
-          {searchBooks.length > 0 ? (
-            <><div className="elibrary-book-grid">{searchBooks.slice(0, visibleLimit).map(renderBookTile)}</div>{searchBooks.length > visibleLimit && <div className="library-more"><Button variant="outline" onClick={() => setVisibleLimit(limit => limit + 24)}>Show more books ({searchBooks.length - visibleLimit} remaining)</Button></div>}</>
-          ) : (
-            <div className="elibrary-state is-compact"><Search /><strong>No matching books.</strong><p>Try a title, author, genre, series, or language.</p><Button variant="link" onClick={() => setQuery('')}>Clear search</Button></div>
+          <h1 className="text-2xl font-bold">E-library</h1>
+          {catalog.data && (
+            <p className="text-sm text-muted-foreground">
+              {ebooks.length} {ebooks.length === 1 ? 'book' : 'books'} · {genreGroups.length}{' '}
+              {genreGroups.length === 1 ? 'collection' : 'collections'}
+            </p>
           )}
         </div>
-      ) : !selectedGroup ? (
-        <section className="elibrary-sheet" aria-labelledby="browse-genres-heading">
-          <div className="elibrary-sheet__heading"><div><p>The collection</p><h2 id="browse-genres-heading">All books</h2></div><span>{ebooks.length} titles</span></div>
-          <><div className="elibrary-book-grid">{searchBooks.slice(0, visibleLimit).map(renderBookTile)}</div>{searchBooks.length > visibleLimit && <div className="library-more"><Button variant="outline" onClick={() => setVisibleLimit(limit => limit + 24)}>Show more books ({searchBooks.length - visibleLimit} remaining)</Button></div>}</>
-        </section>
+        {canManage && (
+          <Button className="md:hidden" nativeButton={false} render={<Link to="/elibrary/upload" />}>
+            <Plus />
+            Upload book
+          </Button>
+        )}
+        {canManage && (
+          <nav aria-label="E-library management" className="col-span-2 flex flex-wrap items-center gap-2">
+            <Button variant="outline" nativeButton={false} render={<Link to="/elibrary/analytics" />}>
+              <BarChart3 />
+              Reading analytics
+            </Button>
+            <Button variant="outline" nativeButton={false} render={<Link to="/elibrary/gutenberg" />}>
+              <BookMarked />
+              Gutenberg
+            </Button>
+            <Button className="hidden md:inline-flex" nativeButton={false} render={<Link to="/elibrary/upload" />}>
+              <Plus />
+              Upload book
+            </Button>
+          </nav>
+        )}
+      </header>
+      {catalog.error ? (
+        <div role="alert" className="space-y-3 rounded-xl border bg-card p-5">
+          <p>Could not load the e-library. {catalog.error}</p>
+          <Button variant="outline" onClick={catalog.retry}>
+            Try again
+          </Button>
+        </div>
+      ) : !catalog.data ? (
+        <p role="status">Loading books…</p>
+      ) : !ebooks.length ? (
+        <p className="rounded-xl border bg-card p-5">
+          No books available yet.{canManage && ' Upload a PDF, EPUB, CBR or CBZ file to get started.'}
+        </p>
       ) : (
-        <div className="elibrary-sheet" aria-labelledby="selected-genre-heading">
-          <div className="elibrary-shelf-heading">
-            <div className="flex min-w-0 items-center gap-3">
-              <button type="button" className="elibrary-back-button" onClick={returnToGenres}><ChevronLeft /> All collections</button>
-              <div className="elibrary-shelf-heading__icon"><LibraryBig /></div>
-              <div className="min-w-0">
-                <p>Open collection</p>
-                <h2 id="selected-genre-heading">{selectedGroup.genre}</h2>
-                <span>{selectedGroup.books.length} {selectedGroup.books.length === 1 ? 'title' : 'titles'}</span>
-              </div>
-            </div>
-          </div>
-
-          {shelfBooks.length === 0 ? (
-            <div className="elibrary-state is-compact"><Search /><strong>No books match “{query}”.</strong><Button variant="link" onClick={() => setQuery('')}>Clear search</Button></div>
-          ) : (
-            <div className="elibrary-shelf-content">
-              {shelfGroups.series.map((series) => {
-                const seriesKey = `${selectedGroup.key}::${series.key}`;
-                const expanded = expandedSeries.has(seriesKey);
-                const authors = Array.from(new Set(series.books.map((book) => book.author).filter(Boolean)));
-                return (
-                  <div key={seriesKey} className="elibrary-series">
-                    <button
-                      type="button"
-                      onClick={() => toggleSeries(seriesKey)}
-                      aria-expanded={expanded}
-                      className="elibrary-series__trigger"
-                    >
-                      <div className="elibrary-series__covers" aria-hidden="true">
-                        {series.books.slice(0, 3).map((book, index) => (
-                          <div key={book.id} style={{ left: `${index * 14}px`, zIndex: 3 - index }}>
-                            <BookCover book={book} />
-                          </div>
-                        ))}
-                      </div>
-                      <div className="elibrary-series__copy">
-                        <span>Series · {series.books.length} {series.books.length === 1 ? 'volume' : 'volumes'}</span>
-                        <h3>{series.name}</h3>
-                        <p>{authors.join(', ') || 'Unknown author'}</p>
-                      </div>
-                      {expanded ? <ChevronDown /> : <ChevronRight />}
-                    </button>
-                    {expanded && (
-                      <div className="elibrary-book-grid is-series">{series.books.map(renderBookTile)}</div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {shelfGroups.standalone.length > 0 && (
-                <div className="elibrary-individual-books">
-                  {shelfGroups.series.length > 0 && <h3>Individual titles</h3>}
-                  <div className="elibrary-book-grid">{shelfGroups.standalone.map(renderBookTile)}</div>
-                </div>
+        <>
+          <div className="flex flex-wrap gap-2">
+            <div className="relative min-w-0 basis-full sm:flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                aria-label="Search all books"
+                className="h-11 bg-card px-10"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Title, author, subject or language"
+                autoComplete="off"
+              />
+              {query && (
+                <Button
+                  className="absolute right-0 top-0 size-11"
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Clear library search"
+                  onClick={() => setQuery('')}
+                >
+                  <X />
+                </Button>
               )}
             </div>
-          )}
-        </div>
-      )}
-
-      <Dialog open={Boolean(selectedBook)} onOpenChange={(open) => { if (!open) setSelectedBook(null); }}>
-        {selectedBook && (
-          <DialogContent className="elibrary-book-dialog library-details max-h-[90dvh] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl" showCloseButton>
-            <div className="elibrary-book-dialog__grid">
-              <div className="elibrary-book-dialog__cover">
-                <BookCover book={selectedBook} className="library-detail-cover" />
-              </div>
-              <div className="elibrary-book-dialog__copy">
-                <div className="elibrary-book-dialog__eyebrow">
-                  <Badge>{selectedBook.format}</Badge>
-                  <span>{selectedBook.category?.trim() || 'Open collection'}</span>
-                  {selectedBook.seriesName && (
-                    <Badge variant="outline">{selectedBook.seriesName}{selectedBook.seriesNumber != null ? ` · Vol. ${selectedBook.seriesNumber}` : ''}</Badge>
+            <Popover
+              open={collectionMenuOpen}
+              onOpenChange={(open) => {
+                setCollectionMenuOpen(open);
+                if (!open) setCollectionQuery('');
+              }}
+            >
+              <PopoverTrigger
+                aria-label={'Choose collection, ' + (selectedGroup?.genre || 'All collections')}
+                className="flex h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-2 rounded-lg border bg-card px-3 text-sm font-medium hover:bg-muted sm:max-w-56"
+              >
+                <LibraryBig className="size-4 shrink-0" />
+                <span className="truncate">{selectedGroup?.genre || 'All collections'}</span>
+                <ChevronDown className="size-4 shrink-0" />
+              </PopoverTrigger>
+              <PopoverContent align="start" aria-label="Choose a book collection" className="max-w-[90vw] p-2">
+                <Input
+                  autoFocus
+                  aria-label="Find a collection"
+                  placeholder="Find a collection"
+                  value={collectionQuery}
+                  onChange={(event) => setCollectionQuery(event.target.value)}
+                />
+                <div className="library-collection-options mt-2 max-h-[40dvh] overflow-y-auto text-sm">
+                  <button
+                    className="flex min-h-11 w-full items-center justify-between rounded-md px-3 hover:bg-muted aria-pressed:bg-accent"
+                    aria-pressed={!selectedGroup}
+                    onClick={() => selectGenre(null)}
+                  >
+                    All books<span>{ebooks.length}</span>
+                  </button>
+                  {collections.map((group) => (
+                    <button
+                      key={group.key}
+                      className="flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 text-left hover:bg-muted aria-pressed:bg-accent"
+                      aria-pressed={group.key === selectedGenreKey}
+                      onClick={() => selectGenre(group.key)}
+                    >
+                      <span className="break-all">{group.genre}</span>
+                      <span>{group.books.length}</span>
+                    </button>
+                  ))}
+                  {!collections.length && (
+                    <p role="status" className="p-3">
+                      No matching collections.
+                    </p>
                   )}
                 </div>
-                <DialogTitle>{selectedBook.title}</DialogTitle>
-                <p className="elibrary-book-dialog__author">{selectedBook.author || 'Unknown author'}</p>
-                <DialogDescription>
-                  {selectedBook.description?.trim() || 'No description is available for this book yet.'}
-                </DialogDescription>
-                <dl className="elibrary-book-dialog__facts">
-                  {selectedBook.language && <div><dt>Language</dt><dd>{selectedBook.language}</dd></div>}
-                  {selectedBook.fileSize && <div><dt>File size</dt><dd>{fmtSize(selectedBook.fileSize)}</dd></div>}
-                  <div><dt>Access</dt><dd>{selectedBook.downloadAllowed ? 'Read + download' : 'Read online only'}</dd></div>
-                </dl>
-                <div className="elibrary-book-dialog__actions">
-                  <Button onClick={() => navigate(`/elibrary/${selectedBook.id}/read`)}>
-                    <BookOpen className="mr-2 h-5 w-5" /> Read now
+              </PopoverContent>
+            </Popover>
+            <Select value={sortBy} onValueChange={(value) => setSortBy(value as SortValue)}>
+              <SelectTrigger aria-label="Sort books" className="h-11! bg-card">
+                <ArrowUpDown />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {SORT_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {!selectedGroup &&
+            !query.trim() &&
+            (reading.error ? (
+              <div role="alert" className="flex flex-wrap items-center gap-3 text-sm">
+                Could not load reading positions.
+                <Button variant="outline" onClick={reading.retry}>
+                  Retry
+                </Button>
+              </div>
+            ) : (
+              resume.length > 0 && (
+                <section className="space-y-2" aria-labelledby="continue-reading">
+                  <h2 id="continue-reading" className="text-lg font-semibold">
+                    Continue reading
+                  </h2>
+                  <div className="flex snap-x gap-3 overflow-x-auto pb-1">
+                    {resume.map(({ ebook, percent }) => (
+                      <button
+                        key={ebook.id}
+                        aria-label={
+                          'Resume ' + ebook.title + (percent == null ? '' : ', ' + Math.round(percent) + '% read')
+                        }
+                        onClick={() => navigate('/elibrary/' + ebook.id + '/read')}
+                        className="flex w-72 max-w-full shrink-0 snap-start cursor-pointer items-center gap-3 rounded-xl border border-border bg-card p-3 text-left hover:border-primary focus-visible:outline-offset-[-3px]"
+                      >
+                        <span className="aspect-[3/4] w-12 shrink-0 overflow-hidden rounded border">
+                          <BookCover book={ebook} />
+                        </span>
+                        <span className="min-w-0 grow text-sm">
+                          <span className="block truncate font-semibold">{ebook.title}</span>
+                          <span className="block truncate text-muted-foreground">{ebook.author}</span>
+                          {percent != null && (
+                            <span className="flex items-center gap-2 text-xs tabular-nums">
+                              <progress
+                                max="100"
+                                value={percent}
+                                className="h-1.5 w-full min-w-0 ebook-progress"
+                              />
+                              {Math.round(percent)}%
+                            </span>
+                          )}
+                        </span>
+                        <BookOpen aria-hidden="true" className="size-5 shrink-0 text-primary" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )
+            ))}
+          <section className="rounded-xl border border-border bg-card px-4 pb-1 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 py-4">
+              <h2 className="min-w-0 break-words text-lg font-semibold">
+                {selectedGroup?.genre || (query.trim() ? 'Search results' : 'All books')}{' '}
+                <span role="status" className="ml-1 text-sm font-normal text-muted-foreground">
+                  {shelfBooks.length} {shelfBooks.length === 1 ? 'book' : 'books'}
+                </span>
+              </h2>
+              {selectedGroup && (
+                <Button variant="ghost" onClick={() => selectGenre(null)}>
+                  <X />
+                  Clear collection
+                </Button>
+              )}
+            </div>
+            {!shelfBooks.length && (
+              <div className="space-y-3 border-t py-5">
+                <p>No books match this search.</p>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setQuery('');
+                    selectGenre(null);
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
+            )}
+            {shelfGroups.series.map((group) => (
+              <div key={group.key}>
+                <button
+                  className="flex min-h-14 w-full items-center gap-3 border-t py-3 text-left hover:text-primary"
+                  aria-expanded={expandedSeries.has(group.key)}
+                  onClick={() => toggleSeries(group.key)}
+                >
+                  <ChevronRight
+                    className={'size-4 shrink-0 ' + (expandedSeries.has(group.key) ? 'rotate-90' : '')}
+                  />
+                  <strong className="min-w-0 flex-1 break-words">{group.name}</strong>
+                  <span className="text-sm text-muted-foreground">
+                    Series · {group.books.length} {group.books.length === 1 ? 'volume' : 'volumes'}
+                  </span>
+                </button>
+                {expandedSeries.has(group.key) && renderBooks(group.books)}
+              </div>
+            ))}
+            {renderBooks(shelfGroups.standalone.slice(0, visibleLimit))}
+            {visibleLimit < shelfGroups.standalone.length && (
+              <div className="border-t py-3 text-center">
+                <Button variant="outline" onClick={() => setVisibleLimit((n) => n + 24)}>
+                  Show more books
+                </Button>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+      <Dialog
+        open={!!selectedBook}
+        onOpenChange={(open) => {
+          if (!open && !deleting) {
+            setSelectedBook(null);
+            setConfirmDelete(false);
+          }
+        }}
+      >
+        {selectedBook && (
+          <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+            <div className="flex items-start gap-4 pr-6">
+              <div className="aspect-[3/4] w-20 shrink-0 overflow-hidden rounded-md border sm:w-24">
+                <BookCover book={selectedBook} />
+              </div>
+              <div className="min-w-0 space-y-2 break-words">
+                <p className="text-sm text-muted-foreground">
+                  {[
+                    selectedBook.category,
+                    selectedBook.seriesName,
+                    selectedBook.seriesNumber && 'Vol. ' + selectedBook.seriesNumber,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+                <DialogTitle className="text-xl">{selectedBook.title}</DialogTitle>
+                {selectedBook.author && <p>{selectedBook.author}</p>}
+              </div>
+            </div>
+            <DialogDescription className="whitespace-pre-line break-words">
+              {selectedBook.description?.trim() || 'No description available.'}
+            </DialogDescription>
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Badge variant="outline">{selectedBook.format}</Badge>
+              {[
+                selectedBook.language,
+                fmtSize(selectedBook.fileSize),
+                selectedBook.visibility === 'TEACHERS_ONLY' && 'Teachers only',
+                selectedBook.downloadAllowed ? 'Read and download' : 'Read online only',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </div>
+            {confirmDelete ? (
+              <section role="alert" className="space-y-3 border-t pt-4">
+                <p className="break-words text-sm">
+                  Delete “{selectedBook.title}” and all saved progress and highlights for this book? This cannot be
+                  undone.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" disabled={deleting} onClick={() => setConfirmDelete(false)}>
+                    Cancel
+                  </Button>
+                  <Button variant="destructive" disabled={deleting} onClick={() => handleDelete(selectedBook)}>
+                    {deleting ? 'Deleting…' : 'Delete permanently'}
+                  </Button>
+                </div>
+              </section>
+            ) : (
+              <>
+                <div className="flex flex-wrap gap-2">
+                  <Button onClick={() => navigate('/elibrary/' + selectedBook.id + '/read')}>
+                    <BookOpen />
+                    Read now
                   </Button>
                   {selectedBook.downloadAllowed && (
-                    <Button variant="outline" disabled={downloadingId === selectedBook.id} onClick={() => handleDownload(selectedBook)}>
-                      <Download className="mr-2 h-5 w-5" /> {downloadingId === selectedBook.id ? 'Downloading…' : 'Download'}
+                    <Button
+                      variant="outline"
+                      disabled={downloadingId === selectedBook.id}
+                      onClick={() => handleDownload(selectedBook)}
+                    >
+                      <Download />
+                      {downloadingId === selectedBook.id ? 'Downloading…' : 'Download'}
                     </Button>
                   )}
                 </div>
-                {(canAssignHomework || canManage) && (
-                  <div className="elibrary-book-dialog__staff-actions">
-                    {canAssignHomework && (
-                      <Button variant="outline" className="min-h-11" onClick={() => navigate('/teacher/homework', { state: { prefill: ebookHomeworkPrefill(selectedBook) } })}>
-                        <ClipboardList className="mr-2 h-4 w-4" /> Assign
+                {canManage && (
+                  <div className="flex flex-wrap gap-2 border-t pt-4">
+                    {canAssignHomework && selectedBook.visibility !== 'TEACHERS_ONLY' && (
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          navigate('/teacher/homework', { state: { prefill: ebookHomeworkPrefill(selectedBook) } })
+                        }
+                      >
+                        <ClipboardList />
+                        Assign
                       </Button>
                     )}
-                    {canManage && (
-                      <>
-                        <Button variant="outline" className="min-h-11" render={<Link to={`/elibrary/${selectedBook.id}/edit`} />} nativeButton={false}>
-                          <Pencil className="mr-2 h-4 w-4" /> Edit
-                        </Button>
-                        <Button variant="destructive" className="min-h-11" onClick={() => handleDelete(selectedBook)}>
-                          <Trash2 className="mr-2 h-4 w-4" /> Delete
-                        </Button>
-                      </>
-                    )}
+                    <Button
+                      variant="outline"
+                      nativeButton={false}
+                      render={<Link to={'/elibrary/' + selectedBook.id + '/edit'} />}
+                    >
+                      <Pencil />
+                      Edit
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      className="ml-auto text-destructive"
+                      onClick={() => setConfirmDelete(true)}
+                    >
+                      <Trash2 />
+                      Delete
+                    </Button>
                   </div>
                 )}
-              </div>
-            </div>
+              </>
+            )}
           </DialogContent>
         )}
       </Dialog>

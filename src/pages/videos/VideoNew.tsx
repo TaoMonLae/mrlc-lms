@@ -1,9 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ArrowLeft, Save, Info, Upload, X, Film } from 'lucide-react';
 import { useForm, type Resolver } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import * as z from 'zod';
+import { videoSchema, videoPayload, useAutomaticThumbnail, useVideoFormOptions, type FormValues } from './useVideoFormOptions';
+import { LoadError } from '../../components/ui/load-error';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -17,7 +18,6 @@ import {
 } from '@/components/ui/select';
 import { toast } from 'sonner';
 import { useUser } from '../../lib/permissions';
-import { isValidVideoSourceUrl, getVideoThumbnailUrl, normalizeVideoSourceUrl } from '../../lib/video';
 import {
   MAX_VIDEO_FILE_SIZE_DISPLAY,
   ALLOWED_VIDEO_EXTENSIONS,
@@ -27,46 +27,15 @@ import { CaptionUploadButton } from '../../components/video/CaptionUploadButton'
 import { VideoSourcePreview } from '../../components/video/VideoSourcePreview';
 import {
   discardTemporaryVideoAsset,
-  isValidThumbnailUrl,
   uploadVideoThumbnail,
   VideoThumbnailField,
 } from '../../components/video/VideoThumbnailField';
 
-const videoUrlSchema = z.string().trim().min(1, 'Video URL is required').refine(
-  isValidVideoSourceUrl,
-  'Must be a YouTube, Vimeo, direct video URL, or uploaded video file'
-).transform(normalizeVideoSourceUrl);
-
-const videoSchema = z.object({
-  title: z.string().min(3, 'Title must be at least 3 characters'),
-  description: z.string().optional(),
-  videoUrl: videoUrlSchema,
-  thumbnailUrl: z.string().refine(isValidThumbnailUrl, 'Must be a valid HTTP(S) URL').optional(),
-  captionsUrl: z.string().optional(),
-  duration: z.coerce.number().int().min(0).optional(),
-  classId: z.string().optional(),
-  subjectId: z.string().optional(),
-  isRequired: z.boolean().optional(),
-  dueDate: z.string().optional(),
-  visibility: z.union([
-    z.literal('ALL' as const),
-    z.literal('STUDENTS' as const),
-    z.literal('TEACHERS_ONLY' as const),
-  ]),
-  status: z.union([
-    z.literal('PUBLISHED' as const),
-    z.literal('DRAFT' as const),
-    z.literal('ARCHIVED' as const),
-  ]),
-});
-
-type FormValues = z.infer<typeof videoSchema>;
-
 export default function VideoNew() {
   const navigate = useNavigate();
   const { user } = useUser();
-  const [classes, setClasses] = useState<any[]>([]);
-  const [subjects, setSubjects] = useState<any[]>([]);
+  const options = useVideoFormOptions();
+  const { classes, subjects } = options;
   const [uploadMethod, setUploadMethod] = useState<'url' | 'file'>('url');
   const [thumbnailFile, setThumbnailFile] = useState<File | null>(null);
 
@@ -99,40 +68,10 @@ export default function VideoNew() {
     onUploadRemoved: () => setValue('videoUrl', '', { shouldValidate: true }),
   });
 
-  useEffect(() => {
-    const fetchOptions = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const headers = { Authorization: `Bearer ${token}` };
-        const [cRes, sRes] = await Promise.all([
-          fetch('/api/classes', { headers }),
-          fetch('/api/subjects', { headers }),
-        ]);
-        if (cRes.ok) setClasses(await cRes.json());
-        if (sRes.ok) setSubjects(await sRes.json());
-      } catch {
-        // non-blocking; dropdowns will be empty
-      }
-    };
-    fetchOptions();
-  }, []);
-
-  // Auto-fill thumbnail for YouTube/Vimeo videos
   const videoUrl = watch('videoUrl');
   const thumbnailUrl = watch('thumbnailUrl');
 
-  // Auto-fill once per video source. Re-filling whenever the field is empty
-  // made "Remove" impossible for YouTube/Vimeo lessons: the thumbnail came
-  // straight back together with a toast.
-  const autoThumbnailRef = useRef<string | null>(null);
-  useEffect(() => {
-    const autoThumb = videoUrl ? getVideoThumbnailUrl(videoUrl) : null;
-    if (!autoThumb || autoThumbnailRef.current === autoThumb) return;
-    autoThumbnailRef.current = autoThumb;
-    if (thumbnailUrl) return;
-    setValue('thumbnailUrl', autoThumb, { shouldValidate: true });
-    toast.info('Auto-fetched video thumbnail');
-  }, [videoUrl, thumbnailUrl, setValue]);
+  useAutomaticThumbnail(videoUrl, thumbnailUrl, setValue);
 
   const onSubmit = async (data: FormValues) => {
     let uploadedThumbnailUrl: string | null = null;
@@ -140,11 +79,7 @@ export default function VideoNew() {
       const token = sessionStorage.getItem('auth_token');
       if (thumbnailFile) uploadedThumbnailUrl = await uploadVideoThumbnail(thumbnailFile);
       const payload = {
-        ...data,
-        classId: data.classId || null,
-        subjectId: data.subjectId || null,
-        thumbnailUrl: uploadedThumbnailUrl || data.thumbnailUrl || null,
-        duration: data.duration || null,
+        ...videoPayload(data, uploadedThumbnailUrl),
         uploadedByName: user?.name || 'Unknown',
       };
 
@@ -235,7 +170,7 @@ export default function VideoNew() {
                 {...register('videoUrl')}
                 placeholder="https://www.youtube.com/watch?v=..."
               />
-              {errors.videoUrl && <p className="text-xs text-red-500 font-medium">{errors.videoUrl.message}</p>}
+              {errors.videoUrl && <p className="text-xs text-destructive font-medium">{errors.videoUrl.message}</p>}
               <div className="flex items-start gap-2 bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300 p-3 rounded-lg text-xs border border-blue-100 dark:border-blue-900">
                 <Info className="h-4 w-4 mt-0.5 flex-shrink-0" />
                 <span>Paste a YouTube, Vimeo, or direct .mp4/.webm URL. The player will auto-embed supported links.</span>
@@ -296,7 +231,7 @@ export default function VideoNew() {
                   type="hidden"
                   {...register('videoUrl')}
                 />
-                {errors.videoUrl && <p className="text-xs text-red-500 font-medium">{errors.videoUrl.message}</p>}
+                {errors.videoUrl && <p className="text-xs text-destructive font-medium">{errors.videoUrl.message}</p>}
               </div>
             </div>
           )}
@@ -306,7 +241,7 @@ export default function VideoNew() {
           <div className="space-y-2">
             <Label htmlFor="title">Title *</Label>
             <Input id="title" {...register('title')} placeholder="e.g. Introduction to Algebra" />
-            {errors.title && <p className="text-xs text-red-500 font-medium">{errors.title.message}</p>}
+            {errors.title && <p className="text-xs text-destructive font-medium">{errors.title.message}</p>}
           </div>
 
           {/* Description */}
@@ -320,12 +255,14 @@ export default function VideoNew() {
             />
           </div>
 
+          {options.error && <LoadError message="Classes and subjects couldn’t load. Retry before saving to confirm who can see this lesson." onRetry={options.retry} />}
+          {options.loading && <p role="status" className="text-sm text-muted-foreground">Loading classes and subjects…</p>}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {/* Visibility */}
             <div className="space-y-2">
               <Label>Visibility *</Label>
               <Select value={watch('visibility')} onValueChange={(val: any) => setValue('visibility', val)}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="Visibility" className="w-full">
                   <SelectValue placeholder="Who can see this?" />
                 </SelectTrigger>
                 <SelectContent>
@@ -340,7 +277,7 @@ export default function VideoNew() {
             <div className="space-y-2">
               <Label>Status *</Label>
               <Select value={watch('status')} onValueChange={(val: any) => setValue('status', val)}>
-                <SelectTrigger>
+                <SelectTrigger aria-label="Status" className="w-full">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
                 <SelectContent>
@@ -354,8 +291,8 @@ export default function VideoNew() {
             {/* Class */}
             <div className="space-y-2">
               <Label>Assign to Class (Optional)</Label>
-              <Select value={watch('classId') || 'none'} onValueChange={(val) => setValue('classId', val === 'none' ? undefined : val)}>
-                <SelectTrigger>
+              <Select disabled={options.loading || options.error} value={watch('classId') || 'none'} onValueChange={(val) => setValue('classId', val === 'none' ? undefined : val)}>
+                <SelectTrigger aria-label="Assign to class" className="w-full">
                   <SelectValue placeholder="All Classes" />
                 </SelectTrigger>
                 <SelectContent>
@@ -370,8 +307,8 @@ export default function VideoNew() {
             {/* Subject */}
             <div className="space-y-2">
               <Label>Assign to Subject (Optional)</Label>
-              <Select value={watch('subjectId') || 'none'} onValueChange={(val) => setValue('subjectId', val === 'none' ? undefined : val)}>
-                <SelectTrigger>
+              <Select disabled={options.loading || options.error} value={watch('subjectId') || 'none'} onValueChange={(val) => setValue('subjectId', val === 'none' ? undefined : val)}>
+                <SelectTrigger aria-label="Assign to subject" className="w-full">
                   <SelectValue placeholder="General" />
                 </SelectTrigger>
                 <SelectContent>
@@ -393,7 +330,7 @@ export default function VideoNew() {
                 {...register('duration')}
                 placeholder="e.g. 1845"
               />
-              {errors.duration && <p className="text-xs text-red-500 font-medium">{errors.duration.message}</p>}
+              {errors.duration && <p className="text-xs text-destructive font-medium">{errors.duration.message}</p>}
             </div>
 
             <VideoThumbnailField
@@ -419,19 +356,19 @@ export default function VideoNew() {
             </div>
 
             {/* Required viewing */}
-            <div className="space-y-2 sm:col-span-2 rounded-lg border border-border p-3">
+            {watch('visibility') !== 'TEACHERS_ONLY' && <div className="space-y-2 md:col-span-2 rounded-sm border border-border p-3">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" className="h-4 w-4 rounded border-input" {...register('isRequired')} />
-                <span className="text-sm font-medium text-foreground">Required viewing for the assigned class</span>
+                <span className="text-sm font-medium text-foreground">Required viewing for {watch('classId') ? 'the assigned class' : 'all classes'}</span>
               </label>
               {watch('isRequired') && (
                 <div className="pt-2">
                   <Label htmlFor="dueDate">Due date (optional)</Label>
                   <Input id="dueDate" type="date" className="mt-1 max-w-[220px]" {...register('dueDate')} />
-                  <p className="text-xs text-muted-foreground mt-1">Students see a “Required” badge; teachers can track completion in Watch analytics.</p>
+                  <p className="text-xs text-muted-foreground mt-1">Students can finish the lesson through the end of the due date in Malaysia.</p>
                 </div>
               )}
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -445,7 +382,7 @@ export default function VideoNew() {
           <Button
             type="submit"
             className="bg-primary hover:bg-primary/90 text-primary-foreground"
-            disabled={isSubmitting || uploadingVideo}
+            disabled={isSubmitting || uploadingVideo || options.loading || options.error}
           >
             {isSubmitting ? 'Saving...' : (
               <>

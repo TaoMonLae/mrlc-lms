@@ -1,6 +1,7 @@
 // Extracted from server.ts. Route order is preserved: registerElibraryRoutes is called where these routes used to be registered.
 import type { Express } from "express";
-import type { PrismaClient } from "@prisma/client";
+import { COMPLETION_PERCENT, readingStats, readingTotals } from "./shared/ebookReading";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { type UserRole, roleHasPermission } from "./shared/permissions";
 import JSZip from "jszip";
 import path from "path";
@@ -521,13 +522,14 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
     });
   };
 
-  // Returns the ebook only if the requesting role may see it, else null.
-  const ebookVisibleTo = (role: string, visibility: string) => {
-    if (role === "ADMIN" || role === "LIBRARIAN") return true; // managers see all
-    if (role === "STUDENT") return ["ALL", "STUDENTS"].includes(visibility);
-    if (role === "TEACHER") return ["ALL", "TEACHERS_ONLY"].includes(visibility);
-    return visibility === "ALL";
-  };
+  function visibleEbooks({ role, userId }: JwtPayload): Prisma.EbookWhereInput {
+    if (role === "ADMIN" || role === "LIBRARIAN") return {};
+    if (role === "STUDENT") return { visibility: { in: ["ALL", "STUDENTS"] } };
+    if (role === "TEACHER") return { OR: [
+      { visibility: { in: ["ALL", "TEACHERS_ONLY"] } }, { uploadedById: userId },
+    ] };
+    return { visibility: "ALL" };
+  }
 
   const contentType = (format: string) => {
     const normalized = (format || "").toUpperCase();
@@ -593,12 +595,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      let where: any = {};
-      if (jwtUser.role === "STUDENT") where = { visibility: { in: ["ALL", "STUDENTS"] } };
-      else if (jwtUser.role === "TEACHER") where = { visibility: { in: ["ALL", "TEACHERS_ONLY"] } };
-      else if (jwtUser.role !== "ADMIN" && jwtUser.role !== "LIBRARIAN") where = { visibility: "ALL" };
       const ebooks = await prisma.ebook.findMany({
-        where,
+        where: visibleEbooks(jwtUser),
         orderBy: { createdAt: "desc" },
         select: {
           id: true, title: true, author: true, description: true, category: true,
@@ -639,78 +637,65 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
       return;
     }
     try {
-      const studentWhere: any = { role: "STUDENT" };
-      if (jwtUser.role === "TEACHER") {
-        const classIds = await getTeacherClassIds(jwtUser.userId);
-        studentWhere.studentProfile = { is: { classId: { in: classIds } } };
-      }
+      const classes = jwtUser.role === "TEACHER" ? await getTeacherClassIds(jwtUser.userId) : null;
       const students = await prisma.user.findMany({
-        where: studentWhere,
+        where: {
+          role: "STUDENT", isActive: true, isExternalLearner: false,
+          studentProfile: { is: { status: "ACTIVE", ...(classes && { classId: { in: classes } }) } },
+        },
         select: {
-          id: true, firstName: true, lastName: true, email: true,
+          id: true, firstName: true, lastName: true,
           studentProfile: { select: { studentCode: true, preferredName: true, class: { select: { id: true, name: true } } } },
         },
+        orderBy: [{ firstName: "asc" }, { lastName: "asc" }, { id: "asc" }],
       });
-      const studentIds = students.map((student) => student.id);
-      const progressRows = await (prisma as any).ebookProgress.findMany({
-        where: { userId: { in: studentIds } },
-        include: { ebook: { select: { id: true, title: true, author: true, format: true, coverUrl: true } } },
+      const progress = await prisma.ebookProgress.findMany({
+        where: { userId: { in: students.map(student => student.id) } },
+        select: {
+          userId: true, percent: true, totalReadingSeconds: true, openCount: true,
+          completedAt: true, firstOpenedAt: true, lastOpenedAt: true,
+          ebook: { select: { id: true, title: true, author: true, format: true, coverUrl: true } },
+        },
         orderBy: { lastOpenedAt: "desc" },
       });
-      const byStudent = new Map<string, any[]>();
-      for (const row of progressRows) {
-        const list = byStudent.get(row.userId) || [];
+      const byStudent = new Map<string, typeof progress>();
+      for (const row of progress) {
+        const list = byStudent.get(row.userId) ?? [];
         list.push(row);
         byStudent.set(row.userId, list);
       }
-      const studentRows = students
-        .map((student) => {
-          const books = byStudent.get(student.id) || [];
-          if (books.length === 0) return null;
-          const totalReadingSeconds = books.reduce((sum, row) => sum + Number(row.totalReadingSeconds || 0), 0);
-          const completedBooks = books.filter((row) => row.completedAt || Number(row.percent || 0) >= 90).length;
-          const averagePercent = books.length
-            ? Math.round((books.reduce((sum, row) => sum + Number(row.percent || 0), 0) / books.length) * 10) / 10
-            : 0;
-          return {
-            userId: student.id,
-            name: student.studentProfile?.preferredName || `${student.firstName} ${student.lastName}`.trim() || student.email,
-            email: student.email,
-            studentCode: student.studentProfile?.studentCode || null,
-            classId: student.studentProfile?.class?.id || null,
-            className: student.studentProfile?.class?.name || "Unassigned",
-            booksStarted: books.length,
-            completedBooks,
-            averagePercent,
-            totalReadingSeconds,
-            lastReadAt: books[0]?.lastOpenedAt || books[0]?.updatedAt || null,
-            books: books.map((row) => ({
-              ebook: row.ebook,
-              percent: Number(row.percent || 0),
-              totalReadingSeconds: Number(row.totalReadingSeconds || 0),
-              openCount: Number(row.openCount || 0),
-              completedAt: row.completedAt,
-              firstOpenedAt: row.firstOpenedAt,
-              lastOpenedAt: row.lastOpenedAt,
-            })),
-          };
-        })
-        .filter(Boolean)
-        .sort((a: any, b: any) => b.totalReadingSeconds - a.totalReadingSeconds);
-      res.json({
-        summary: {
-          activeStudents: studentRows.length,
-          booksStarted: progressRows.length,
-          booksCompleted: progressRows.filter((row: any) => row.completedAt || Number(row.percent || 0) >= 90).length,
-          totalReadingSeconds: progressRows.reduce((sum: number, row: any) => sum + Number(row.totalReadingSeconds || 0), 0),
-        },
-        students: studentRows,
+      const readers = students.map(student => {
+        const profile = student.studentProfile;
+        const books = (byStudent.get(student.id) ?? []).map(row => ({
+          ebook: row.ebook, percent: row.percent, totalReadingSeconds: row.totalReadingSeconds,
+          openCount: row.openCount, completedAt: row.completedAt?.toISOString() ?? null,
+          firstOpenedAt: row.firstOpenedAt.toISOString(), lastOpenedAt: row.lastOpenedAt.toISOString(),
+        }));
+        return {
+          userId: student.id,
+          name: profile?.preferredName?.trim() || `${student.firstName} ${student.lastName}`.trim() || profile?.studentCode || "Student",
+          studentCode: profile?.studentCode ?? null,
+          classId: profile?.class?.id ?? null,
+          className: profile?.class?.name ?? "Unassigned",
+          books, ...readingStats(books),
+        };
       });
+      res.json({ summary: readingTotals(readers), students: readers });
     } catch (err) {
       logger.error("Error building e-book reading analytics:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
+
+  async function removeUnusedCover(url: unknown) {
+    if (typeof url !== "string" || !/^\/uploads\/ebook-covers\/[\w.-]+$/.test(url)) return;
+    try {
+      const referenced = await prisma.ebook.findFirst({ where: { coverUrl: url }, select: { id: true } });
+      if (!referenced) await fs.promises.rm(path.join(EBOOK_COVER_DIR, path.basename(url)), { force: true });
+    } catch (error) {
+      logger.error("Could not clean up an unused book cover", error);
+    }
+  }
 
   // Upload (or auto-extracted-then-uploaded) cover art for a book, ahead of or
   // independent from creating the Ebook record itself — used by the upload
@@ -755,19 +740,19 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
       }
       const {
         title, author, description, category, seriesName, seriesNumber,
-        language, visibility, downloadAllowed, coverUrl, uploadedByName,
+        language, visibility, downloadAllowed, coverUrl,
       } = req.body;
+      if (visibility !== undefined && !["ALL", "TEACHERS_ONLY", "STUDENTS"].includes(visibility)) {
+        await fs.promises.unlink(file.path).catch(() => {});
+        res.status(400).json({ error: "Choose a valid audience." });
+        return;
+      }
       const cleanedTitle = cleanEbookTitle(title);
       const cleanedSeriesName = cleanEbookTitle(seriesName) || null;
       const parsedSeriesNumber = seriesNumber === "" || seriesNumber === null || seriesNumber === undefined
         ? null
         : Number(seriesNumber);
-      const submittedCoverPath = typeof coverUrl === "string" && coverUrl.startsWith("/uploads/ebook-covers/")
-        ? path.join(EBOOK_COVER_DIR, path.basename(coverUrl))
-        : null;
-      const deleteSubmittedCover = () => submittedCoverPath
-        ? fs.promises.unlink(submittedCoverPath).catch(() => {})
-        : Promise.resolve();
+      const deleteSubmittedCover = () => removeUnusedCover(coverUrl);
       if (!cleanedTitle) {
         fs.promises.unlink(file.path).catch(() => {});
         void deleteSubmittedCover();
@@ -865,6 +850,9 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
             return;
           }
         }
+        const uploader = await prisma.user.findUniqueOrThrow({
+          where: { id: jwtUser.userId }, select: { firstName: true, lastName: true },
+        });
         const ebook = await prisma.ebook.create({
           data: {
             title: cleanedTitle,
@@ -884,7 +872,7 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
             visibility: visibility || "ALL",
             downloadAllowed: downloadAllowed === "true" || downloadAllowed === true,
             uploadedById: jwtUser.userId,
-            uploadedByName: uploadedByName || jwtUser.email,
+            uploadedByName: [uploader.firstName, uploader.lastName].join(' ').trim() || 'Library staff',
           },
         });
         await createAuditLog(
@@ -1077,8 +1065,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) {
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
+      if (!ebook) {
         res.status(404).json({ error: "E-book not found" });
         return;
       }
@@ -1100,29 +1088,21 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
       title, author, description, category, seriesName, seriesNumber,
       language, visibility, downloadAllowed, coverUrl,
     } = req.body;
-    let pendingCoverPath: string | null = null;
+
     try {
-      const current = await prisma.ebook.findUnique({ where: { id: req.params.id } });
+      const current = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
       if (!current) { res.status(404).json({ error: "E-book not found" }); return; }
       if (jwtUser.role !== 'ADMIN' && visibility && visibility !== 'TEACHERS_ONLY' && await importedMediaNeedsCourseReview(prisma, current.fileName)) {
         res.status(403).json({ error: 'Submit the importing course for administrator approval before sharing this reading with students.' }); return;
       }
-      if (coverUrl !== undefined && coverUrl !== current.coverUrl && typeof coverUrl === "string" && coverUrl.startsWith("/uploads/ebook-covers/")) {
-        pendingCoverPath = path.join(EBOOK_COVER_DIR, path.basename(coverUrl));
-      }
-      const discardPendingCover = () => pendingCoverPath
-        ? fs.promises.unlink(pendingCoverPath).catch(() => {})
-        : Promise.resolve();
       const cleanedTitle = title === undefined ? undefined : cleanEbookTitle(title);
       if (title !== undefined && !cleanedTitle) {
-        await discardPendingCover();
         res.status(400).json({ error: "title is required" });
         return;
       }
       if (cleanedTitle) {
         const duplicate = await findDuplicateEbookTitle(prisma, cleanedTitle, req.params.id);
         if (duplicate) {
-          await discardPendingCover();
           res.status(409).json({ error: `A book titled "${duplicate.title}" already exists.` });
           return;
         }
@@ -1132,7 +1112,6 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
         ? null
         : Number(seriesNumber);
       if (parsedSeriesNumber !== null && (!Number.isInteger(parsedSeriesNumber) || parsedSeriesNumber < 1)) {
-        await discardPendingCover();
         res.status(400).json({ error: "Series number must be a positive whole number" });
         return;
       }
@@ -1143,7 +1122,6 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
           ? current.seriesNumber
           : parsedSeriesNumber;
       if (Boolean(resolvedSeriesName) !== (resolvedSeriesNumber !== null)) {
-        await discardPendingCover();
         res.status(400).json({ error: "Series name and volume number are required together" });
         return;
       }
@@ -1152,7 +1130,6 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
           prisma, resolvedSeriesName, resolvedSeriesNumber, req.params.id,
         );
         if (duplicateVolume) {
-          await discardPendingCover();
           res.status(409).json({
             error: `Volume ${resolvedSeriesNumber} already exists in "${duplicateVolume.seriesName}" (${duplicateVolume.title}).`,
           });
@@ -1176,10 +1153,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
           ...(downloadAllowed !== undefined && { downloadAllowed: parseBoolean(downloadAllowed) }),
         },
       });
-      pendingCoverPath = null;
-      if (coverUrl !== undefined && coverUrl !== current.coverUrl && current.coverUrl?.startsWith("/uploads/ebook-covers/")) {
-        fs.promises.unlink(path.join(EBOOK_COVER_DIR, path.basename(current.coverUrl))).catch(() => {});
-      }
+
+      if (coverUrl !== undefined && coverUrl !== current.coverUrl) await removeUnusedCover(current.coverUrl);
       await createAuditLog(
         jwtUser.userId, jwtUser.email, "UPDATE", "EBOOK", updated.id,
         `E-book '${updated.title}' updated.`,
@@ -1188,7 +1163,7 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
       const { fileName, ...meta } = updated;
       res.json(meta);
     } catch (err: any) {
-      if (pendingCoverPath) await fs.promises.unlink(pendingCoverPath).catch(() => {});
+
       if (err.code === "P2025") { res.status(404).json({ error: "E-book not found" }); return; }
       logger.error("Error updating ebook:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -1202,16 +1177,16 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
       return;
     }
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
       if (!ebook) { res.status(404).json({ error: "E-book not found" }); return; }
       await prisma.ebook.delete({ where: { id: req.params.id } });
-      const deletedFilePath = path.join(EBOOK_DIR, ebook.fileName);
-      clearComicArchiveCache(deletedFilePath);
-      fs.promises.unlink(deletedFilePath).catch(() => {});
-      if (ebook.coverUrl?.startsWith("/uploads/ebook-covers/")) {
-        const coverFileName = path.basename(ebook.coverUrl);
-        fs.promises.unlink(path.join(EBOOK_COVER_DIR, coverFileName)).catch(() => {});
+      const shared = await prisma.ebook.findFirst({ where: { fileName: ebook.fileName }, select: { id: true } });
+      if (!shared) {
+        const deletedFilePath = path.join(EBOOK_DIR, ebook.fileName);
+        clearComicArchiveCache(deletedFilePath);
+        fs.promises.unlink(deletedFilePath).catch(() => {});
       }
+      await removeUnusedCover(ebook.coverUrl);
       await createAuditLog(
         jwtUser.userId, jwtUser.email, "DELETE", "EBOOK", ebook.id,
         `E-book '${ebook.title}' deleted.`,
@@ -1228,8 +1203,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/content", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) {
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
+      if (!ebook) {
         res.status(404).json({ error: "E-book not found" });
         return;
       }
@@ -1247,8 +1222,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/comic/manifest", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility) || !COMIC_FORMATS.has(ebook.format.toUpperCase())) {
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
+      if (!ebook || !COMIC_FORMATS.has(ebook.format.toUpperCase())) {
         res.status(404).json({ error: "Comic book not found" });
         return;
       }
@@ -1265,8 +1240,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/comic/pages/:page", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility) || !COMIC_FORMATS.has(ebook.format.toUpperCase())) {
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
+      if (!ebook || !COMIC_FORMATS.has(ebook.format.toUpperCase())) {
         res.status(404).json({ error: "Comic book not found" });
         return;
       }
@@ -1308,8 +1283,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/download", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) {
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) } });
+      if (!ebook) {
         res.status(404).json({ error: "E-book not found" });
         return;
       }
@@ -1335,24 +1310,20 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/my/progress", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const rows = await (prisma as any).ebookProgress.findMany({
-        where: { userId: jwtUser.userId },
+      const rows = await prisma.ebookProgress.findMany({
+        where: {
+          userId: jwtUser.userId, ebook: visibleEbooks(jwtUser),
+          location: { not: "" }, completedAt: null,
+          OR: [{ percent: null }, { percent: { lt: COMPLETION_PERCENT } }],
+        },
+        select: {
+          location: true, percent: true, updatedAt: true,
+          ebook: { select: { id: true, title: true, author: true, format: true, coverUrl: true } },
+        },
         orderBy: { updatedAt: "desc" },
         take: 12,
       });
-      const ebooks = await prisma.ebook.findMany({
-        where: { id: { in: rows.map((r: any) => r.ebookId) } },
-        select: { id: true, title: true, author: true, format: true, coverUrl: true, visibility: true },
-      });
-      const byId = new Map(ebooks.map((e) => [e.id, e]));
-      const merged = rows
-        .map((r: any) => {
-          const ebook = byId.get(r.ebookId);
-          if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) return null;
-          return { ebook, location: r.location, percent: r.percent, updatedAt: r.updatedAt };
-        })
-        .filter(Boolean);
-      res.json(merged);
+      res.json(rows);
     } catch (err) {
       logger.error("Error fetching reading progress list:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -1362,10 +1333,11 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/progress", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const row = await (prisma as any).ebookProgress.findUnique({
-        where: { userId_ebookId: { userId: jwtUser.userId, ebookId: req.params.id } },
+      const row = await prisma.ebookProgress.findFirst({
+        where: { userId: jwtUser.userId, ebookId: req.params.id, ebook: visibleEbooks(jwtUser) },
+        select: { location: true, percent: true, updatedAt: true },
       });
-      res.json(row ? { location: row.location, percent: row.percent, updatedAt: row.updatedAt } : null);
+      res.json(row?.location ? row : null);
     } catch (err) {
       logger.error("Error fetching reading progress:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -1378,21 +1350,25 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.post("/api/ebooks/:id/reading-time", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     if (jwtUser.role !== "STUDENT") { res.json({ success: true }); return; }
-    const seconds = Math.max(0, Math.min(30, Math.trunc(Number(req.body?.seconds || 0))));
+    const seconds = req.body?.seconds ?? 0;
     const opened = req.body?.opened === true;
+    if (!Number.isInteger(seconds) || seconds < 0 || seconds > 30 || (!seconds && !opened)) {
+      res.status(400).json({ error: "Send an opening event or 1 to 30 seconds of reading time." });
+      return;
+    }
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id }, select: { id: true, visibility: true } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) { res.status(404).json({ error: "E-book not found" }); return; }
-      await (prisma as any).ebookProgress.upsert({
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) }, select: { id: true } });
+      if (!ebook) { res.status(404).json({ error: "E-book not found" }); return; }
+      await prisma.ebookProgress.upsert({
         where: { userId_ebookId: { userId: jwtUser.userId, ebookId: req.params.id } },
         create: {
-          userId: jwtUser.userId, ebookId: req.params.id, location: "", percent: 0,
-          totalReadingSeconds: seconds, openCount: 1, lastOpenedAt: new Date(),
+          userId: jwtUser.userId, ebookId: req.params.id, location: "", percent: null,
+          totalReadingSeconds: seconds, openCount: opened ? 1 : 0, lastOpenedAt: new Date(),
         },
         update: {
           ...(seconds > 0 && { totalReadingSeconds: { increment: seconds } }),
           ...(opened && { openCount: { increment: 1 } }),
-          ...((opened || seconds > 0) && { lastOpenedAt: new Date() }),
+          lastOpenedAt: new Date(),
         },
       });
       res.json({ success: true });
@@ -1404,30 +1380,34 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
 
   app.put("/api/ebooks/:id/progress", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const location = (req.body?.location ?? "").toString().slice(0, 2000);
-    const percentRaw = req.body?.percent;
-    const percent = percentRaw === null || percentRaw === undefined ? null : Math.max(0, Math.min(100, Number(percentRaw)));
-    if (!location) { res.status(400).json({ error: "location is required" }); return; }
+    const location = req.body?.location;
+    const percent = req.body?.percent ?? null;
+    if (typeof location !== "string" || !location.trim() || location.length > 2000) {
+      res.status(400).json({ error: "A valid reading location is required." });
+      return;
+    }
+    if (percent !== null && (!Number.isFinite(percent) || percent < 0 || percent > 100)) {
+      res.status(400).json({ error: "Progress must be between 0 and 100." });
+      return;
+    }
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id }, select: { id: true, visibility: true } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) { res.status(404).json({ error: "E-book not found" }); return; }
-      const existing = await (prisma as any).ebookProgress.findUnique({
-        where: { userId_ebookId: { userId: jwtUser.userId, ebookId: req.params.id } },
-      });
-      const furthestPercent = Number.isFinite(percent)
-        ? Math.max(Number(existing?.percent || 0), Number(percent))
-        : existing?.percent ?? null;
-      const completedAt = Number(furthestPercent || 0) >= 90 ? (existing?.completedAt || new Date()) : null;
-      const row = await (prisma as any).ebookProgress.upsert({
-        where: { userId_ebookId: { userId: jwtUser.userId, ebookId: req.params.id } },
-        update: { location, percent: furthestPercent, completedAt },
-        create: {
-          userId: jwtUser.userId, ebookId: req.params.id, location,
-          percent: Number.isFinite(percent) ? percent : 0,
-          completedAt: Number(percent || 0) >= 90 ? new Date() : null,
-        },
-      });
-      res.json({ location: row.location, percent: row.percent, updatedAt: row.updatedAt });
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) }, select: { id: true } });
+      if (!ebook) { res.status(404).json({ error: "E-book not found" }); return; }
+      const completed = (percent ?? 0) >= COMPLETION_PERCENT;
+      const [row] = await prisma.$queryRaw<{ location: string; percent: number | null; updatedAt: Date }[]>`
+        INSERT INTO "EbookProgress" AS current_progress
+          ("id", "userId", "ebookId", "location", "percent", "completedAt", "updatedAt", "openCount")
+        VALUES
+          (${crypto.randomUUID()}, ${jwtUser.userId}, ${req.params.id}, ${location}, ${percent}::float8,
+           CASE WHEN ${completed} THEN NOW() END, NOW(), 0)
+        ON CONFLICT ("userId", "ebookId") DO UPDATE SET
+          "location" = EXCLUDED."location",
+          "percent" = GREATEST(current_progress."percent", EXCLUDED."percent"),
+          "completedAt" = COALESCE(current_progress."completedAt", EXCLUDED."completedAt"),
+          "lastOpenedAt" = NOW(), "updatedAt" = NOW()
+        RETURNING "location", "percent", "updatedAt"
+      `;
+      res.json(row);
     } catch (err) {
       logger.error("Error saving reading progress:", err);
       res.status(500).json({ error: "Internal Server Error" });
@@ -1438,8 +1418,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
   app.get("/api/ebooks/:id/highlights", authMiddleware, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id }, select: { id: true, visibility: true } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) { res.status(404).json({ error: "E-book not found" }); return; }
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) }, select: { id: true } });
+      if (!ebook) { res.status(404).json({ error: "E-book not found" }); return; }
       const highlights = await (prisma as any).ebookHighlight.findMany({
         where: { ebookId: req.params.id, userId: jwtUser.userId },
         orderBy: { createdAt: "asc" },
@@ -1460,8 +1440,8 @@ export function registerElibraryRoutes(app: Express, ctx: ElibraryRoutesContext)
     if (!text) { res.status(400).json({ error: "text is required" }); return; }
     if (!cfi && !page) { res.status(400).json({ error: "cfi or page is required" }); return; }
     try {
-      const ebook = await prisma.ebook.findUnique({ where: { id: req.params.id }, select: { id: true, visibility: true } });
-      if (!ebook || !ebookVisibleTo(jwtUser.role, ebook.visibility)) { res.status(404).json({ error: "E-book not found" }); return; }
+      const ebook = await prisma.ebook.findFirst({ where: { id: req.params.id, ...visibleEbooks(jwtUser) }, select: { id: true } });
+      if (!ebook) { res.status(404).json({ error: "E-book not found" }); return; }
       const highlight = await (prisma as any).ebookHighlight.create({
         data: {
           ebookId: req.params.id, userId: jwtUser.userId, userName: jwtUser.email,

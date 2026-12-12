@@ -14,7 +14,6 @@ function value(block: string, property: string): string {
   assert.ok(result, `Missing ${property}`);
   const token = result.match(/^var\((--[a-z0-9-]+)\)$/)?.[1];
   if (!token) return result;
-  if (token.startsWith('--elib-')) return value(rule('.dark .elibrary-catalog-page'), token);
   return value(rule('.dark'), token);
 }
 function contrast(a: string, b: string) {
@@ -27,23 +26,15 @@ function contrast(a: string, b: string) {
   const l1 = luminance(a), l2 = luminance(b);
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
-test('E-Library dark search and staff panels keep paired readable surface/text colors', () => {
-  const panel = rule('.dark .elibrary-search-panel,\n.dark .elibrary-staff-rail');
-  assert.ok(contrast(value(panel, 'color'), value(panel, 'background')) >= 4.5);
-  const label = rule('.dark .elibrary-staff-rail > div:first-child span');
-  assert.ok(contrast(value(label, 'color'), value(panel, 'background')) >= 4.5);
-});
-test('E-Library dark search input and placeholder remain readable', () => {
-  const input = rule('.dark .elibrary-search-field input');
-  const bg = value(input, 'background');
-  assert.ok(contrast(value(input, 'color'), bg) >= 4.5);
-  assert.ok(contrast(value(rule('.dark .elibrary-search-field input::placeholder'), 'color'), bg) >= 4.5);
-});
-test('E-Library badges and primary staff actions do not put white text on light backgrounds', () => {
-  const badge = rule('.dark .elibrary-book-card__volume');
-  assert.ok(contrast(value(badge, 'color'), value(badge, 'background')) >= 4.5);
-  const primary = rule('.dark .elibrary-staff-rail__actions a.is-primary');
-  assert.ok(contrast(value(primary, 'color'), value(rule('.dark .elibrary-catalog-page'), '--elib-action')) >= 4.5);
-  const hover = rule('.dark .elibrary-genre-index button:hover em');
-  assert.ok(contrast(value(hover, 'color'), value(rule('.dark .elibrary-catalog-page'), '--elib-ink')) >= 4.5);
-});
+for (const theme of [':root', '.dark']) {
+  const tokens = rule(theme);
+  for (const [label, surface] of [
+    ['--foreground', '--card'], ['--muted-foreground', '--card'],
+    ['--muted-foreground', '--background'], ['--accent-foreground', '--accent'],
+    ['--primary-foreground', '--primary'], ['--primary', '--card'],
+  ]) {
+    test(`E-library ${theme} keeps ${label} readable on ${surface}`, () => {
+      assert.ok(contrast(value(tokens, label), value(tokens, surface)) >= 4.5);
+    });
+  }
+}

@@ -1,10 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router';
-import { Document, Page, pdfjs } from 'react-pdf';
-// Let Vite compile the pdf.js worker through its own pipeline. The `?worker`
-// import yields a Worker constructor that works in both dev and build, with the
-// correct module type and matching version (and stays same-origin for CSP).
-import PdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker';
+import { Document, Page } from 'react-pdf';
+import './pdfReader';
 import type { Book, Rendition } from 'epubjs';
 import 'react-pdf/dist/esm/Page/AnnotationLayer.css';
 import 'react-pdf/dist/esm/Page/TextLayer.css';
@@ -27,15 +24,13 @@ import { toast } from 'sonner';
 import { useUser } from '../../lib/permissions';
 import { ebookHomeworkPrefill } from '../../lib/ebookHomeworkPrefill';
 
-// A single shared module worker for the whole app (pdf.js reuses it safely).
-pdfjs.GlobalWorkerOptions.workerPort = new PdfjsWorker();
-
 interface EbookMeta {
   id: string;
   title: string;
   author?: string | null;
   format: string; // "PDF" | "EPUB" | "CBR" | "CBZ"
   downloadAllowed: boolean;
+  visibility?: string;
 }
 
 interface HighlightRow {
@@ -100,7 +95,7 @@ function ReaderPreviewPane({ title, count, onClose, children }: {
         <Button variant="ghost" size="icon" onClick={onClose} aria-label="Hide preview pane"><X className="h-4 w-4" /></Button>
       </div>
       {children}
-      <p className="hidden md:block border-t border-border px-3 py-2 text-[10px] text-muted-foreground">Scroll to read · Arrow keys to move</p>
+      <p className="hidden md:block border-t border-border px-3 py-2 text-xs text-muted-foreground">Scroll to read · Arrow keys to move</p>
     </aside>
   );
 }
@@ -179,13 +174,17 @@ function authHeaders(token: string | null, json = false) {
   return h;
 }
 
-async function fetchProgress(id: string, token: string | null): Promise<{ location: string; percent: number | null } | null> {
+async function fetchProgress(id: string, token: string | null): Promise<{ location: string; percent: number | null } | null | undefined> {
   try {
-    const res = await fetch(`/api/ebooks/${id}/progress`, { headers: authHeaders(token) });
-    if (!res.ok) return null;
+    const res = await fetchWithTimeout(`/api/ebooks/${id}/progress`, { headers: authHeaders(token) }, 12000);
+    if (!res.ok) throw new Error();
     return await res.json();
   } catch {
-    return null;
+    toast.error('Could not load your place. Reading positions will not be saved until you reopen this book.', {
+      id: 'reading-resume',
+      action: { label: 'Reload', onClick: () => window.location.reload() },
+    });
+    return undefined;
   }
 }
 
@@ -194,7 +193,10 @@ function saveProgress(id: string, token: string | null, location: string, percen
     method: 'PUT',
     headers: authHeaders(token, true),
     body: JSON.stringify({ location, percent }),
-  }).catch(() => {});
+    keepalive: true,
+  }).then(response => {
+    if (!response.ok) throw new Error();
+  }).catch(() => toast.error('Reading position could not be saved.', { id: 'reading-position' }));
 }
 
 async function fetchHighlights(id: string, token: string | null): Promise<HighlightRow[]> {
@@ -210,13 +212,101 @@ async function fetchHighlights(id: string, token: string | null): Promise<Highli
 // Debounces a callback without re-creating a new debounced function on every
 // render (so effects that depend on it don't keep resetting the timer).
 function useDebouncedCallback<T extends (...args: any[]) => void>(fn: T, delay: number) {
+  const timer = useRef<number | undefined>(undefined);
+  const pending = useRef<(() => void) | null>(null);
+  const flush = useCallback(() => {
+    window.clearTimeout(timer.current);
+    pending.current?.();
+    pending.current = null;
+  }, []);
+  useEffect(() => {
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, [flush]);
   const fnRef = useRef(fn);
   fnRef.current = fn;
-  const timer = useRef<number | undefined>(undefined);
   return useCallback((...args: Parameters<T>) => {
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => fnRef.current(...args), delay);
-  }, [delay]);
+    const save = fnRef.current;
+    pending.current = () => save(...args);
+    timer.current = window.setTimeout(flush, delay);
+  }, [delay, flush]);
+}
+
+function usePageProgress(id: string, token: string | null, page: number, total: number, layout: ReaderPageView, enabled: boolean) {
+  const save = useDebouncedCallback((start: number, percent: number) => {
+    saveProgress(id, token, String(start), percent);
+  }, 750);
+  useEffect(() => {
+    if (!enabled || total <= 0) return;
+    const end = layout === 'two' ? Math.min(total, page + 1) : page;
+    save(page, Math.round(end / total * 1000) / 10);
+  }, [enabled, page, layout, total, save]);
+}
+
+function useReadingTime(id: string, token: string | null, ready: boolean) {
+  const { user } = useUser();
+  const openedBook = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || !token || user?.role !== 'STUDENT') return;
+    let lastActivity = performance.now();
+    let lastCheck = lastActivity;
+    let active = document.visibilityState === 'visible' && document.hasFocus();
+    let remainder = 0;
+    const send = (seconds: number, opened = false) => {
+      fetch(`/api/ebooks/${id}/reading-time`, {
+        method: 'POST', headers: authHeaders(token, true),
+        body: JSON.stringify({ seconds, opened }), keepalive: true,
+      }).catch(() => {});
+    };
+    const tick = () => {
+      const now = performance.now();
+      if (active) remainder += Math.max(0, Math.min(now, lastActivity + 60000) - lastCheck);
+      lastCheck = now;
+      const seconds = Math.floor(remainder / 1000);
+      remainder %= 1000;
+      if (active && openedBook.current !== id) {
+        openedBook.current = id;
+        send(Math.min(30, seconds), true);
+      } else if (seconds) send(Math.min(30, seconds));
+    };
+    const focus = () => {
+      tick();
+      active = document.visibilityState === 'visible' && document.hasFocus();
+      if (active) {
+        lastActivity = performance.now();
+        tick();
+      }
+    };
+    const pause = () => { tick(); active = false; };
+    const markActive = () => {
+      if (!active && document.hasFocus() && document.visibilityState === 'visible') focus();
+      if (performance.now() - lastActivity > 60000) tick();
+      lastActivity = performance.now();
+    };
+    tick();
+    const events = ['pointerdown', 'keydown', 'wheel', 'touchstart', 'ebook-reader-activity'];
+    events.forEach(event => window.addEventListener(event, markActive, { passive: true }));
+    document.addEventListener('visibilitychange', focus);
+    window.addEventListener('focus', focus);
+    window.addEventListener('blur', pause);
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', focus);
+    const timer = window.setInterval(tick, 15000);
+    return () => {
+      pause();
+      window.clearInterval(timer);
+      events.forEach(event => window.removeEventListener(event, markActive));
+      document.removeEventListener('visibilitychange', focus);
+      window.removeEventListener('focus', focus);
+      window.removeEventListener('blur', pause);
+      window.removeEventListener('pagehide', pause);
+      window.removeEventListener('pageshow', focus);
+    };
+  }, [id, token, ready, user?.role]);
 }
 
 export default function EbookReader() {
@@ -226,7 +316,7 @@ export default function EbookReader() {
   const canMakeFlashcards = user?.role === 'ADMIN' || user?.role === 'TEACHER';
 
   const [meta, setMeta] = useState<EbookMeta | null>(null);
-  const [epubData, setEpubData] = useState<{ buffer: ArrayBuffer; savedLocation: string | null } | null>(null);
+  const [epubData, setEpubData] = useState<{ buffer: ArrayBuffer; savedLocation: string | null | undefined } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -235,36 +325,6 @@ export default function EbookReader() {
   const epubControlsTimer = useRef<number | undefined>(undefined);
 
   const token = useMemo(() => sessionStorage.getItem('auth_token'), []);
-
-  // Count active student reading time, not merely time with a tab left open.
-  // A heartbeat is sent only while the document is visible/focused and the
-  // student interacted with the reader during the previous minute.
-  useEffect(() => {
-    const reader = readerRef.current;
-    if (!id || !token || !meta || user?.role !== 'STUDENT' || !reader) return;
-    let lastActivity = Date.now();
-    const markActive = () => { lastActivity = Date.now(); };
-    const send = (seconds: number, opened = false) => fetch(`/api/ebooks/${id}/reading-time`, {
-      method: 'POST',
-      headers: authHeaders(token, true),
-      body: JSON.stringify({ seconds, opened }),
-      keepalive: true,
-    }).catch(() => {});
-    send(0, true);
-    const events: Array<keyof HTMLElementEventMap> = ['pointerdown', 'keydown', 'wheel', 'touchstart'];
-    events.forEach((event) => reader.addEventListener(event, markActive, { passive: true }));
-    window.addEventListener('ebook-reader-activity', markActive);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus() && Date.now() - lastActivity <= 60_000) {
-        send(15);
-      }
-    }, 15_000);
-    return () => {
-      window.clearInterval(timer);
-      events.forEach((event) => reader.removeEventListener(event, markActive));
-      window.removeEventListener('ebook-reader-activity', markActive);
-    };
-  }, [id, token, meta, user?.role]);
 
   // Full page (browser Fullscreen API) support for distraction-free reading.
   useEffect(() => {
@@ -385,7 +445,7 @@ export default function EbookReader() {
             fetchProgress(id, token),
             import('epubjs'),
           ]);
-          if (!cancelled) setEpubData({ buffer, savedLocation: progress?.location || null });
+          if (!cancelled) setEpubData({ buffer, savedLocation: progress === undefined ? undefined : progress?.location || null });
         }
       } catch (e: any) {
         if (!cancelled) {
@@ -450,9 +510,9 @@ export default function EbookReader() {
             <h1 className="font-semibold text-slate-900 dark:text-white truncate">
               {meta?.title || 'Loading…'}
             </h1>
-            {meta && <Badge variant="outline" className="text-[9px] uppercase tracking-widest font-bold shrink-0">{meta.format}</Badge>}
+            {meta && <Badge variant="outline" className="text-xs font-semibold shrink-0">{meta.format}</Badge>}
             {meta && !meta.downloadAllowed && (
-              <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-slate-400 shrink-0">
+              <span className="hidden sm:inline-flex items-center gap-1 text-xs text-muted-foreground shrink-0">
                 <Lock className="h-3 w-3" /> Read only
               </span>
             )}
@@ -464,7 +524,7 @@ export default function EbookReader() {
             <Download className="h-4 w-4 mr-2" /> Download
           </Button>
         )}
-        {canMakeFlashcards && meta && !isFullscreen && (
+        {canMakeFlashcards && meta && meta.visibility !== 'TEACHERS_ONLY' && !isFullscreen && (
           <Button
             variant="outline"
             size="sm"
@@ -498,11 +558,11 @@ export default function EbookReader() {
             </Button>
           </div>
         ) : meta && meta.format.toUpperCase() === 'EPUB' && epubData ? (
-          <EpubView id={meta.id} token={token} buffer={epubData.buffer} savedLocation={epubData.savedLocation} bookTitle={meta.title} canMakeFlashcards={canMakeFlashcards} isFullscreen={isFullscreen} onSelection={revealFullscreenControls} onContentClick={isFullscreen ? revealEpubControls : closeReaderMenus} />
+          <EpubView key={meta.id} id={meta.id} token={token} buffer={epubData.buffer} savedLocation={epubData.savedLocation} bookTitle={meta.title} canMakeFlashcards={canMakeFlashcards} isFullscreen={isFullscreen} onSelection={revealFullscreenControls} onContentClick={isFullscreen ? revealEpubControls : closeReaderMenus} />
         ) : meta && meta.format.toUpperCase() === 'PDF' ? (
-          <PdfView id={meta.id} token={token} bookTitle={meta.title} canMakeFlashcards={canMakeFlashcards} onSelection={revealFullscreenControls} />
+          <PdfView key={meta.id} id={meta.id} token={token} bookTitle={meta.title} canMakeFlashcards={canMakeFlashcards} onSelection={revealFullscreenControls} />
         ) : meta && ['CBR', 'CBZ'].includes(meta.format.toUpperCase()) ? (
-          <ComicView id={meta.id} token={token} format={meta.format.toUpperCase()} />
+          <ComicView key={meta.id} id={meta.id} token={token} format={meta.format.toUpperCase()} />
         ) : null}
       </div>
     </div>
@@ -653,7 +713,7 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
           <div className="space-y-4">
             {data.translations.length > 0 && (
               <div className="space-y-1.5 rounded-lg bg-accent-purple/5 border border-accent-purple/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-widest text-accent-purple">Myanmar</p>
+                <p className="text-xs font-semibold text-accent-purple">Myanmar</p>
                 {data.translations.map((t, i) => (
                   <p key={i} lang="my" className="text-sm text-slate-700 dark:text-slate-200">{t.definition}</p>
                 ))}
@@ -661,7 +721,7 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
             )}
             {data.monMatches.length > 0 && (
               <div className="space-y-2 rounded-lg bg-amber-500/5 border border-amber-500/10 p-3">
-                <p className="text-[10px] font-semibold uppercase tracking-widest text-amber-600 dark:text-amber-400">Mon</p>
+                <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">Mon</p>
                 {data.monMatches.slice(0, 3).map((m, i) => (
                   <div key={i}>
                     <span lang="mnw" className="text-sm font-medium text-slate-900 dark:text-white">{m.word}</span>
@@ -678,7 +738,7 @@ function DefinePopover({ word, onClose }: { word: string; onClose: () => void })
               <ol className="space-y-2.5 list-decimal list-inside marker:text-slate-400 marker:text-sm">
                 {data.entries.slice(0, 6).map((e, i) => (
                   <li key={i} className="text-sm text-slate-700 dark:text-slate-200">
-                    <span className="text-[10px] font-medium text-slate-400 mr-1">{e.posLabel}</span>
+                    <span className="text-xs font-medium text-slate-400 mr-1">{e.posLabel}</span>
                     {e.definition}
                     {e.examples[0] && <span className="block text-xs text-slate-500 italic mt-0.5 pl-4">"{e.examples[0]}"</span>}
                   </li>
@@ -718,7 +778,7 @@ function HighlightsDialog({ highlights, onJump, onDelete, onClose }: {
             {highlights.map((h) => (
               <div key={h.id} className="flex items-start gap-2 rounded-md border border-slate-200 dark:border-surface-raised p-3">
                 <button onClick={() => onJump(h)} className="flex-1 text-left text-sm text-slate-700 dark:text-slate-200 line-clamp-3 hover:underline">
-                  {h.page ? <span className="block mb-0.5 text-[10px] font-semibold text-slate-400">Page {h.page}</span> : null}
+                  {h.page ? <span className="block mb-0.5 text-xs font-semibold text-slate-400">Page {h.page}</span> : null}
                   “{h.text}”
                 </button>
                 <Button aria-label="Delete" size="icon" variant="ghost" className="h-7 w-7 text-red-600 shrink-0" onClick={() => onDelete(h)}>
@@ -786,7 +846,7 @@ function SearchDialog({ onSearch, onSelect, onClose }: {
                   onClick={() => onSelect(r)}
                   className="w-full text-left rounded-md p-2 hover:bg-slate-100 dark:hover:bg-surface-raised transition-colors"
                 >
-                  <p className="text-[10px] font-semibold text-primary uppercase tracking-wide">{r.label}</p>
+                  <p className="text-xs font-semibold text-primary uppercase tracking-wide">{r.label}</p>
                   <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">{r.excerpt}</p>
                 </button>
               ))}
@@ -994,6 +1054,8 @@ function ComicView({ id, token, format }: { id: string; token: string | null; fo
   const [error, setError] = useState<string | null>(null);
   const [progressLoaded, setProgressLoaded] = useState(false);
 
+  useReadingTime(id, token, pageCount > 0 && !loading && !error);
+
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
@@ -1013,7 +1075,7 @@ function ComicView({ id, token, format }: { id: string; token: string | null; fo
         setPageCount(manifest.pageCount);
         const savedPage = Number.parseInt(progress?.location || '', 10);
         setPage(Number.isFinite(savedPage) ? Math.min(Math.max(1, savedPage), manifest.pageCount) : 1);
-        setProgressLoaded(true);
+        setProgressLoaded(progress !== undefined);
       })
       .catch((err: any) => { if (!cancelled) setError(err.message || `Could not open this ${format} file.`); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -1028,14 +1090,9 @@ function ComicView({ id, token, format }: { id: string; token: string | null; fo
     observer.observe(el);
     measure();
     return () => observer.disconnect();
-  }, []);
+  }, [loading, error]);
 
-  const debouncedSave = useDebouncedCallback((current: number, total: number) => {
-    saveProgress(id, token, String(current), total > 0 ? Math.round((current / total) * 1000) / 10 : null);
-  }, 700);
-  useEffect(() => {
-    if (progressLoaded && pageCount > 0) debouncedSave(page, pageCount);
-  }, [debouncedSave, page, pageCount, progressLoaded]);
+  usePageProgress(id, token, page, pageCount, pageView, progressLoaded);
 
   const pageStep = pageView === 'two' ? 2 : 1;
   const go = useCallback((delta: number) => {
@@ -1195,6 +1252,8 @@ function PdfView({ id, token, bookTitle, canMakeFlashcards, onSelection }: {
     });
   }, [numPages]);
 
+  useReadingTime(id, token, numPages > 0 && !err);
+
   useEffect(() => {
     setNumPages(0);
     setPage(1);
@@ -1213,7 +1272,7 @@ function PdfView({ id, token, bookTitle, canMakeFlashcards, onSelection }: {
       if (cancelled) return;
       const pg = p?.location ? parseInt(p.location, 10) : NaN;
       if (Number.isFinite(pg) && pg >= 1) setPendingPage(pg);
-      setProgressLoaded(true);
+      setProgressLoaded(p !== undefined);
     })();
     return () => { cancelled = true; };
   }, [id, token]);
@@ -1227,13 +1286,7 @@ function PdfView({ id, token, bookTitle, canMakeFlashcards, onSelection }: {
 
   // Persist reading position, but only once the saved position has already
   // been applied (otherwise the very first render at page 1 would clobber it).
-  const debouncedSave = useDebouncedCallback((pg: number, total: number) => {
-    saveProgress(id, token, String(pg), total > 0 ? Math.round((pg / total) * 1000) / 10 : null);
-  }, 800);
-  useEffect(() => {
-    if (!progressLoaded || pendingPage || numPages <= 0) return;
-    debouncedSave(page, numPages);
-  }, [page, numPages, progressLoaded, pendingPage, debouncedSave]);
+  usePageProgress(id, token, page, numPages, pageView, progressLoaded && !pendingPage && !err);
 
   useEffect(() => {
     fetchHighlights(id, token).then(setHighlights);
@@ -1364,7 +1417,8 @@ function PdfView({ id, token, bookTitle, canMakeFlashcards, onSelection }: {
 
   const deleteHighlight = async (h: HighlightRow) => {
     try {
-      await fetch(`/api/ebooks/highlights/${h.id}`, { method: 'DELETE', headers: authHeaders(token) });
+      const response = await fetch(`/api/ebooks/highlights/${h.id}`, { method: 'DELETE', headers: authHeaders(token) });
+      if (!response.ok) throw new Error();
       setHighlights((prev) => prev.filter((x) => x.id !== h.id));
     } catch {
       toast.error('Could not delete highlight.');
@@ -1736,7 +1790,7 @@ function EpubChapterPreview({ book, chapter, index, root, active, onSelect }: {
 }
 
 function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcards, isFullscreen, onSelection, onContentClick }: {
-  id: string; token: string | null; buffer: ArrayBuffer; savedLocation: string | null; bookTitle: string; canMakeFlashcards: boolean;
+  id: string; token: string | null; buffer: ArrayBuffer; savedLocation: string | null | undefined; bookTitle: string; canMakeFlashcards: boolean;
   isFullscreen: boolean; onSelection: () => void; onContentClick?: () => void;
 }) {
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -1814,6 +1868,8 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
     gesture.lastTurn = now;
   };
 
+  useReadingTime(id, token, ready && !err);
+
   useEffect(() => {
     const viewer = viewerRef.current;
     if (!viewer) return;
@@ -1849,7 +1905,7 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
   }, [currentHref, toc]);
 
   const debouncedSaveProgress = useDebouncedCallback((cfi: string, percent: number | null) => {
-    saveProgress(id, token, cfi, percent);
+    if (savedLocation !== undefined) saveProgress(id, token, cfi, percent);
   }, 800);
 
   const applyHighlight = useCallback((h: HighlightRow) => {
@@ -1940,6 +1996,7 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
           contentCleanups.add(cleanup);
         });
         rendition.on('relocated', (loc: any) => {
+          if (destroyed) return;
           const href = loc?.start?.href || '';
           setCurrentHref(href);
           setAtStart(Boolean(loc?.atStart));
@@ -1954,7 +2011,7 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
             if (percent === null && Number.isFinite(Number(loc?.start?.percentage))) {
               percent = Math.round(Number(loc.start.percentage) * 1000) / 10;
             }
-            debouncedSaveProgress(loc.start.cfi, percent);
+            debouncedSaveProgress(loc.start.cfi, loc.atEnd && rendition.settings.flow === 'paginated' ? 100 : percent);
           }
         });
         rendition.on('selected', (cfiRange: string, contents: any) => {
@@ -1985,7 +2042,7 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
             const cfi = location?.start?.cfi;
             if (!cfi) return;
             const percentage = Number((book.locations as any).percentageFromCfi(cfi));
-            if (Number.isFinite(percentage)) debouncedSaveProgress(cfi, Math.round(percentage * 1000) / 10);
+            if (Number.isFinite(percentage)) debouncedSaveProgress(cfi, location.atEnd && rendition.settings.flow === 'paginated' ? 100 : Math.round(percentage * 1000) / 10);
           }).catch(() => {});
         };
         if (typeof window.requestIdleCallback === 'function') {
@@ -2059,13 +2116,18 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
   // width consumes the whole reader width. Both retain the selected spread.
   useEffect(() => {
     const el = viewerRef.current;
-    if (!el) return;
+    if (!el || !ready) return;
+    let width = el.clientWidth;
+    let height = el.clientHeight;
     const ro = new ResizeObserver(() => {
-      try { rendRef.current?.resize(el.clientWidth, el.clientHeight); } catch { /* not ready yet */ }
+      if (!el.clientWidth || !el.clientHeight || (width === el.clientWidth && height === el.clientHeight)) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
+      rendRef.current?.resize(width, height);
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ready, fitMode, pageView]);
+  }, [ready]);
 
   const clearSelection = () => {
     try { selection?.contents?.window?.getSelection?.()?.removeAllRanges(); } catch { /* noop */ }
@@ -2094,7 +2156,8 @@ function EpubView({ id, token, buffer, savedLocation, bookTitle, canMakeFlashcar
 
   const deleteHighlight = async (h: HighlightRow) => {
     try {
-      await fetch(`/api/ebooks/highlights/${h.id}`, { method: 'DELETE', headers: authHeaders(token) });
+      const response = await fetch(`/api/ebooks/highlights/${h.id}`, { method: 'DELETE', headers: authHeaders(token) });
+      if (!response.ok) throw new Error();
       setHighlights((prev) => prev.filter((x) => x.id !== h.id));
       if (h.cfi) {
         try { rendRef.current?.annotations.remove(h.cfi, 'highlight'); } catch { /* noop */ }

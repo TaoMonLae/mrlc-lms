@@ -35,10 +35,12 @@ async function epubFixture() {
 
 async function fixture(page: Page, format: 'PDF' | 'EPUB', savedPage = '1', options?: {
   contentDelayMs?: number;
+  student?: boolean;
+  failedProgress?: boolean;
   contentGate?: Promise<void>;
   requestEvents?: string[];
 }) {
-  const user = { id: 'reader-teacher', role: 'TEACHER', firstName: 'Teacher', lastName: 'Reader', name: 'Teacher Reader', isActive: true, cursorEffect: 'NONE' };
+  const user = { id: 'reader-teacher', role: options?.student ? 'STUDENT' : 'TEACHER', firstName: 'Teacher', lastName: 'Reader', name: 'Teacher Reader', isActive: true, cursorEffect: 'NONE' };
   const body = format === 'PDF' ? await pdfFixture() : await epubFixture();
   const writes: { location: string; percent: number }[] = [];
   await page.addInitScript(({ user, release }) => {
@@ -49,6 +51,11 @@ async function fixture(page: Page, format: 'PDF' | 'EPUB', savedPage = '1', opti
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/auth/me') return route.fulfill({ json: { user } });
+    if (path.endsWith('/reading-time')) {
+      const body = route.request().postDataJSON();
+      options?.requestEvents?.push(body.opened ? 'opened' : 'seconds:' + body.seconds);
+      return route.fulfill({ json: { success: true } });
+    }
     if (path.endsWith('/stream')) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' });
     if (path === '/api/ebooks/reader-fixture/content') {
       expect(route.request().headers().authorization).toBe('Bearer reader-test');
@@ -60,6 +67,7 @@ async function fixture(page: Page, format: 'PDF' | 'EPUB', savedPage = '1', opti
     }
     if (path === '/api/ebooks/reader-fixture/progress') {
       options?.requestEvents?.push('progress');
+      if (options?.failedProgress && route.request().method()==='GET') return route.fulfill({status:503,json:{error:'Offline'}});
       if (route.request().method() === 'PUT') writes.push(route.request().postDataJSON());
       return route.fulfill({ json: { location: format === 'PDF' ? savedPage : '', percent: null } });
     }
@@ -157,7 +165,7 @@ test('PDF fullscreen scroll and search keyboard stay independent', async ({ page
 });
 
 test('PDF two-page layout scrolls and keyboard navigation follows spreads', async ({ page }, info) => {
-  await fixture(page, 'PDF');
+  const writes = await fixture(page, 'PDF');
   const area = page.getByLabel('PDF reading area');
   await expect(area.locator('.react-pdf__Page__canvas').first()).toBeVisible();
   const menu = page.locator('[data-reader-menu]');
@@ -169,6 +177,7 @@ test('PDF two-page layout scrolls and keyboard navigation follows spreads', asyn
   await area.focus();
   await page.keyboard.press('ArrowRight');
   await expect(page.getByText('Pages 3–4 / 40', { exact: true })).toBeVisible();
+  await expect.poll(() => writes.at(-1)).toMatchObject({ location: '3', percent: 10 });
   const row = area.locator('[data-pdf-page="3"]').locator('..');
   await expect(row.locator('[data-pdf-page]')).toHaveCount(2);
   const before = await area.evaluate(el => el.scrollTop);
@@ -290,4 +299,25 @@ test('EPUB fullscreen scroll reaches other chapters and previews stay usable', a
   await page.getByRole('button', { name: 'Toggle preview pane' }).click();
   await expect(pane).toBeVisible();
   await page.locator('.elibrary-reader-shell').screenshot({ path: info.outputPath('epub-fullscreen-previews.png') });
+});
+
+test('student EPUB time starts once after display and flushes short reading sessions', async ({page}) => {
+  const events: string[] = [];
+  await fixture(page, 'EPUB', '1', { contentDelayMs: 300, requestEvents: events, student: true });
+  await expect.poll(() => events.includes('opened')).toBe(true);
+  expect(events.indexOf('opened')).toBeGreaterThan(events.indexOf('content-finished'));
+  const start = Date.now();
+  await expect.poll(() => Date.now()-start).toBeGreaterThan(1100);
+  await page.getByRole('button', { name:'Back to library' }).click();
+  await expect.poll(() => events.filter(event => event.startsWith('seconds:')).length).toBeGreaterThan(0);
+  expect(events.filter(event=>event==='opened')).toHaveLength(1);
+});
+
+test('a failed position lookup never overwrites a PDF bookmark on exit', async ({ page }) => {
+  const writes = await fixture(page, 'PDF', '4', { failedProgress: true });
+  await expect(page.getByText(/Could not load your place/)).toBeVisible();
+  await expect(page.getByText('Page 1 / 40', {exact:true})).toBeVisible();
+  await page.getByRole('button', { name:'Back to library' }).click();
+  await expect(page).toHaveURL(/\/elibrary$/);
+  expect(writes).toEqual([]);
 });

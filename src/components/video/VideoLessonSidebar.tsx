@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { format } from 'date-fns';
+import { lessonDate, lessonDueDate } from '../../lib/video/catalog';
 import { AlertTriangle, BookOpen, Calendar, Clock, ExternalLink, MessageCircle, StickyNote } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -148,8 +148,8 @@ export function VideoLessonSidebar({ video, canManage, userId, seek, currentTime
 
     <div id="lesson-about-panel" role="tabpanel" aria-labelledby="lesson-about-tab" hidden={tab !== 'about'} className="space-y-5 p-4 sm:p-5">
       <div><h2 className="text-base font-semibold">About this lesson</h2><p className="mt-2 whitespace-pre-line text-sm leading-6 text-muted-foreground">{video.description || 'No description has been added for this lesson.'}</p></div>
-      <div className="space-y-2 border-t border-border pt-4 text-sm text-muted-foreground"><p>By {video.uploadedByName}</p><p className="flex items-center gap-2"><Calendar className="size-4" aria-hidden="true" />{format(new Date(video.createdAt), 'dd MMM yyyy')}</p>{video.duration && <p className="flex items-center gap-2"><Clock className="size-4" aria-hidden="true" />{formatDurationVerbose(video.duration)}</p>}</div>
-      <div className="flex flex-wrap gap-2">{video.isRequired && <Badge variant="outline"><AlertTriangle className="mr-1 size-3" />Required{video.dueDate ? ` · due ${format(new Date(video.dueDate), 'dd MMM')}` : ''}</Badge>}{video.subjectName && <Badge variant="secondary">{video.subjectName}</Badge>}{video.className && <Badge variant="outline"><BookOpen className="mr-1 size-3" />{video.className}</Badge>}{video.visibility === 'TEACHERS_ONLY' && <Badge variant="outline">Teachers only</Badge>}{video.status === 'DRAFT' && <Badge variant="outline">Draft</Badge>}</div>
+      <div className="space-y-2 border-t border-border pt-4 text-sm text-muted-foreground"><p>By {video.uploadedByName}</p><p className="flex items-center gap-2"><Calendar className="size-4" aria-hidden="true" />{lessonDate(video.createdAt)}</p>{video.duration && <p className="flex items-center gap-2"><Clock className="size-4" aria-hidden="true" />{formatDurationVerbose(video.duration)}</p>}</div>
+      <div className="flex flex-wrap gap-2">{video.isRequired && <Badge variant="outline"><AlertTriangle className="mr-1 size-3" />Required{video.dueDate ? ` · ${lessonDueDate(video.dueDate)}` : ''}</Badge>}{video.subjectName && <Badge variant="secondary">{video.subjectName}</Badge>}{video.className && <Badge variant="outline"><BookOpen className="mr-1 size-3" />{video.className}</Badge>}{video.visibility === 'TEACHERS_ONLY' && <Badge variant="outline">Teachers only</Badge>}{video.status === 'DRAFT' && <Badge variant="outline">Draft</Badge>}</div>
       {originalUrl && <div className="border-t border-border pt-4"><a href={originalUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-academic-teal hover:underline"><ExternalLink className="size-4" />Open original video</a>{embedUrl && <p className="mt-2 text-xs leading-5 text-muted-foreground">{isYouTube ? 'Your playback position is saved in MRLC.' : 'This provider does not support automatic progress tracking.'} Watching outside MRLC is not tracked.</p>}</div>}
     </div>
   </aside>;

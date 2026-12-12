@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { signSessionToken } from './sessionToken';
+import { schoolDateKey } from '../../shared/schoolTime';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 const url = process.env.VIDEO_TEST_DATABASE_URL;
@@ -26,6 +27,23 @@ test('video learning permissions, privacy, completion and integration', { skip: 
     for (const classId of classes) exams.push((await db.exam.create({ data: { title: 'Learning Quiz', type: 'QUIZ', status: 'PUBLISHED', date: new Date(), classId, subjectId, passMark: 6, totalMarks: 10 } })).id);
     homeworkId = (await db.homework.create({ data: { title: 'Learning Homework', classId: classes[0], teacherId, dueDate: new Date(Date.now() + 86400000) } })).id;
     const path = `/api/videos/${videos[0]}`;
+    await t.test('catalog, lesson details and editing agree on audience, labels and school deadlines', async () => {
+      const today = schoolDateKey();
+      await ok(await request(1, 'TEACHER', path, 'PUT', { subjectId, isRequired: true, dueDate: today }));
+      const catalog = await ok(await request(2, 'STUDENT', '/api/videos'));
+      const published = catalog.find(row => row.id === videos[0]);
+      assert.equal(published.className, 'Learning A');
+      assert.equal(published.subjectName, 'Learning Test');
+      assert.equal(catalog.some(row => row.id === videos[1]), false);
+      assert.deepEqual(await ok(await request(2, 'STUDENT', path)), published);
+      assert.equal((await request(2, 'STUDENT', `/api/videos/${videos[1]}`)).status, 404);
+      assert.equal((await ok(await request(1, 'TEACHER', path + '/analytics'))).overdue, false);
+      for (const invalid of [{ status: 'INVALID' }, { visibility: 'INVALID' }, { duration: -1 }, { dueDate: 'bad' }]) {
+        assert.equal((await request(1, 'TEACHER', path, 'PUT', invalid)).status, 400);
+      }
+      const optional = await ok(await request(1, 'TEACHER', path, 'PUT', { isRequired: false }));
+      assert.equal(optional.dueDate, null);
+    });
     const config = { examId: exams[0], homeworkId, requireQuiz: true, chapters: [{ title: 'Introduction', seconds: 0 }, { title: 'Safety', seconds: 90 }] };
     await t.test('only authorized managers attach valid same-class resources', async () => {
       await ok(await request(1, 'TEACHER', `${path}/learning`, 'PUT', config));
@@ -100,7 +118,7 @@ test('video learning permissions, privacy, completion and integration', { skip: 
       assert.equal((await ok(await request(1, 'TEACHER', `${path}/learning/reminders`, 'POST', { target: 'homework' }))).sent, 0);
       await db.notificationPreference.update({ where: { userId: users[3] }, data: { classNotifications: true, emailEnabled: true } });
       assert.equal((await ok(await request(1, 'TEACHER', `${path}/learning/reminders`, 'POST', { target: 'homework' }))).sent, 1);
-      assert.equal(await db.emailOutbox.count({ where: { userId: users[3], subject: 'Video lesson reminder' } }), 1);
+      assert.equal(await db.emailOutbox.count({ where: { userId: users[3], subject: 'MRLC LMS | Video lesson reminder' } }), 1);
       assert.equal((await ok(await request(1, 'TEACHER', `${path}/learning/reminders`, 'POST', { target: 'homework' }))).sent, 0);
       assert.equal(await db.notification.count({ where: { userId: users[2], type: 'VIDEO_LESSON' } }), 0);
       assert.equal(await db.notification.count({ where: { userId: users[3], type: 'VIDEO_LESSON' } }), 1);
