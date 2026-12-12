@@ -1,6 +1,7 @@
 /** Pure Family Portal rules: dates, adult-learner access and overview shaping. No database access. */
 
 import { schoolDateKey } from "../shared/schoolTime";
+import { reportDates } from "../shared/schoolReports";
 import { examAttemptTotal, isExamScoreVisible } from "../shared/examResults";
 export { isResultReleased } from "../shared/examResults";
 
@@ -10,8 +11,6 @@ export type AccessBasis = "MINOR" | "AGE_UNKNOWN" | "ADULT_CONSENT" | "ADULT_NO_
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const ADULT_AGE = 18;
 export const ALL_SCOPES: Scope[] = ["LEARNING", "ATTENDANCE", "FEES"];
-
-const HOUR_MS = 60 * 60 * 1000;
 
 // ── Dates ────────────────────────────────────────────────────────────────
 
@@ -32,14 +31,11 @@ export const shortDate = (date: Date) => new Intl.DateTimeFormat("en-MY", { time
 export const dateRangeLabel = (start: Date, end: Date) =>
   start.getTime() === end.getTime() ? shortDate(start) : `${shortDate(start)} to ${shortDate(end)}`;
 
-/**
- * Attendance rows are stored at varying times around local midnight, so a UTC
- * calendar day is widened by 12h before and 12h after to catch every row for it.
- */
-export const attendanceWindow = (start: Date, end: Date = start) => ({
-  gte: new Date(start.getTime() - 12 * HOUR_MS),
-  lt: new Date(end.getTime() + 36 * HOUR_MS),
-});
+export function attendanceWindow(start: Date, end: Date = start) {
+  const range = reportDates(undefined, start.toISOString().slice(0, 10), end.toISOString().slice(0, 10));
+  if (!range?.gte || !range.lt) throw new Error("Invalid absence dates");
+  return range;
+}
 
 export const absenceTypeLabel: Record<string, string> = {
   ILLNESS: "illness", MEDICAL: "medical appointment", FAMILY: "family matter", TRAVEL: "travel", HOME_VISIT: "home visit", OTHER: "other reason",

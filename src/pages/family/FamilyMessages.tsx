@@ -4,7 +4,7 @@ import { apiGet, apiSend } from "@/src/lib/api";
 import { type FamilyMessage, Panel, ViewHeading, dateLabel, labelOf, messageTopics, primaryButton, fieldClass } from "./familyShared";
 
 type Alerts = { emailEnabled: boolean; email: string | null };
-type Props = { studentId: string; studentName: string; topic: string; setTopic: (topic: string) => void; onRead: () => void; alerts: Alerts | null; onAlertsChange: (alerts: Alerts) => void };
+type Props = { studentId: string; studentName: string; topic: string; setTopic: (topic: string) => void; onRead: (remaining: number) => void; alerts: Alerts | null; onAlertsChange: (alerts: Alerts) => void };
 
 export default function FamilyMessages({ studentId, studentName, topic, setTopic, onRead, alerts, onAlertsChange }: Props) {
   const [alertSaving, setAlertSaving] = useState(false);
@@ -33,9 +33,14 @@ export default function FamilyMessages({ studentId, studentName, topic, setTopic
     setLoading(true);
     apiGet<FamilyMessage[]>(`/api/family/messages?studentId=${encodeURIComponent(studentId)}`, { signal: controller.signal, timeoutMs: 20000 })
       .then((data) => {
+        if (controller.signal.aborted) return;
         setMessages(data); setLoadError("");
-        if (data.some((message) => message.status === "ANSWERED" && !message.guardianReadAt)) {
-          apiSend("/api/family/messages/read", "POST", { studentId }).then(onRead).catch(() => undefined);
+        const replies = data.filter(message => message.status === "ANSWERED" && !message.guardianReadAt)
+          .map(({ id, repliedAt }) => ({ id, repliedAt }));
+        if (replies.length) {
+          apiSend<{ remaining: number }>("/api/family/messages/read", "POST", { studentId, replies })
+            .then(({ remaining }) => onRead(remaining))
+            .catch(() => undefined);
         }
       })
       .catch((reason) => { if (!controller.signal.aborted) setLoadError(reason.message || "Unable to load messages"); })
@@ -45,7 +50,7 @@ export default function FamilyMessages({ studentId, studentName, topic, setTopic
 
   const send = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (body.trim().length < 5) return;
+    if (sending || body.trim().length < 5) return;
     setSending(true); setError(""); setSent("");
     try {
       await apiSend("/api/family/messages", "POST", { studentId, topic, body: body.trim() });
@@ -63,7 +68,7 @@ export default function FamilyMessages({ studentId, studentName, topic, setTopic
       <div className="flex flex-col gap-6 self-start">
       <Panel title="New message" id="new-message-title">
         <form onSubmit={send} className="px-5 pb-6 pt-4 sm:px-6">
-          <fieldset>
+          <fieldset disabled={sending}>
             <legend className="text-sm font-semibold text-foreground">Topic</legend>
             <div className="mt-2 flex flex-wrap gap-2">
               {messageTopics.map((item) => <label key={item.key} className={`inline-flex min-h-10 cursor-pointer items-center rounded-md border px-3 text-sm transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${topic === item.key ? "border-primary bg-accent font-semibold text-accent-foreground" : "border-border text-foreground hover:bg-muted"}`}>
@@ -72,7 +77,7 @@ export default function FamilyMessages({ studentId, studentName, topic, setTopic
             </div>
           </fieldset>
           <label className="mt-5 block text-sm font-semibold text-foreground">Your message
-            <textarea value={body} onChange={(event) => setBody(event.target.value)} maxLength={2000} rows={6} className={`${fieldClass} py-2.5 font-normal`} placeholder="What would you like the school to know? You can write in English, Burmese or Mon." />
+            <textarea value={body} disabled={sending} onChange={(event) => setBody(event.target.value)} maxLength={2000} rows={6} className={`${fieldClass} py-2.5 font-normal`} placeholder="What would you like the school to know? You can write in English, Burmese or Mon." />
           </label>
           <p className="mt-1.5 text-right text-xs tabular-nums text-muted-foreground">{body.length} / 2000</p>
           <button type="submit" disabled={sending || body.trim().length < 5} className={`${primaryButton} mt-3 w-full sm:w-auto`}><Send className="size-4" aria-hidden="true" />{sending ? "Sending…" : "Send to MRLC"}</button>
@@ -106,7 +111,7 @@ export default function FamilyMessages({ studentId, studentName, topic, setTopic
           : messages.length ? <ul className="divide-y divide-border">
             {messages.map((message) => {
               const fresh = message.status === "ANSWERED" && !message.guardianReadAt;
-              return <li key={message.id} className="px-5 py-5 sm:px-6">
+              return <li key={message.id} className="px-5 py-5 [overflow-wrap:anywhere] sm:px-6">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <p className="text-sm font-semibold text-foreground">{labelOf(messageTopics, message.topic)}</p>
                   <p className="text-xs text-muted-foreground">{dateLabel(message.createdAt, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}</p>

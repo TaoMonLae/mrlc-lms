@@ -8,6 +8,8 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { apiGet, apiSend } from '../../lib/api';
 import { PLACEMENT_BAND_LABELS, type PlacementBand } from '../../../shared/placementTest';
+import { useAuth } from '../../providers/AuthProvider';
+import { placementDate as when } from './placementShared';
 import { StudentQuestionPreview, readLocalDraft, useUnsavedGuard, writeLocalDraft, type LocalDraft } from './placementEditing';
 
 interface BankQuestion { id: string; band: PlacementBand; skill: string; passageId: string | null; prompt: string; options: string[]; answer: number; active: boolean }
@@ -16,13 +18,17 @@ interface FormDetail { form: { id: string; name: string }; questions: BankQuesti
 interface Draft { title: string; text: string }
 
 const same = (a: Draft | null, b: Draft | null) => JSON.stringify(a) === JSON.stringify(b);
-const when = (value: string) => new Date(value).toLocaleString('en-MY', { dateStyle: 'medium', timeStyle: 'short' });
 const paragraphs = (text: string) => text.split(/\n\s*\n/).map(p => p.replace(/\s*\n\s*/g, ' ').trim()).filter(Boolean);
 
 export default function PlacementPassageEditor() {
   const { formId = '', passageId = 'new' } = useParams();
+  const { user } = useAuth();
+  const storageKey = `mrlc-placement-passage:${user?.id}:${formId}:${passageId}`;
+  return <Editor key={storageKey} formId={formId} passageId={passageId} storageKey={storageKey} />;
+}
+
+function Editor({ formId, passageId, storageKey }: { formId: string; passageId: string; storageKey: string }) {
   const isNew = passageId === 'new';
-  const storageKey = `mrlc-placement-passage:${formId}:${passageId}`;
   const [detail, setDetail] = useState<FormDetail | null>(null);
   const [original, setOriginal] = useState<BankPassage | null>(null);
   const [initial, setInitial] = useState<Draft | null>(null);
@@ -53,17 +59,17 @@ export default function PlacementPassageEditor() {
     setOriginal(passage);
     setInitial(base);
     setDraft(base);
-    const saved = readLocalDraft<Draft>(storageKey);
+    const saved = data.canEdit ? readLocalDraft<Draft>(storageKey) : null;
     setRestore(saved && !same(saved.value, base) ? saved : null);
   }, [formId, passageId, isNew, storageKey]);
 
   useEffect(() => { load().catch(err => setLoadError(err.message || 'This passage could not load')); }, [load]);
 
   useEffect(() => {
-    if (!draft || !initial || restore) return;
+    if (!detail?.canEdit || !draft || !initial || restore) return;
     if (dirty) writeLocalDraft<Draft>(storageKey, { value: draft, savedAt: new Date().toISOString(), baseUpdatedAt: original?.updatedAt ?? null });
     else writeLocalDraft(storageKey, null);
-  }, [draft, initial, dirty, restore, storageKey, original]);
+  }, [detail, draft, initial, dirty, restore, storageKey, original]);
 
   const body = useMemo(() => paragraphs(draft?.text ?? ''), [draft]);
   const errors = useMemo(() => {
@@ -77,7 +83,7 @@ export default function PlacementPassageEditor() {
 
   const save = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!draft || saving) return;
+    if (!draft || !canEdit || saving) return;
     if (Object.keys(errors).length) {
       setShowErrors(true);
       requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
@@ -97,7 +103,7 @@ export default function PlacementPassageEditor() {
     } finally {
       setSaving(false);
     }
-  }, [draft, saving, errors, body, original, formId, storageKey, leave, backTo]);
+  }, [draft, canEdit, saving, errors, body, original, formId, storageKey, leave, backTo]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -125,7 +131,7 @@ export default function PlacementPassageEditor() {
 
     {restore && <div role="status" className="mt-5 flex flex-col gap-3 rounded-sm border border-primary/40 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
       <p className="flex items-start gap-2 text-sm"><History className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" /><span>You have unsaved changes to this passage from {when(restore.savedAt)}.{original && restore.baseUpdatedAt && restore.baseUpdatedAt !== original.updatedAt ? ' The passage was saved by someone since then, so check their version before you restore yours.' : ''}</span></p>
-      <div className="flex shrink-0 gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => { writeLocalDraft(storageKey, null); setRestore(null); }}>Discard them</Button>
         <Button type="button" onClick={() => { setDraft(restore.value); setRestore(null); }}><RotateCcw className="mr-2 h-4 w-4" />Restore my changes</Button>
       </div>
@@ -134,14 +140,14 @@ export default function PlacementPassageEditor() {
     {!canEdit && <p className="mt-5 flex items-center gap-2 rounded-sm border border-border bg-card px-4 py-3 text-sm text-muted-foreground"><Lock className="h-4 w-4" aria-hidden="true" />You can view this passage. Teachers and administrators can edit it.</p>}
 
     <div className="mt-6 grid gap-6 pb-28 lg:grid-cols-[minmax(0,1fr)_minmax(340px,480px)]">
-      <section aria-labelledby="passage-title" className="space-y-5 self-start rounded-sm border border-border bg-card p-5 shadow-sm">
+      <section aria-labelledby="passage-title" className="space-y-5 self-start rounded-sm border border-border bg-card p-5">
         <h2 id="passage-title" className="sr-only">Passage</h2>
         <label className="block text-sm font-medium">Title
-          <Input value={draft.title} disabled={!canEdit} maxLength={160} aria-invalid={invalid('title')} aria-describedby={invalid('title') ? 'title-error' : undefined} onChange={event => setDraft({ ...draft, title: event.target.value })} className="mt-1.5 aria-invalid:border-destructive" />
+          <Input value={draft.title} disabled={!canEdit || saving} maxLength={160} aria-invalid={invalid('title')} aria-describedby={invalid('title') ? 'title-error' : undefined} onChange={event => setDraft({ ...draft, title: event.target.value })} className="mt-1.5 aria-invalid:border-destructive" />
           {invalid('title') && <span id="title-error" className="mt-1 block text-xs font-medium text-destructive">{errors.title}</span>}
         </label>
         <label className="block text-sm font-medium">Text
-          <Textarea value={draft.text} disabled={!canEdit} rows={18} aria-invalid={invalid('text')} aria-describedby={invalid('text') ? 'text-error' : 'text-hint'} onChange={event => setDraft({ ...draft, text: event.target.value })} className="mt-1.5 leading-relaxed aria-invalid:border-destructive" />
+          <Textarea value={draft.text} disabled={!canEdit || saving} rows={18} aria-invalid={invalid('text')} aria-describedby={invalid('text') ? 'text-error' : 'text-hint'} onChange={event => setDraft({ ...draft, text: event.target.value })} className="mt-1.5 leading-relaxed aria-invalid:border-destructive" />
           {invalid('text') ? <span id="text-error" className="mt-1 block text-xs font-medium text-destructive">{errors.text}</span> : <span id="text-hint" className="mt-1 block text-xs font-normal text-muted-foreground">Leave an empty line between paragraphs. {body.length} paragraph{body.length === 1 ? '' : 's'}.</span>}
         </label>
       </section>

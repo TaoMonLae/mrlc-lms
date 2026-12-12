@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useLocation } from 'react-router';
 import { AlertTriangle, Archive, ArchiveRestore, ArrowLeft, Check, Loader2, Mail, Phone, Save, Send, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -7,7 +7,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { apiGet, apiSend } from '../../lib/api';
 import {
   HIGHEST_GRADE_OPTIONS,
-  PLACEMENT_BAND_GRADES,
   PLACEMENT_BAND_LABELS,
   PLACEMENT_FLAG_LABELS,
   PLACEMENT_LEVEL_CLASS_NAMES,
@@ -20,7 +19,8 @@ import {
   type SectionScore,
   type WritingRating,
 } from '../../../shared/placementTest';
-import { LevelBadge, statusLabel } from './PlacementResults';
+import { LevelBadge, SubjectScores, placementDate, statusLabel } from './placementShared';
+import { useUnsavedGuard } from './placementEditing';
 
 interface EmailState { status: string; sentAt: string | null; queuedAt: string; attempts: number; lastError: string | null }
 
@@ -50,6 +50,7 @@ interface PlacementDetail {
   flags: string[];
   durationSeconds: number | null;
   submittedAt: string;
+  updatedAt: string;
   admissionApplicationId: string | null;
   decisionEmailedAt: string | null;
   decisionEmailedByName: string | null;
@@ -73,7 +74,7 @@ const writingOptions: { value: WritingRating; label: string; hint: string }[] = 
 
 const emailStatusText = (state: EmailState | null) => {
   if (!state) return 'Not sent';
-  if (state.status === 'SENT') return `Delivered to the mail server ${state.sentAt ? new Date(state.sentAt).toLocaleString('en-MY', { dateStyle: 'medium', timeStyle: 'short' }) : ''}`.trim();
+  if (state.status === 'SENT') return `Delivered to the mail server ${state.sentAt ? placementDate(state.sentAt) : ''}`.trim();
   if (state.status === 'FAILED') return `Failed after ${state.attempts} tries`;
   if (state.status === 'CANCELLED') return 'Cancelled';
   return 'Waiting to send';
@@ -86,7 +87,13 @@ const formatDuration = (seconds: number | null) => {
 };
 
 export default function PlacementResultDetail() {
-  const { id } = useParams();
+  const { id = '' } = useParams();
+  return <Review key={id} id={id} />;
+}
+
+function Review({ id }: { id: string }) {
+  const location = useLocation();
+  const [attempt, setAttempt] = useState(0);
   const [archiving, setArchiving] = useState(false);
   const [data, setData] = useState<PlacementDetail | null>(null);
   const [error, setError] = useState('');
@@ -102,6 +109,10 @@ export default function PlacementResultDetail() {
   const [confirmingEmail, setConfirmingEmail] = useState(false);
   const [emailing, setEmailing] = useState(false);
 
+  const dirty = !!data && (finalLevel !== (data.finalLevel ?? '') || writingRating !== data.writingRating || notes !== (data.reviewNotes ?? '') || status !== data.status);
+  const busy = saving || creating || emailing || archiving;
+  const { dialog } = useUnsavedGuard(dirty || Boolean(emailMessage.trim()), 'Your unsaved changes for this applicant will be lost.');
+
   const apply = (detail: PlacementDetail) => {
     setData(detail);
     setFinalLevel(detail.finalLevel ?? '');
@@ -111,17 +122,34 @@ export default function PlacementResultDetail() {
   };
 
   useEffect(() => {
-    let active = true;
-    apiGet<PlacementDetail>(`/api/placement-tests/${id}`).then(detail => { if (active) apply(detail); }).catch(err => { if (active) setError(err.message || 'This placement test could not load'); });
-    return () => { active = false; };
-  }, [id]);
+    const controller = new AbortController();
+    setError('');
+    apiGet<PlacementDetail>(`/api/placement-tests/${id}`, {signal:controller.signal, timeoutMs:30000})
+      .then(detail => { if (!controller.signal.aborted) apply(detail); })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message || 'This placement test could not load'); });
+    return () => controller.abort();
+  }, [id, attempt]);
+
+  const refresh = async () => {
+    try {
+      apply(await apiGet<PlacementDetail>(`/api/placement-tests/${id}`, {timeoutMs:30000}));
+    } catch {
+      setError('Your change was saved. Reload the result to see it.');
+    }
+  };
 
   const save = async () => {
     if (!data) return;
     setSaving(true);
     try {
-      await apiSend(`/api/placement-tests/${data.id}`, 'PATCH', { finalLevel: finalLevel || null, writingRating, reviewNotes: notes, status });
-      apply(await apiGet<PlacementDetail>(`/api/placement-tests/${data.id}`));
+      await apiSend(`/api/placement-tests/${data.id}`, 'PATCH', {
+        expectedUpdatedAt: data.updatedAt,
+        ...(finalLevel !== (data.finalLevel ?? '') ? { finalLevel: finalLevel || null } : {}),
+        ...(writingRating !== data.writingRating ? { writingRating } : {}),
+        ...(notes !== (data.reviewNotes ?? '') ? { reviewNotes: notes } : {}),
+        ...(status !== data.status ? { status } : {}),
+      });
+      await refresh();
       toast.success('Placement saved');
     } catch (err: any) {
       toast.error(err.message || 'Could not save the placement');
@@ -134,11 +162,11 @@ export default function PlacementResultDetail() {
     if (!data) return;
     setEmailing(true);
     try {
-      await apiSend(`/api/placement-tests/${data.id}/email-decision`, 'POST', { message: emailMessage, includeScores });
+      await apiSend(`/api/placement-tests/${data.id}/email-decision`, 'POST', { message: emailMessage, includeScores, expectedUpdatedAt: data.updatedAt });
       toast.success(data.emailConfigured ? `Result email queued for ${data.email}` : 'Result email saved. It will send when school email is set up.');
       setConfirmingEmail(false);
       setEmailMessage('');
-      apply(await apiGet<PlacementDetail>(`/api/placement-tests/${data.id}`));
+      await refresh();
     } catch (err: any) {
       toast.error(err.message || 'Could not send the result email');
     } finally {
@@ -151,9 +179,9 @@ export default function PlacementResultDetail() {
     const archived = data.status !== 'ARCHIVED';
     setArchiving(true);
     try {
-      await apiSend(`/api/placement-tests/${data.id}/archive`, 'POST', { archived });
+      await apiSend(`/api/placement-tests/${data.id}/archive`, 'POST', { archived, expectedUpdatedAt: data.updatedAt });
       toast.success(archived ? 'Test archived. Find it under Archived on the results page.' : 'Test restored');
-      apply(await apiGet<PlacementDetail>(`/api/placement-tests/${data.id}`));
+      await refresh();
     } catch (err: any) {
       toast.error(err.message || 'That did not work');
     } finally {
@@ -165,10 +193,9 @@ export default function PlacementResultDetail() {
     if (!data) return;
     setCreating(true);
     try {
-      await apiSend(`/api/placement-tests/${data.id}`, 'PATCH', { finalLevel: finalLevel || null, writingRating, reviewNotes: notes });
-      const created = await apiSend<{ admissionApplicationId: string; applicationNo: string }>(`/api/placement-tests/${data.id}/admission`, 'POST');
+      const created = await apiSend<{ admissionApplicationId: string; applicationNo: string }>(`/api/placement-tests/${data.id}/admission`, 'POST', {expectedUpdatedAt: data.updatedAt});
       toast.success(`Admission application ${created.applicationNo} created`);
-      apply(await apiGet<PlacementDetail>(`/api/placement-tests/${data.id}`));
+      await refresh();
     } catch (err: any) {
       toast.error(err.message || 'Could not create the admission application');
     } finally {
@@ -176,15 +203,16 @@ export default function PlacementResultDetail() {
     }
   };
 
-  if (error) return <div className="mx-auto max-w-3xl space-y-4"><Link to="/placement-results" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Placement tests</Link><p className="flex items-center gap-2 text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p></div>;
+  if (error) return <div className="mx-auto max-w-3xl space-y-4"><Link to="/placement-results" state={location.state} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Placement tests</Link><p className="flex items-center gap-2 text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p><Button variant="outline" onClick={() => setAttempt(value => value+1)}>Reload result</Button></div>;
   if (!data) return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading placement test</div>;
 
   const grade = HIGHEST_GRADE_OPTIONS.find(o => o.value === data.highestGrade)?.label;
   const words = countWords(data.writingSample);
   const reviewBySection = data.sections.map(section => ({ section, items: data.review.filter(item => item.section === section.id && (showAll || !item.correct)) }));
 
-  return <div className="mx-auto max-w-7xl space-y-6">
-    <Link to="/placement-results" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Placement tests</Link>
+  return <div className="mx-auto max-w-7xl space-y-6 [overflow-wrap:anywhere]">
+    {dialog}
+    <Link to="/placement-results" state={location.state} className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Placement tests</Link>
 
     <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
       <div>
@@ -197,53 +225,35 @@ export default function PlacementResultDetail() {
           <span>Age {data.age ?? 'not given'}</span>
           <span>Last grade: {grade ?? 'not given'}</span>
           <span>Time taken: {formatDuration(data.durationSeconds)}</span>
-          <span>Submitted {new Date(data.submittedAt).toLocaleString('en-MY', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+          <span>Submitted {placementDate(data.submittedAt)}</span>
         </div>
       </div>
     </div>
 
+    <a href="#decision-title" className="inline-flex min-h-10 items-center text-sm font-medium text-primary underline underline-offset-4 xl:hidden">Go to teacher placement</a>
     <div className="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
       <div className="space-y-6">
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="scores-title">
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="scores-title">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 id="scores-title" className="text-lg font-semibold">Scores by subject</h2>
             <div className="flex items-center gap-2 text-sm"><span className="text-muted-foreground">Recommended</span><LevelBadge level={data.recommendedLevel} /></div>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">Each subject has easy, middle and hard questions. A subject reaches a level when the learner answers enough questions at that band and every band below it. The overall recommendation follows the weaker of Reading and Math.</p>
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[620px] text-sm">
-              <thead className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="py-2 pr-4 font-semibold">Subject</th>
-                  {(['FOUNDATION', 'PRE_GED', 'GED'] as const).map(band => <th key={band} className="py-2 pr-4 font-semibold">{PLACEMENT_BAND_LABELS[band]}<span className="block font-normal normal-case tracking-normal">{PLACEMENT_BAND_GRADES[band]}</span></th>)}
-                  <th className="py-2 pr-4 font-semibold">Total</th>
-                  <th className="py-2 font-semibold">Subject level</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.sectionScores.map(score => <tr key={score.section} className="border-b border-border last:border-0">
-                  <td className="py-3 pr-4 font-medium">{data.sections.find(s => s.id === score.section)?.title ?? score.section}</td>
-                  {score.bands.map(band => <td key={band.band} className="py-3 pr-4 tabular-nums"><span className="inline-flex items-center gap-1.5">{band.correct}/{band.total}{band.mastered ? <Check className="h-4 w-4 text-success" aria-label="reached" /> : <X className="h-4 w-4 text-muted-foreground" aria-label="not reached" />}</span></td>)}
-                  <td className="py-3 pr-4 tabular-nums">{score.correct}/{score.total}{score.answered < score.total && <span className="block text-xs text-muted-foreground">{score.total - score.answered} blank</span>}</td>
-                  <td className="py-3"><LevelBadge level={score.level} /></td>
-                </tr>)}
-              </tbody>
-            </table>
-          </div>
+          <p className="mt-1 text-sm text-muted-foreground">The lower of Reading and Math determines the recommendation. A result below Pre-GED in Science or Social Studies limits placement to Pre-GED.</p>
+          <SubjectScores scores={data.sectionScores} />
           {data.flags.length > 0 && <div className="mt-4 rounded-sm border border-warning/40 bg-warning/5 p-3">
             <p className="flex items-center gap-2 text-sm font-semibold text-warning"><AlertTriangle className="h-4 w-4" aria-hidden="true" />Check before placing</p>
             <ul className="mt-1 list-disc pl-6 text-sm text-foreground">{data.flags.map(flag => <li key={flag}>{PLACEMENT_FLAG_LABELS[flag] ?? flag}</li>)}</ul>
           </div>}
-          {data.otherAttempts.length > 0 && <p className="mt-4 text-sm text-muted-foreground">Same phone or email also submitted: {data.otherAttempts.map((a, i) => <span key={a.id}>{i > 0 && ', '}<Link className="text-primary underline underline-offset-4" to={`/placement-results/${a.id}`}>{a.referenceNo}</Link></span>)}</p>}
+          {data.otherAttempts.length > 0 && <p className="mt-4 text-sm text-muted-foreground">Same phone or email also submitted: {data.otherAttempts.map((a, i) => <span key={a.id}>{i > 0 && ', '}<Link className="text-primary underline underline-offset-4" to={`/placement-results/${a.id}`} state={location.state}>{a.referenceNo}</Link></span>)}</p>}
         </section>
 
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="writing-title">
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="writing-title">
           <h2 id="writing-title" className="text-lg font-semibold">Writing sample <span className="text-sm font-normal text-muted-foreground">· {words} words</span></h2>
           <p className="mt-1 text-sm text-muted-foreground">{data.writingPrompt}</p>
-          <div className="mt-3 whitespace-pre-wrap rounded-sm border border-border bg-background p-4 text-[15px] leading-relaxed">{data.writingSample || <span className="text-muted-foreground">No writing was submitted.</span>}</div>
+          <div className="mt-3 whitespace-pre-wrap rounded-sm border border-border bg-background p-4 text-base leading-relaxed">{data.writingSample || <span className="text-muted-foreground">No writing was submitted.</span>}</div>
         </section>
 
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="answers-title">
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="answers-title">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 id="answers-title" className="text-lg font-semibold">{showAll ? 'All answers' : 'Missed and blank questions'}</h2>
             <Button type="button" variant="outline" size="sm" onClick={() => setShowAll(v => !v)}>{showAll ? 'Show missed only' : 'Show all answers'}</Button>
@@ -275,10 +285,10 @@ export default function PlacementResultDetail() {
         </section>
       </div>
 
-      <aside className="space-y-4">
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="decision-title">
-          <h2 id="decision-title" className="text-lg font-semibold">Teacher placement</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Confirm or change the recommendation after reading the scores, the writing and, where possible, a short conversation.</p>
+      <aside><fieldset className="min-w-0 space-y-4" disabled={busy}>
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="decision-title">
+          <h2 id="decision-title" tabIndex={-1} className="scroll-mt-24 text-lg font-semibold">Teacher placement</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Review the scores and writing, then confirm a class. Saving a new review marks the test as reviewed.</p>
           <fieldset className="mt-4">
             <legend className="text-sm font-medium">Class</legend>
             <div className="mt-2 grid gap-2">
@@ -310,11 +320,11 @@ export default function PlacementResultDetail() {
             <label htmlFor="review-notes" className="text-sm font-medium">Notes</label>
             <Textarea id="review-notes" value={notes} onChange={event => setNotes(event.target.value)} rows={4} maxLength={4000} className="mt-1.5" placeholder="Interview notes, language support needs, class suggestion" />
           </div>
-          <Button type="button" className="mt-4 w-full" onClick={() => void save()} disabled={saving}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save placement</Button>
-          {data.reviewedByName && <p className="mt-2 text-xs text-muted-foreground">Last reviewed by {data.reviewedByName}{data.reviewedAt ? ` on ${new Date(data.reviewedAt).toLocaleDateString('en-MY', { dateStyle: 'medium' })}` : ''}</p>}
+          <Button type="button" className="mt-4 w-full" onClick={() => void save()} disabled={!dirty || busy}>{saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}Save placement</Button>
+          {data.reviewedByName && <p className="mt-2 text-xs text-muted-foreground">Last reviewed by {data.reviewedByName}{data.reviewedAt ? ` on ${placementDate(data.reviewedAt)}` : ''}</p>}
         </section>
 
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="email-title">
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="email-title">
           <h2 id="email-title" className="text-lg font-semibold">Email the result</h2>
           <p className="mt-1 break-all text-sm text-muted-foreground">To {data.email}</p>
           {!data.emailConfigured && <p className="mt-3 flex items-start gap-2 rounded-sm border border-warning/40 bg-warning/5 p-2.5 text-xs text-foreground"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />School email is not set up on this server, so emails wait in the outbox until it is.</p>}
@@ -325,8 +335,8 @@ export default function PlacementResultDetail() {
           {data.decisionEmail?.lastError && <p className="mt-2 text-xs text-destructive">Last error: {data.decisionEmail.lastError}</p>}
           {!data.finalLevel
             ? <p className="mt-3 text-xs text-muted-foreground">Choose a class and save the placement first.</p>
-            : finalLevel !== data.finalLevel
-              ? <p className="mt-3 text-xs text-muted-foreground">Save your change to the class before emailing.</p>
+            : dirty
+              ? <p className="mt-3 text-xs text-muted-foreground">Save your changes before emailing the result.</p>
               : !confirmingEmail
                 ? <Button type="button" variant="outline" className="mt-3 w-full" onClick={() => setConfirmingEmail(true)}><Mail className="mr-2 h-4 w-4" />{data.decisionEmailedAt ? 'Email the result again' : 'Email the result'}</Button>
                 : <div className="mt-3 space-y-3 rounded-sm border border-border bg-background p-3">
@@ -336,31 +346,31 @@ export default function PlacementResultDetail() {
                     <Textarea id="email-message" value={emailMessage} onChange={event => setEmailMessage(event.target.value)} rows={3} maxLength={1500} className="mt-1.5" placeholder="For example: Please come to the school office on Monday at 9 am with your UNHCR card." />
                   </div>
                   <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeScores} onChange={event => setIncludeScores(event.target.checked)} className="h-4 w-4 accent-[var(--primary)]" />Include scores by subject</label>
-                  <div className="flex gap-2">
-                    <Button type="button" variant="ghost" className="flex-1" onClick={() => setConfirmingEmail(false)} disabled={emailing}>Cancel</Button>
+                  <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="ghost" className="flex-1" onClick={() => { setConfirmingEmail(false); setEmailMessage(''); }} disabled={emailing}>Cancel</Button>
                     <Button type="button" className="flex-1" onClick={() => void sendDecision()} disabled={emailing}>{emailing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Send className="mr-2 h-4 w-4" />}Send email</Button>
                   </div>
                 </div>}
         </section>
 
-        <section className="rounded-sm border border-border bg-card p-5 shadow-sm" aria-labelledby="admission-title">
+        <section className="rounded-sm border border-border bg-card p-5" aria-labelledby="admission-title">
           <h2 id="admission-title" className="text-lg font-semibold">Admission</h2>
           {data.admissionApplicationId
             ? <p className="mt-1 text-sm text-muted-foreground">An admission application exists for this learner. <Link to={`/admissions/${data.admissionApplicationId}`} className="text-primary underline underline-offset-4">Open application</Link></p>
             : data.canCreateAdmission
               ? <>
                 <p className="mt-1 text-sm text-muted-foreground">Create an admission application with this learner’s name, contact and placement. Documents and guardian details are added in Admissions.</p>
-                <Button type="button" variant="outline" className="mt-3 w-full" onClick={() => void createAdmission()} disabled={creating || !finalLevel}>{creating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <UserPlus className="mr-2 h-4 w-4" />}Create admission application</Button>
-                {!finalLevel && <p className="mt-2 text-xs text-muted-foreground">Choose a class first.</p>}
+                <Button type="button" variant="outline" className="mt-3 w-full" onClick={() => void createAdmission()} disabled={busy || dirty || !data.finalLevel}>{creating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <UserPlus className="mr-2 h-4 w-4" />}Create admission application</Button>
+                {(dirty || !finalLevel) && <p className="mt-2 text-xs text-muted-foreground">Choose a class and save your placement first.</p>}
               </>
               : <p className="mt-1 text-sm text-muted-foreground">Admissions staff create the application after the teacher confirms a class.</p>}
         </section>
 
         <div className="flex items-center justify-between gap-3 px-1 text-sm">
           <span className="text-muted-foreground">{data.status === 'ARCHIVED' ? 'This test is archived.' : 'Hide this test from the open list.'}</span>
-          <Button type="button" variant="outline" onClick={() => void toggleArchive()} disabled={archiving}>{archiving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : data.status === 'ARCHIVED' ? <ArchiveRestore className="mr-2 h-4 w-4" /> : <Archive className="mr-2 h-4 w-4" />}{data.status === 'ARCHIVED' ? 'Restore' : 'Archive'}</Button>
+          <Button type="button" variant="outline" onClick={() => void toggleArchive()} disabled={dirty || busy}>{archiving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : data.status === 'ARCHIVED' ? <ArchiveRestore className="mr-2 h-4 w-4" /> : <Archive className="mr-2 h-4 w-4" />}{data.status === 'ARCHIVED' ? 'Restore' : 'Archive'}</Button>
         </div>
-      </aside>
+      </fieldset></aside>
     </div>
   </div>;
 }

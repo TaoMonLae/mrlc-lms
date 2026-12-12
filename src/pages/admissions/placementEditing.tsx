@@ -6,7 +6,7 @@ import { displayOrder } from '../../../shared/placementTest';
 import '../landing.css';
 import '../placement-test.css';
 
-export function useUnsavedGuard(dirty: boolean) {
+export function useUnsavedGuard(dirty: boolean, message = 'Your changes are kept on this device. You can restore them when you return to the draft.') {
   const navigate = useNavigate();
   const [pending, setPending] = useState<string | null>(null);
   const dirtyRef = useRef(dirty);
@@ -53,7 +53,7 @@ export function useUnsavedGuard(dirty: boolean) {
     <DialogContent showCloseButton={false} className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>Leave without saving?</DialogTitle>
-        <DialogDescription>Your changes are not saved to the draft. If you leave now, they stay on this device and you can restore them when you come back to this question.</DialogDescription>
+        <DialogDescription>{message}</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button type="button" variant="outline" onClick={() => pending && leave(pending)}>Leave page</Button>

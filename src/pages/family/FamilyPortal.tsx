@@ -73,9 +73,9 @@ export default function FamilyPortal() {
 
   const askAbout = (nextTopic: string) => { setTopic(nextTopic); goTo("messages"); };
   const refresh = () => setRevision((value) => value + 1);
-  const markRead = () => {
-    setLearners((current) => current.map((learner) => learner.id === selectedId ? { ...learner, unreadReplies: 0 } : learner));
-    setOverview((current) => current ? { ...current, unreadReplies: 0 } : current);
+  const markRead = (remaining: number) => {
+    setLearners((current) => current.map((learner) => learner.id === selectedId ? { ...learner, unreadReplies: remaining } : learner));
+    setOverview((current) => current?.student.id === selectedId ? { ...current, unreadReplies: remaining } : current);
   };
   const signOut = () => { logout(); navigate("/login", { replace: true }); };
   const selected = learners.find((learner) => learner.id === selectedId);
@@ -152,7 +152,7 @@ export default function FamilyPortal() {
           </nav>
 
           <div className="pt-6 print:hidden" aria-busy={overviewLoading}>
-            {view === "messages" && selected ? <FamilyMessages studentId={selected.id} studentName={selected.name} topic={topic} setTopic={setTopic} onRead={markRead} alerts={shown?.alerts ?? null} onAlertsChange={(alerts) => setOverview((current) => current ? { ...current, alerts } : current)} />
+            {view === "messages" && selected ? <FamilyMessages key={selected.id} studentId={selected.id} studentName={selected.name} topic={topic} setTopic={setTopic} onRead={markRead} alerts={shown?.alerts ?? null} onAlertsChange={(alerts) => setOverview((current) => current ? { ...current, alerts } : current)} />
               : overviewError && !shown ? <LoadError className="py-12" message={overviewError} onRetry={refresh} />
               : !shown ? <LoadingState />
               : view === "progress" ? <FamilyProgress overview={shown} goTo={goTo} askAbout={askAbout} />

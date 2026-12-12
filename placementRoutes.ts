@@ -28,6 +28,7 @@ import {
   type PlacementSnapshot,
   type SectionScore,
 } from './shared/placementTest';
+import { isDateOnlyKey, schoolDateKey, schoolDayStart } from './shared/schoolTime';
 import { attemptTiming, contactKey, createAttemptToken, readAttemptToken } from './lib/placementAttempt';
 import {
   BankError,
@@ -104,7 +105,10 @@ const submissionSchema = z.object({
   website: z.string().max(0).optional().default(''),
 });
 
+const expectedUpdatedAt = z.iso.datetime().optional();
+
 const reviewSchema = z.object({
+  expectedUpdatedAt,
   status: z.enum(PLACEMENT_STATUSES).optional(),
   finalLevel: z.enum(PLACEMENT_LEVELS).nullable().optional(),
   writingRating: z.enum(WRITING_RATINGS).optional(),
@@ -112,6 +116,7 @@ const reviewSchema = z.object({
 }).strict();
 
 const decisionEmailSchema = z.object({
+  expectedUpdatedAt,
   message: z.string().trim().max(1500).optional().default(''),
   includeScores: z.boolean().optional().default(true),
 }).strict();
@@ -130,19 +135,21 @@ const questionSchema = z.object({
   options: z.array(z.string().trim().min(1, 'Answer choices cannot be empty').max(400)).min(2, 'Add at least two answer choices').max(6, 'Use at most six answer choices'),
   answer: z.number().int().min(0),
   active: z.boolean().optional(),
-  expectedUpdatedAt: z.string().max(40).optional(),
-}).strict().refine(value => value.answer < value.options.length, { message: 'Mark the correct answer', path: ['answer'] });
+  expectedUpdatedAt,
+}).strict().refine(value => new Set(value.options).size === value.options.length, { message: 'Two answer choices are the same.', path: ['options'] })
+  .refine(value => value.answer < value.options.length, { message: 'Mark the correct answer', path: ['answer'] });
 
 const passageSchema = z.object({
   title: z.string().trim().min(1, 'Give the passage a title').max(160),
   body: z.array(z.string().trim().max(4000)).min(1).max(20).transform(paragraphs => paragraphs.filter(Boolean)).refine(paragraphs => paragraphs.length > 0, 'Write the passage text'),
-  expectedUpdatedAt: z.string().max(40).optional(),
+  expectedUpdatedAt,
 }).strict();
 
-const staleEdit = (existing: { updatedAt: Date }, expected?: string) => Boolean(expected) && new Date(existing.updatedAt).toISOString() !== new Date(expected as string).toISOString();
+const staleEdit = (existing: { updatedAt: Date }, expected?: string) => !!expected && existing.updatedAt.getTime() !== Date.parse(expected);
 const STALE_MESSAGE = 'Someone else saved this after you opened it. Your changes are kept on this device. Reload to see the latest version, then apply your changes again.';
 
 const settingsSchema = z.object({
+  expectedUpdatedAt,
   isOpen: z.boolean(),
   closedMessage: z.string().trim().max(600).nullable().optional(),
   timeLimitMinutes: z.number().int().min(20).max(240),
@@ -159,7 +166,7 @@ const listSelect = {
 } as const;
 
 function referenceNo() {
-  const date = new Date().toISOString().slice(2, 10).replace(/-/g, '');
+  const date = schoolDateKey().slice(2, 10).replace(/-/g, '');
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let code = '';
   for (let i = 0; i < 5; i += 1) code += alphabet[randomInt(alphabet.length)];
@@ -177,7 +184,19 @@ const csvCell = (value: unknown) => {
 const restoredStatus = (row: { decisionEmailedAt: Date | null; finalLevel: string | null; reviewedAt: Date | null }) =>
   row.decisionEmailedAt ? 'CONTACTED' : row.finalLevel || row.reviewedAt ? 'REVIEWED' : 'NEW';
 
-const dayStart = (value?: string) => value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00+08:00`) : null;
+const day = z.string().refine(isDateOnlyKey, 'Choose a valid calendar date.').optional();
+const filtersSchema = z.object({
+  q: z.string().trim().max(80).optional(),
+  status: z.enum([...PLACEMENT_STATUSES, 'any']).optional(),
+  level: z.enum(PLACEMENT_LEVELS).optional(),
+  form: z.string().regex(/^[A-Z]$/).optional(),
+  from: day,
+  to: day,
+  page: z.coerce.number().int().min(1).max(1000000).default(1),
+}).refine(input => !input.from || !input.to || input.from <= input.to, 'The end date must be on or after the start date.');
+const pageSize = 50;
+const orderBy = [{ submittedAt: 'desc' }, { id: 'asc' }];
+const reviewConflict = 'This test has changed. Reload it and check the latest placement before continuing.';
 
 export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   const { app, prisma, authMiddleware, logger, createAuditLog, queueEmail, emailConfigured, appUrl, attemptSecret, admissions } = ctx;
@@ -360,19 +379,19 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
     res.status(201).json({ referenceNo: created.referenceNo });
   }));
 
-  const listWhere = (query: Record<string, string | undefined>) => {
+  const listWhere = (query: z.infer<typeof filtersSchema>) => {
     const { q, status, level, from, to, form } = query;
     const where: any = {};
     const and: any[] = [];
-    if (status && (PLACEMENT_STATUSES as readonly string[]).includes(status)) where.status = status;
+    if (status && status !== 'any') where.status = status;
     else if (status !== 'any') where.status = { not: 'ARCHIVED' };
-    if (level && (PLACEMENT_LEVELS as readonly string[]).includes(level)) and.push({ OR: [{ finalLevel: level }, { finalLevel: null, recommendedLevel: level }] });
-    if (form && /^[A-Z]$/.test(form)) where.formId = form;
-    const fromDate = dayStart(from);
-    const toDate = dayStart(to);
+    if (level) and.push({ OR: [{ finalLevel: level }, { finalLevel: null, recommendedLevel: level }] });
+    if (form) where.formId = form;
+    const fromDate = from && schoolDayStart(from);
+    const toDate = to && schoolDayStart(to);
     if (fromDate || toDate) where.submittedAt = { ...(fromDate ? { gte: fromDate } : {}), ...(toDate ? { lt: new Date(toDate.getTime() + 86_400_000) } : {}) };
-    if (q?.trim()) {
-      const term = q.trim().slice(0, 80);
+    if (q) {
+      const term = q.replace(/[\\%_]/g, '\\$&');
       and.push({ OR: [
         { fullName: { contains: term, mode: 'insensitive' } },
         { contactNumber: { contains: term } },
@@ -385,18 +404,26 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   };
 
   app.get('/api/placement-tests', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
-    const where = listWhere(req.query as Record<string, string | undefined>);
-    const [items, counts] = await Promise.all([
-      db.placementTestSubmission.findMany({ where, select: listSelect, orderBy: { submittedAt: 'desc' }, take: 500 }),
-      db.placementTestSubmission.groupBy({ by: ['status'], _count: { _all: true } }),
+    const filters = filtersSchema.parse(req.query);
+    const where = listWhere(filters);
+    const [items, groups, forms] = await Promise.all([
+      db.placementTestSubmission.findMany({ where, select: listSelect, orderBy, skip: (filters.page - 1) * pageSize, take: pageSize }),
+      db.placementTestSubmission.groupBy({ where: listWhere({ ...filters, status: 'any' }), by: ['status'], _count: { _all: true } }),
+      db.placementTestSubmission.groupBy({ by: ['formId'], orderBy: { formId: 'asc' } }),
     ]);
-    const user = userOf(req);
-    res.json({ items, counts: Object.fromEntries(counts.map((c: any) => [c.status, c._count._all])), canManageBank: BANK_ROLES.has(user.role) });
+    const counts = Object.fromEntries(groups.map((group: any) => [group.status, group._count._all]));
+    const total = filters.status === 'any' ? Object.values<number>(counts).reduce((sum, n) => sum + n, 0)
+      : filters.status ? counts[filters.status] ?? 0 : (counts.NEW ?? 0) + (counts.REVIEWED ?? 0) + (counts.CONTACTED ?? 0);
+    res.json({ items, counts, total, pageSize, forms: forms.map((row: any) => row.formId), canManageBank: BANK_ROLES.has(userOf(req).role) });
   }));
 
   app.get('/api/placement-tests/export.csv', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
-    const rows = await db.placementTestSubmission.findMany({ where: listWhere(req.query as Record<string, string | undefined>), orderBy: { submittedAt: 'desc' }, take: 5000 });
-    const header = ['Reference', 'Submitted', 'Name', 'Phone', 'Email', 'Age', 'Last grade finished', 'Form', 'Score', 'Out of', ...PLACEMENT_SECTIONS.map(s => s.title), 'Recommended', 'Placed', 'Writing', 'Status', 'Checks', 'Result emailed', 'Notes'];
+    const rows = await db.placementTestSubmission.findMany({
+      where: listWhere(filtersSchema.parse(req.query)), orderBy, take: 5001,
+      select: { ...listSelect, writingRating: true, reviewNotes: true },
+    });
+    if (rows.length > 5000) throw new BankError(400, 'Choose a smaller date range to export up to 5,000 tests at a time.');
+    const header = ['Reference', 'Submitted', 'Name', 'Phone', 'Email', 'Age', 'Last grade finished', 'Form', 'Score', 'Out of', ...PLACEMENT_SECTIONS.map(s => s.title), 'Recommended', 'Placed', 'Writing', 'Status', 'Checks', 'Result email queued', 'Notes'];
     const lines = rows.map((row: any) => {
       const scores = (row.sectionScores || []) as SectionScore[];
       return [
@@ -409,7 +436,7 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
     });
     await audit(req, 'EXPORT', null, `Exported ${rows.length} placement test results.`);
     res.set('Content-Type', 'text/csv; charset=utf-8');
-    res.set('Content-Disposition', `attachment; filename="placement-tests-${new Date().toISOString().slice(0, 10)}.csv"`);
+    res.set('Content-Disposition', `attachment; filename="placement-tests-${schoolDateKey()}.csv"`);
     res.send(`﻿${[header.map(csvCell).join(','), ...lines].join('\r\n')}`);
   }));
 
@@ -455,14 +482,15 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   app.patch('/api/placement-tests/:id', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
     const input = reviewSchema.parse(req.body);
     const user = userOf(req);
-    const existing = await db.placementTestSubmission.findUnique({ where: { id: req.params.id }, select: { id: true, referenceNo: true, status: true } });
+    const existing = await db.placementTestSubmission.findUnique({ where: { id: req.params.id }, select: { id: true, referenceNo: true, status: true, updatedAt: true } });
     if (!existing) {
       res.status(404).json({ error: 'Placement test not found' });
       return;
     }
+    if (staleEdit(existing, input.expectedUpdatedAt)) throw new BankError(409, reviewConflict);
     const decided = input.finalLevel !== undefined || input.writingRating !== undefined || input.reviewNotes !== undefined;
-    const updated = await db.placementTestSubmission.update({
-      where: { id: existing.id },
+    const [updated] = await db.placementTestSubmission.updateManyAndReturn({
+      where: { id: existing.id, updatedAt: existing.updatedAt },
       data: {
         ...(input.finalLevel !== undefined ? { finalLevel: input.finalLevel } : {}),
         ...(input.writingRating !== undefined ? { writingRating: input.writingRating } : {}),
@@ -472,6 +500,7 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
       },
       select: { id: true, status: true, finalLevel: true },
     });
+    if (!updated) throw new BankError(409, reviewConflict);
     await audit(req, 'UPDATE', existing.id, `Placement test ${existing.referenceNo} reviewed${input.finalLevel ? `: ${PLACEMENT_LEVEL_LABELS[input.finalLevel]}` : ''}.`);
     res.json(updated);
   }));
@@ -493,12 +522,21 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
       message,
       appUrl,
     });
-    const outbox = await queueEmail({ toEmail: submission.email, ...mail, dedupeKey: `placement-decision:${submission.id}:${Date.now()}` });
-    await db.placementTestSubmission.update({
-      where: { id: submission.id },
-      data: { decisionEmailOutboxId: outbox.id, decisionEmailedAt: new Date(), decisionEmailedByName: user.email, decisionEmailedLevel: level, status: submission.status === 'ARCHIVED' ? 'ARCHIVED' : 'CONTACTED' },
+    return prisma.$transaction(async tx => {
+      const changed = await tx.placementTestSubmission.updateMany({
+        where: { id: submission.id, updatedAt: submission.updatedAt },
+        data: { decisionEmailedAt: new Date(), decisionEmailedByName: user.email, decisionEmailedLevel: level, status: submission.status === 'ARCHIVED' ? 'ARCHIVED' : 'CONTACTED' },
+      });
+      if (!changed.count) throw new BankError(409, reviewConflict);
+      const outbox = await tx.emailOutbox.create({ data: {
+        toEmail: submission.email, ...mail, dedupeKey: `placement-decision:${submission.id}:${submission.updatedAt.getTime()}`,
+      } });
+      await tx.placementTestSubmission.update({
+        where: { id: submission.id },
+        data: { decisionEmailOutboxId: outbox.id },
+      });
+      return outbox;
     });
-    return outbox;
   };
 
   app.post('/api/placement-tests/:id/email-decision', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
@@ -508,26 +546,30 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
       res.status(404).json({ error: 'Placement test not found' });
       return;
     }
+    if (staleEdit(submission, input.expectedUpdatedAt)) throw new BankError(409, reviewConflict);
     if (!submission.finalLevel) {
       res.status(400).json({ error: 'Choose and save a class before emailing the result.' });
       return;
     }
     const outbox = await sendDecision(submission, userOf(req), input.message, input.includeScores);
-    await audit(req, 'NOTIFY', submission.id, `Placement result (${PLACEMENT_LEVEL_LABELS[submission.finalLevel as PlacementLevel]}) emailed for ${submission.referenceNo}.`);
+    await audit(req, 'NOTIFY', submission.id, `Placement result (${PLACEMENT_LEVEL_LABELS[submission.finalLevel as PlacementLevel]}) queued for ${submission.referenceNo}.`);
     res.status(202).json({ queued: true, emailConfigured: emailConfigured(), decisionEmail: await emailState(outbox.id) });
   }));
 
   app.post('/api/placement-tests/bulk', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
     const input = bulkSchema.parse(req.body);
     const user = userOf(req);
-    const rows = await db.placementTestSubmission.findMany({ where: { id: { in: input.ids } } });
+    const rows = await db.placementTestSubmission.findMany({
+      where: { id: { in: input.ids } },
+      select: { ...listSelect, updatedAt: true, reviewedAt: true, decisionEmailedLevel: true },
+    });
     if (input.action === 'archive' || input.action === 'unarchive') {
       let count = 0;
       for (const row of rows) {
         const status = input.action === 'archive' ? 'ARCHIVED' : restoredStatus(row);
-        if (row.status === status) continue;
-        await db.placementTestSubmission.update({ where: { id: row.id }, data: { status } });
-        count += 1;
+        if (row.status === status || (input.action === 'unarchive' && row.status !== 'ARCHIVED')) continue;
+        const changed = await db.placementTestSubmission.updateMany({ where: { id: row.id, updatedAt: row.updatedAt }, data: { status } });
+        count += changed.count;
       }
       await audit(req, 'UPDATE', null, `${input.action === 'archive' ? 'Archived' : 'Restored'} ${count} placement tests.`);
       res.json({ updated: count });
@@ -536,36 +578,50 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
     let sent = 0;
     const skipped: { referenceNo: string; reason: string }[] = [];
     for (const row of rows) {
+      if (row.status === 'ARCHIVED') { skipped.push({ referenceNo: row.referenceNo, reason: 'Archived' }); continue; }
       if (!row.finalLevel) { skipped.push({ referenceNo: row.referenceNo, reason: 'No class chosen yet' }); continue; }
-      if (row.decisionEmailedAt && row.decisionEmailedLevel === row.finalLevel) { skipped.push({ referenceNo: row.referenceNo, reason: 'Result already emailed' }); continue; }
-      await sendDecision(row, user, '', true);
-      sent += 1;
+      if (row.decisionEmailedAt && row.decisionEmailedLevel === row.finalLevel) { skipped.push({ referenceNo: row.referenceNo, reason: 'Result already queued' }); continue; }
+      try {
+        await sendDecision(row, user, '', true);
+        sent += 1;
+      } catch (error) {
+        if (!(error instanceof BankError) || error.status !== 409) throw error;
+        skipped.push({ referenceNo: row.referenceNo, reason: 'Placement changed during sending' });
+      }
     }
-    await audit(req, 'NOTIFY', null, `Emailed ${sent} placement results in bulk; ${skipped.length} skipped.`);
+    await audit(req, 'NOTIFY', null, `Queued ${sent} placement results in bulk, ${skipped.length} skipped.`);
     res.json({ sent, skipped, emailConfigured: emailConfigured() });
   }));
 
   app.post('/api/placement-tests/:id/archive', authMiddleware, allow(REVIEW_ROLES), handle(async (req, res) => {
-    const input = z.object({ archived: z.boolean() }).strict().parse(req.body);
+    const input = z.object({ archived: z.boolean(), expectedUpdatedAt }).strict().parse(req.body);
     const existing = await db.placementTestSubmission.findUnique({ where: { id: req.params.id } });
     if (!existing) {
       res.status(404).json({ error: 'Placement test not found' });
       return;
     }
+    if (staleEdit(existing, input.expectedUpdatedAt)) throw new BankError(409, reviewConflict);
     const status = input.archived ? 'ARCHIVED' : restoredStatus(existing);
-    const updated = await db.placementTestSubmission.update({ where: { id: existing.id }, data: { status }, select: { id: true, status: true } });
+    const [updated] = await db.placementTestSubmission.updateManyAndReturn({
+      where: { id: existing.id, updatedAt: existing.updatedAt }, data: { status }, select: { id: true, status: true },
+    });
+    if (!updated) throw new BankError(409, reviewConflict);
     await audit(req, 'UPDATE', existing.id, `Placement test ${existing.referenceNo} ${input.archived ? 'archived' : 'restored'}.`);
     res.json(updated);
   }));
 
   app.post('/api/placement-tests/:id/admission', authMiddleware, allow(ADMISSION_ROLES), handle(async (req, res) => {
     const user = userOf(req);
+    const input = z.object({ expectedUpdatedAt }).strict().parse(req.body ?? {});
     const result = await prisma.$transaction(async tx => {
       const t = tx as any;
+      await tx.$queryRaw`SELECT id FROM "PlacementTestSubmission" WHERE id = ${req.params.id} FOR UPDATE`;
       const submission = await t.placementTestSubmission.findUnique({ where: { id: req.params.id } });
       if (!submission) return { status: 404 as const, body: { error: 'Placement test not found' } };
       if (submission.admissionApplicationId) return { status: 409 as const, body: { error: 'An admission application already exists for this test', admissionApplicationId: submission.admissionApplicationId } };
-      const level = (submission.finalLevel || submission.recommendedLevel) as PlacementLevel;
+      if (staleEdit(submission, input.expectedUpdatedAt)) throw new BankError(409, reviewConflict);
+      if (!submission.finalLevel) throw new BankError(400, 'Choose and save a class before creating an application.');
+      const level = submission.finalLevel as PlacementLevel;
       const grade = HIGHEST_GRADE_OPTIONS.find(o => o.value === submission.highestGrade)?.label || null;
       const applicationNo = await admissions.nextAdmissionNo(t);
       const application = await t.admissionApplication.create({
@@ -599,14 +655,14 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   }));
 
   app.put('/api/placement-settings', authMiddleware, allow(ADMIN_ONLY), handle(async (req, res) => {
-    const input = settingsSchema.parse(req.body);
-    if (!(input.foundationMastery >= 30 && input.preGedMastery >= 30 && input.gedMastery >= 30)) throw new BankError(400, 'Cut-offs must be at least 30%.');
+    const { expectedUpdatedAt, ...input } = settingsSchema.parse(req.body);
     const user = userOf(req);
-    const settings = await db.placementSettings.upsert({
-      where: { id: 'default' },
-      update: { ...input, closedMessage: input.closedMessage || null, updatedByName: user.email },
-      create: { id: 'default', ...input, closedMessage: input.closedMessage || null, updatedByName: user.email },
+    const updatedAt = expectedUpdatedAt ? new Date(expectedUpdatedAt) : (await getSettings(db)).updatedAt;
+    const [settings] = await db.placementSettings.updateManyAndReturn({
+      where: { id: 'default', updatedAt },
+      data: { ...input, closedMessage: input.closedMessage || null, updatedByName: user.email },
     });
+    if (!settings) throw new BankError(409, 'Settings have changed. Reload to check the latest values before saving.');
     await audit(req, 'UPDATE', null, `Placement settings changed: ${input.isOpen ? 'open' : 'closed'}, ${input.timeLimitMinutes} min, cut-offs ${input.foundationMastery}/${input.preGedMastery}/${input.gedMastery}%, retake wait ${input.retakeWaitDays} days.`);
     res.json({ ...settings, canEdit: true });
   }));
@@ -640,6 +696,7 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   app.post('/api/placement-bank/forms', authMiddleware, allow(BANK_ROLES), handle(async (req, res) => {
     const input = z.object({ copyFrom: z.string().regex(/^[A-Z]$/).optional() }).strict().parse(req.body ?? {});
     await ensureBank(db);
+    if (input.copyFrom) await requireForm(input.copyFrom);
     const id = await nextFormId(db);
     await db.$transaction(async (tx: any) => {
       const count = await tx.placementForm.count();
@@ -738,11 +795,12 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
     if (!existing) throw new BankError(404, 'Question not found');
     const input = questionSchema.parse(req.body);
     if (staleEdit(existing, input.expectedUpdatedAt)) throw new BankError(409, STALE_MESSAGE);
-    const question = await db.placementBankQuestion.update({ where: { id: existing.id }, data: {
+    const [question] = await db.placementBankQuestion.updateManyAndReturn({ where: { id: existing.id, updatedAt: existing.updatedAt }, data: {
       section: input.section, band: input.band, skill: input.skill, passageId: await checkPassage(existing.formId, input.passageId),
       prompt: input.prompt, options: input.options, answer: input.answer, ...(input.active !== undefined ? { active: input.active } : {}),
       ...(existing.section !== input.section || existing.band !== input.band ? { sortOrder: await nextOrder('placementBankQuestion', { formId: existing.formId, section: input.section, band: input.band }) } : {}),
     } });
+    if (!question) throw new BankError(409, STALE_MESSAGE);
     await audit(req, 'UPDATE', question.id, `Question edited in placement form ${existing.formId} draft.`);
     res.json(question);
   }));
@@ -757,12 +815,15 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
   }));
 
   app.post('/api/placement-bank/questions/:id/move', authMiddleware, allow(BANK_ROLES), handle(async (req, res) => {
-    const input = z.object({ direction: z.enum(['up', 'down']) }).strict().parse(req.body);
+    const input = z.object({ direction: z.enum(['up', 'down']), includeRetired: z.boolean().default(true) }).strict().parse(req.body);
     const existing = await db.placementBankQuestion.findUnique({ where: { id: req.params.id } });
     if (!existing) throw new BankError(404, 'Question not found');
     const siblings = await db.placementBankQuestion.findMany({ where: { formId: existing.formId, section: existing.section, band: existing.band }, orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }] });
     const index = siblings.findIndex((s: any) => s.id === existing.id);
-    const swap = siblings[input.direction === 'up' ? index - 1 : index + 1];
+    const step = input.direction === 'up' ? -1 : 1;
+    let next = index + step;
+    while (siblings[next] && !input.includeRetired && !siblings[next].active) next += step;
+    const swap = siblings[next];
     if (swap) {
       const ordered = siblings.map((s: any, i: number) => ({ id: s.id, sortOrder: i }));
       const a = ordered[index];
@@ -794,7 +855,8 @@ export function registerPlacementRoutes(ctx: PlacementRoutesContext) {
     if (!existing) throw new BankError(404, 'Passage not found');
     const { expectedUpdatedAt, ...input } = passageSchema.parse(req.body);
     if (staleEdit(existing, expectedUpdatedAt)) throw new BankError(409, STALE_MESSAGE);
-    const passage = await db.placementBankPassage.update({ where: { id: existing.id }, data: input });
+    const [passage] = await db.placementBankPassage.updateManyAndReturn({ where: { id: existing.id, updatedAt: existing.updatedAt }, data: input });
+    if (!passage) throw new BankError(409, STALE_MESSAGE);
     await audit(req, 'UPDATE', passage.id, `Passage edited in placement form ${existing.formId} draft.`);
     res.json(passage);
   }));

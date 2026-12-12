@@ -28,7 +28,9 @@ import {
   isBoardingStudent,
 } from './shared/dutyExpenses';
 import { dutyDateIsWithinRoster } from './shared/cookingDutyBoard';
-import { STUDENT_COUNCIL_ROLES, parseStudentCouncilRole } from './shared/studentCouncil';
+import { parseStudentCouncilRole } from './shared/studentCouncil';
+import { studentCsvIssue } from './shared/studentRecords';
+import { studentCreate, studentUpdate, studentWriteError } from './lib/studentRecords';
 import express from "express";
 import compression from "compression";
 import path from "path";
@@ -1084,17 +1086,11 @@ const optionalId = z.string().trim().optional().nullable().transform((v) => (v ?
 const optEnumOrEmpty = <T extends [string, ...string[]]>(values: T) =>
   z.union([z.enum(values), z.literal(""), z.null()]).optional().transform((v) => (v ? v : undefined));
 const userRole = z.enum(["ADMIN", "TEACHER", "STUDENT", "GUARDIAN", "STAFF", "ACCOUNTANT", "CASE_WORKER", "LIBRARIAN"]);
-const admissionStatus = z.enum([
-  "SUBMITTED",
-  "DOCUMENTS_PENDING",
-  "INTERVIEW_SCHEDULED",
-  "UNDER_REVIEW",
-  "APPROVED",
-  "WAITLISTED",
-  "REJECTED",
-  "ENROLLED",
-  "WITHDRAWN",
-]);
+const admissionStage = z.enum(["SUBMITTED", "DOCUMENTS_PENDING", "UNDER_REVIEW", "WITHDRAWN"]);
+const admissionDate = str.refine(date => !date || isDateKey(date), "Use a real date in YYYY-MM-DD format");
+const admissionInterviewTime = z.iso.datetime({ local: true, offset: true })
+  .transform(value => new Date(/(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + "+08:00"))
+  .pipe(z.date());
 const checklistStatus = z.enum(["PENDING", "RECEIVED", "VERIFIED", "REJECTED", "NOT_REQUIRED"]);
 
 export function parseBoolean(value: unknown): boolean {
@@ -1170,24 +1166,7 @@ export const schemas = {
     currentPassword: z.string().min(1, "is required"),
     newPassword: z.string().min(8, "must be at least 8 characters"),
   }),
-  student: z.object({
-    firstName: reqStr, lastName: reqStr,
-    email: z.union([email, z.literal("")]).optional(),
-    studentCode: optStr, preferredName: nullableStr, dateOfBirth: optStr,
-    enrollmentDate: optStr,
-    guardianName: optStr, guardianRelationship: nullableStr, guardianPhone: optStr,
-    guardianEmail: nullableStr,
-    contactNumber: optStr, country: optStr,
-    identityType: optStr, identityNumber: optStr, legalDocumentationStatus: nullableStr,
-    address: optStr,
-    emergencyContact: optStr, emergencyContactName: nullableStr,
-    emergencyContactPhone: nullableStr, emergencyContactRelationship: nullableStr,
-    previousSchool: nullableStr, previousEducationLevel: nullableStr, educationLevel: nullableStr,
-    medicalInformation: nullableStr, allergies: nullableStr, notes: optStr,
-    classId: optStr, gender: optStr, status: optStr,
-    boardingType: z.enum(["DAY", "BOARDING"]).optional().default("DAY"),
-    studentCouncilRole: z.enum(STUDENT_COUNCIL_ROLES).nullable().optional(),
-  }),
+  student: studentCreate,
   userCreate: z.object({
     firstName: reqStr, lastName: reqStr, email,
     username: z.union([username, z.literal("")]).optional(),
@@ -1480,24 +1459,7 @@ export const schemas = {
   video: videoFields.extend({ uploadedByName: nullableStr }),
 
   // ── Update / additional schemas (fields optional for partial PUTs) ──
-  studentUpdate: z.object({
-    firstName: optStr, lastName: optStr,
-    email: z.union([email, z.literal("")]).optional(),
-    studentCode: optStr, preferredName: nullableStr, dateOfBirth: optStr,
-    enrollmentDate: optStr,
-    guardianName: optStr, guardianRelationship: nullableStr, guardianPhone: optStr,
-    guardianEmail: nullableStr,
-    contactNumber: optStr, country: optStr,
-    identityType: optStr, identityNumber: optStr, legalDocumentationStatus: nullableStr,
-    address: optStr,
-    emergencyContact: optStr, emergencyContactName: nullableStr,
-    emergencyContactPhone: nullableStr, emergencyContactRelationship: nullableStr,
-    previousSchool: nullableStr, previousEducationLevel: nullableStr, educationLevel: nullableStr,
-    medicalInformation: nullableStr, allergies: nullableStr, notes: optStr,
-    classId: optStr, gender: optStr, status: optStr,
-    boardingType: z.enum(["DAY", "BOARDING"]).optional(),
-    studentCouncilRole: z.enum(STUDENT_COUNCIL_ROLES).nullable().optional(),
-  }),
+  studentUpdate,
   subjectCreate: z.object({
     name: reqStr, code: reqStr, level: optStr, description: optStr, status: optStr,
   }),
@@ -1516,7 +1478,7 @@ export const schemas = {
     applicantName: reqStr,
     preferredName: optStr,
     email: z.union([email, z.literal("")]).optional(),
-    dateOfBirth: optStr,
+    dateOfBirth: admissionDate.refine(value => value <= schoolDateKey(), "Date of birth cannot be in the future").optional(),
     gender: optStr,
     address: optStr,
     targetClassId: nullableStr,
@@ -1540,20 +1502,16 @@ export const schemas = {
     medicalInformation: optStr,
     allergies: optStr,
     medicationNotes: optStr,
-    interviewAt: optStr,
-    interviewMode: optStr,
-    interviewLocation: optStr,
-    interviewNotes: optStr,
-    status: admissionStatus.optional(),
+    status: admissionStage.optional(),
     priority: optStr,
     notes: optStr,
   }),
   admissionStatusUpdate: z.object({
-    status: admissionStatus,
+    status: admissionStage,
     notes: optStr,
   }),
   admissionInterview: z.object({
-    interviewAt: reqStr,
+    interviewAt: admissionInterviewTime,
     interviewMode: optStr,
     interviewLocation: optStr,
     interviewNotes: optStr,
@@ -1563,6 +1521,7 @@ export const schemas = {
     decisionNotes: optStr,
   }),
   admissionDocument: z.object({
+    documentId: reqStr.optional(),
     title: reqStr,
     documentType: optStr,
     checklistStatus: checklistStatus.optional(),
@@ -1570,7 +1529,7 @@ export const schemas = {
   }),
   admissionConvert: z.object({
     classId: nullableStr,
-    enrollmentDate: optStr,
+    enrollmentDate: admissionDate.optional(),
     studentCode: optStr,
     password: z.string().min(8, "must be at least 8 characters").optional(),
   }),
@@ -3253,18 +3212,13 @@ async function startServer() {
         : null;
       const students = await prisma.student.findMany({
         where: classIds ? { classId: { in: classIds } } : undefined,
-        include: {
-          user: {
-            select: {
-              firstName: true,
-              lastName: true,
-              email: true,
-              profilePhotoUrl: true,
-              isActive: true,
-            }
-          },
-          class: true,
-        }
+        select: {
+          id: true, userId: true, studentCode: true, preferredName: true, profilePhotoUrl: true,
+          status: true, classId: true, enrollmentDate: true, gender: true, boardingType: true, studentCouncilRole: true,
+          user: { select: { firstName: true, lastName: true, profilePhotoUrl: true, isActive: true } },
+          class: { select: { id: true, name: true, level: true, academicYear: true, status: true } },
+        },
+        orderBy: [{ user: { firstName: "asc" } }, { user: { lastName: "asc" } }, { studentCode: "asc" }],
       });
       res.json(students);
     } catch (err) {
@@ -3275,22 +3229,11 @@ async function startServer() {
 
   app.post("/api/students", authMiddleware, requirePermission("manage_students"), validate(schemas.student), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const {
-      firstName, lastName, email, studentCode, preferredName, dateOfBirth, enrollmentDate,
-      guardianName, guardianRelationship, guardianPhone, guardianEmail,
-      contactNumber, country, identityType, identityNumber, legalDocumentationStatus,
-      address, emergencyContact, emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
-      previousSchool, previousEducationLevel, educationLevel, medicalInformation, allergies,
-      notes, classId, gender, status, boardingType, studentCouncilRole,
-    } = req.body;
-    if (!firstName || !lastName || !email) {
-      res.status(400).json({ error: "First name, last name, and email are required" });
-      return;
-    }
+    const { firstName, lastName, email, studentCode, ...details } = req.body as z.output<typeof studentCreate>;
     try {
       const initialPassword = await initialPasswordFor(null);
       const result = await prisma.$transaction(async (tx) => {
-        // Auto-generate studentCode if not provided
+        await requireActiveStudentClass(tx, details.classId);
         const finalStudentCode = studentCode || await nextStudentCode(tx);
 
         const user = await tx.user.create({
@@ -3305,36 +3248,9 @@ async function startServer() {
         });
         const student = await tx.student.create({
           data: {
+            ...details,
             userId: user.id,
             studentCode: finalStudentCode,
-            preferredName: preferredName || null,
-            dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
-            ...(enrollmentDate ? { enrollmentDate: new Date(enrollmentDate) } : {}),
-            guardianName,
-            guardianRelationship: guardianRelationship || null,
-            guardianPhone,
-            guardianEmail: guardianEmail || null,
-            contactNumber,
-            country,
-            identityType,
-            identityNumber,
-            legalDocumentationStatus: legalDocumentationStatus || null,
-            address,
-            emergencyContact,
-            emergencyContactName: emergencyContactName || null,
-            emergencyContactPhone: emergencyContactPhone || null,
-            emergencyContactRelationship: emergencyContactRelationship || null,
-            previousSchool: previousSchool || null,
-            previousEducationLevel: previousEducationLevel || null,
-            educationLevel: educationLevel || null,
-            medicalInformation: medicalInformation || null,
-            allergies: allergies || null,
-            notes,
-            classId: classId || null,
-            gender,
-            status: status || "ACTIVE",
-            boardingType: boardingType || "DAY",
-            studentCouncilRole: studentCouncilRole || null,
           },
           include: {
             user: { select: { id: true, firstName: true, lastName: true, email: true, username: true, role: true, isActive: true, profilePhotoUrl: true } },
@@ -3357,18 +3273,11 @@ async function startServer() {
       );
 
       res.status(201).json({ ...result, temporaryPassword: initialPassword.temporaryPassword });
-    } catch (err: any) {
+    } catch (err) {
+      const failure = studentWriteError(err);
+      if (failure) { res.status(failure.status).json({ error: failure.error }); return; }
       logger.error("Error creating student:", err);
-      if (err.code === "P2002") {
-        const target = String(err.meta?.target || "");
-        res.status(400).json({
-          error: target.includes("studentCode")
-            ? "That student code is already in use"
-            : "A user account with that email already exists",
-        });
-      } else {
-        res.status(500).json({ error: "Internal Server Error" });
-      }
+      res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
@@ -3381,10 +3290,15 @@ async function startServer() {
     if (rows.length === 0) { res.status(400).json({ error: "No rows to import" }); return; }
     if (rows.length > 1000) { res.status(400).json({ error: "Too many rows (max 1000 per import)" }); return; }
 
-    const classes = await prisma.class.findMany({ select: { id: true, name: true } });
-    const classByName = new Map(classes.map((c) => [c.name.trim().toLowerCase(), c.id]));
+    const classes = await prisma.class.findMany({ where: { status: "ACTIVE" }, select: { id: true, name: true, academicYear: true } });
+    const classByName = new Map<string, typeof classes>();
+    for (const item of classes) {
+      const key = item.name.trim().toLowerCase();
+      if (!classByName.has(key)) classByName.set(key, []);
+      classByName.get(key)!.push(item);
+    }
 
-    const s = (v: any) => (v == null ? "" : String(v).trim());
+    const s = (v: unknown) => typeof v === "string" ? v.trim() : "";
     const created: string[] = [];
     const errors: { row: number; message: string }[] = [];
     const credentials: { row: number; name: string; email: string; temporaryPassword: string }[] = [];
@@ -3392,19 +3306,18 @@ async function startServer() {
     const seenEmails = new Set<string>();
 
     for (let i = 0; i < rows.length; i++) {
-      const r = rows[i] || {};
-      const rowNo = i + 2; // account for the header line
+      const rowNo = i + 2;
+      const parsed = z.record(z.string(), z.string()).safeParse(rows[i]);
+      if (!parsed.success) { errors.push({ row: rowNo, message: "Check the row and column values." }); continue; }
+      const r = parsed.data;
+      const issue = studentCsvIssue(r);
+      if (issue) { errors.push({ row: rowNo, message: issue }); continue; }
       const firstName = s(r.firstName);
       const lastName = s(r.lastName);
-      const email = s(r.email).toLowerCase();
-      const studentCode = s(r.studentCode || r.studentId);
-
-      if (!firstName || !lastName || !email || !studentCode) {
-        errors.push({ row: rowNo, message: "firstName, lastName, email and studentCode are all required" });
-        continue;
-      }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        errors.push({ row: rowNo, message: `Invalid email "${email}"` });
+      const email = normalizeEmail(r.email);
+      const studentCode = s(r.studentCode) || s(r.studentId);
+      if (!z.email().safeParse(email).success) {
+        errors.push({ row: rowNo, message: "Enter a valid email address." });
         continue;
       }
       if (seenCodes.has(studentCode) || seenEmails.has(email)) {
@@ -3415,12 +3328,19 @@ async function startServer() {
       const classNameRaw = s(r.className);
       let classId: string | null = null;
       if (classNameRaw) {
-        classId = classByName.get(classNameRaw.toLowerCase()) || null;
-        if (!classId) { errors.push({ row: rowNo, message: `Unknown class "${classNameRaw}"` }); continue; }
+        const matches = (classByName.get(classNameRaw.toLowerCase()) || [])
+          .filter(item => !s(r.academicYear) || item.academicYear === s(r.academicYear));
+        if (matches.length !== 1) {
+          errors.push({ row: rowNo, message: matches.length
+            ? "Several classes match. Specify academicYear or assign the class after importing."
+            : "No active class matches this name and year." });
+          continue;
+        }
+        classId = matches[0].id;
       }
 
       const gender = s(r.gender).toUpperCase() || null;
-      const status = s(r.status).toUpperCase() === "INACTIVE" ? "INACTIVE" : "ACTIVE";
+      const status = s(r.status).toUpperCase() || "ACTIVE";
       const councilRoleInput = s(r.studentCouncilRole);
       const councilRoleValue = parseStudentCouncilRole(councilRoleInput);
       if (councilRoleInput && !councilRoleValue) {
@@ -3428,17 +3348,12 @@ async function startServer() {
         continue;
       }
       const dob = s(r.dateOfBirth);
-      const dateOfBirth = dob && !isNaN(Date.parse(dob)) ? new Date(dob) : null;
-
-      const password = s(r.password);
-      if (password && password.length < 6) {
-        errors.push({ row: rowNo, message: "password must be at least 6 characters" });
-        continue;
-      }
-      const { passwordHash, mustChangePassword, temporaryPassword } = await initialPasswordFor(password);
+      const dateOfBirth = dob ? new Date(dob) : null;
 
       try {
+        const { passwordHash, mustChangePassword, temporaryPassword } = await initialPasswordFor(s(r.password));
         await prisma.$transaction(async (tx) => {
+          await requireActiveStudentClass(tx, classId);
           const user = await tx.user.create({
             data: { firstName, lastName, email, role: "STUDENT", mustChangePassword, passwordHash },
           });
@@ -3458,7 +3373,7 @@ async function startServer() {
         created.push(studentCode);
         if (temporaryPassword) credentials.push({ row: rowNo, name: `${firstName} ${lastName}`, email, temporaryPassword });
       } catch (err: any) {
-        errors.push({ row: rowNo, message: err?.code === "P2002" ? "Email or studentCode already exists" : "Could not create student" });
+        errors.push({ row: rowNo, message: studentWriteError(err)?.error || "Could not create student" });
       }
     }
 
@@ -3518,15 +3433,7 @@ async function startServer() {
     try {
       const student = await prisma.student.findUnique({
         where: { id },
-        include: {
-          user: {
-            select: {
-              id: true, firstName: true, lastName: true, email: true,
-              profilePhotoUrl: true, isActive: true,
-            },
-          },
-          class: true,
-        },
+        select: { classId: true },
       });
       if (!student) {
         res.status(404).json({ error: "Student not found" });
@@ -3548,31 +3455,23 @@ async function startServer() {
           include: { exam: { include: { subject: true } } },
           orderBy: { completedAt: "desc" },
         }),
-        jwtUser.role === "ADMIN"
-          ? prisma.feePayment.findMany({
-              where: { studentId: id },
-              include: {
-                student: {
-                  include: {
-                    user: { select: { firstName: true, lastName: true, email: true } },
-                    class: true,
-                  },
-                },
-              },
-              orderBy: [{ paidDate: "desc" }, { createdAt: "desc" }],
-            })
-          : Promise.resolve([]),
-        student.classId
-          ? prisma.exam.findMany({
-              where: { classId: student.classId },
-              include: {
-                subject: true,
-                questions: true,
-                attempts: { where: { studentId: id } },
-              },
-              orderBy: { date: "asc" },
-            })
-          : Promise.resolve([]),
+        jwtUser.role === "ADMIN" ? buildStudentTransactionRows(id, currency) : Promise.resolve([]),
+        prisma.exam.findMany({
+          where: {
+            status: { in: ["PUBLISHED", "SCHEDULED", "ACTIVE"] },
+            OR: [
+              { assignments: { some: { studentId: id, status: { not: "INVALIDATED" } } } },
+              ...(student.classId ? [{ classId: student.classId, assignments: { none: {} } }] : []),
+            ],
+          },
+          include: {
+            subject: { select: { name: true } },
+            _count: { select: { questions: true } },
+            attempts: { where: { studentId: id }, select: { id: true, state: true, isCompleted: true, invalidatedAt: true } },
+            assignments: { where: { studentId: id }, select: { availableFromOverride: true, availableUntilOverride: true, attemptLimitOverride: true } },
+          },
+          orderBy: { date: "asc" },
+        }),
       ]);
 
       const examResults = attempts.flatMap((attempt) => {
@@ -3589,12 +3488,16 @@ async function startServer() {
           total,
           percentage,
           grade: letterGrade(percentage),
-          date: (attempt.completedAt || attempt.createdAt).toISOString().slice(0, 10),
+          date: schoolDateKey(attempt.completedAt || attempt.createdAt),
         }];
       });
 
       const availableExams = classExams
-        .filter((exam) => !exam.attempts.some((attempt) => attempt.isCompleted && !isVoidedExamAttempt(attempt)))
+        .filter((exam) => {
+          const window = examAvailability(exam, exam.assignments[0], exam.attempts);
+          return (window.canStart || (window.upcoming && !window.closed && window.attemptsUsed < window.attemptLimit))
+            && !exam.attempts.some((attempt) => attempt.isCompleted && !isVoidedExamAttempt(attempt));
+        })
         .map((exam) => ({
           id: exam.id,
           title: exam.title,
@@ -3603,14 +3506,18 @@ async function startServer() {
           type: exam.type,
           durationMinutes: exam.durationMinutes,
           totalMarks: exam.totalMarks || 0,
-          questions: exam.questions.length,
+          questions: exam._count.questions,
         }));
 
-      const totalExpected = fees.reduce((sum, fee) => sum + fee.amount, 0);
-      const totalPaid = fees
-        .filter((fee) => fee.status === "PAID")
-        .reduce((sum, fee) => sum + fee.amount, 0);
-      const feeRows = fees.map((fee) => feeReceiptPayload(fee, currency));
+      const feeRows = fees.map(({ id, receiptNumber, description, amount, paidAmount, balance, status, currency, paidDate }) => ({
+        id, receiptNumber, description, amount, paidAmount, balance, status, currency, paymentDate: paidDate,
+      }));
+      const totals = [...new Set(feeRows.map(row => row.currency))].map(unit => {
+        const rows = feeRows.filter(row => row.currency === unit && row.status !== "WAIVED");
+        const sum = (field: "amount" | "paidAmount" | "balance") =>
+          rows.reduce((total, row) => total + Math.round(row[field] * 100), 0) / 100;
+        return { currency: unit, totalExpected: sum("amount"), totalPaid: sum("paidAmount"), balance: sum("balance") };
+      });
 
       res.json({
         exams: {
@@ -3622,11 +3529,9 @@ async function startServer() {
         },
         fees: jwtUser.role === "ADMIN"
           ? {
-              currency,
-              totalExpected,
-              totalPaid,
-              balance: Math.max(0, totalExpected - totalPaid),
-              paymentCount: fees.length,
+              ...(totals[0] ?? { currency, totalExpected: 0, totalPaid: 0, balance: 0 }),
+              totals,
+              paymentCount: feeRows.filter(row => row.paidAmount > 0).length,
               rows: feeRows,
             }
           : null,
@@ -3640,70 +3545,31 @@ async function startServer() {
   app.put("/api/students/:id", authMiddleware, requirePermission("manage_students"), validate(schemas.studentUpdate), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     const { id } = req.params;
-    const {
-      firstName, lastName, email, studentCode, preferredName, dateOfBirth, enrollmentDate,
-      guardianName, guardianRelationship, guardianPhone, guardianEmail,
-      contactNumber, country, identityType, identityNumber, legalDocumentationStatus,
-      address, emergencyContact, emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
-      previousSchool, previousEducationLevel, educationLevel, medicalInformation, allergies,
-      notes, classId, gender, status, boardingType, studentCouncilRole,
-    } = req.body;
+    const { firstName, lastName, email, ...details } = req.body as z.output<typeof studentUpdate>;
     try {
-      const existingStudent = await prisma.student.findUnique({ where: { id }, include: { user: true } });
+      const existingStudent = await prisma.student.findUnique({
+        where: { id }, select: { status: true, classId: true, userId: true, studentCode: true },
+      });
       if (!existingStudent) {
         res.status(404).json({ error: "Student not found" });
         return;
       }
-      // Quick actions (e.g. "Mark as Dropped" from the students list) only send
-      // { status }, so fall back to the student's current name for the audit
-      // log instead of logging "undefined undefined".
-      const auditName = (firstName || lastName)
-        ? `${firstName ?? ""} ${lastName ?? ""}`.trim()
-        : fullName(existingStudent.user) || existingStudent.studentCode;
+      const editAccount = firstName !== undefined || lastName !== undefined || email !== undefined;
+      if (editAccount && !existingStudent.userId) {
+        res.status(409).json({ error: "Link a student account before updating the name or email." });
+        return;
+      }
       const updated = await prisma.$transaction(async (tx) => {
-        if (existingStudent.userId) {
+        if (details.classId && details.classId !== existingStudent.classId) await requireActiveStudentClass(tx, details.classId);
+        if (editAccount && existingStudent.userId) {
           await tx.user.update({
             where: { id: existingStudent.userId },
-            data: {
-              firstName,
-              lastName,
-              email: email ? normalizeEmail(email) : email,
-            }
+            data: { firstName, lastName, email: email ? normalizeEmail(email) : undefined },
           });
         }
-        return await tx.student.update({
-          where: { id },
-          data: {
-            studentCode,
-            preferredName: preferredName ?? null,
-            dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
-            ...(enrollmentDate ? { enrollmentDate: new Date(enrollmentDate) } : {}),
-            guardianName,
-            guardianRelationship: guardianRelationship ?? null,
-            guardianPhone,
-            guardianEmail: guardianEmail ?? null,
-            contactNumber,
-            country,
-            identityType,
-            identityNumber,
-            legalDocumentationStatus: legalDocumentationStatus ?? null,
-            address,
-            emergencyContact,
-            emergencyContactName: emergencyContactName ?? null,
-            emergencyContactPhone: emergencyContactPhone ?? null,
-            emergencyContactRelationship: emergencyContactRelationship ?? null,
-            previousSchool: previousSchool ?? null,
-            previousEducationLevel: previousEducationLevel ?? null,
-            educationLevel: educationLevel ?? null,
-            medicalInformation: medicalInformation ?? null,
-            allergies: allergies ?? null,
-            notes,
-            classId: classId || null,
-            gender,
-            status,
-            boardingType,
-            studentCouncilRole,
-          },
+        return tx.student.update({
+          where: { id, AND: { userId: existingStudent.userId } },
+          data: details,
           include: {
             user: { select: { id: true, firstName: true, lastName: true, email: true, username: true, role: true, isActive: true, profilePhotoUrl: true } },
             class: true,
@@ -3711,7 +3577,9 @@ async function startServer() {
         });
       });
 
-      const statusChanged = status !== undefined && status !== existingStudent.status;
+      const auditName = fullName(updated.user) || updated.studentCode;
+      const status = updated.status;
+      const statusChanged = details.status !== undefined && status !== existingStudent.status;
       await createAuditLog(
         jwtUser.userId,
         jwtUser.email,
@@ -3728,6 +3596,8 @@ async function startServer() {
 
       res.json(updated);
     } catch (err) {
+      const failure = studentWriteError(err);
+      if (failure) { res.status(failure.status).json({ error: failure.error }); return; }
       logger.error("Error updating student:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
@@ -3737,9 +3607,16 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     const { id } = req.params;
     try {
-      const student = await prisma.student.findUnique({ where: { id }, include: { user: true } });
+      const student = await prisma.student.findUnique({
+        where: { id },
+        select: { studentCode: true, userId: true, user: { select: { firstName: true, lastName: true } } },
+      });
       if (!student) {
         res.status(404).json({ error: "Student not found" });
+        return;
+      }
+      if (!student.studentCode || req.body?.studentCode !== student.studentCode) {
+        res.status(409).json({ error: "The student ID does not match. Refresh the profile and try again." });
         return;
       }
       const label = `${fullName(student.user) || "Unnamed"} (${student.studentCode})`;
@@ -3768,7 +3645,7 @@ async function startServer() {
         await tx.dutyAssignment.deleteMany({ where: { studentId: id } });
         await tx.studentDocument.deleteMany({ where: { studentId: id } });
 
-        await tx.student.delete({ where: { id } });
+        await tx.student.delete({ where: { id, studentCode: student.studentCode, AND: { userId: student.userId } } });
 
         if (student.userId) {
           const userId = student.userId;
@@ -3808,6 +3685,10 @@ async function startServer() {
 
       res.json({ message: "Student deleted successfully" });
     } catch (err: any) {
+      if (err.code === "P2025") {
+        res.status(409).json({ error: "The record changed. Refresh the profile before deleting it." });
+        return;
+      }
       logger.error("Error deleting student:", err);
       if (err.code === "P2003" || err.code === "P2014") {
         res.status(400).json({ error: "This student has related records that couldn't be removed automatically. Please contact support." });
@@ -5313,9 +5194,6 @@ async function startServer() {
   };
 
   // ── Admissions & Enrollment API ────────────────────────────────────────────
-  const ADMISSION_MANAGER_ROLES = ["ADMIN", "STAFF"];
-  const canManageAdmissions = (role: string) => ADMISSION_MANAGER_ROLES.includes(role);
-  const admissionDb = prisma as any;
   const requiredAdmissionDocuments = [
     { title: "Identity / UNHCR / PPN / CCN", documentType: "IDENTITY" },
     { title: "Previous education record", documentType: "SCHOOL_RECORD" },
@@ -5324,10 +5202,35 @@ async function startServer() {
     { title: "Student photo", documentType: "PHOTO" },
   ];
 
-  const parseAdmissionDate = (value: unknown): Date | null => {
-    if (!value || typeof value !== "string") return null;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
+  const admissionProfile = (body: z.infer<typeof schemas.admissionApplication>) => {
+    const { status, applicantName, dateOfBirth, boardingType, legalDocumentationStatus, priority, ...optional } = body;
+    return {
+      applicantName,
+      ...Object.fromEntries(Object.entries(optional).map(([key, value]) => [key, value || null])),
+      dateOfBirth: dateOfBirth === undefined ? undefined : dateOfBirth ? new Date(dateOfBirth) : null,
+      boardingType: boardingType === "" ? "DAY" : boardingType,
+      legalDocumentationStatus: legalDocumentationStatus === "" ? "PENDING" : legalDocumentationStatus,
+      priority: priority === "" ? "NORMAL" : priority,
+    };
+  };
+
+  const lockAdmission = async (tx: Prisma.TransactionClient, id: string) => {
+    const [current] = await tx.$queryRaw<{ status: string; convertedStudentId: string | null }[]>`
+      SELECT status, "convertedStudentId" FROM "AdmissionApplication" WHERE id = ${id} FOR UPDATE
+    `;
+    if (!current) throw Object.assign(new Error("Admission application not found"), { http: 404 });
+    if (current.convertedStudentId || current.status === "ENROLLED") {
+      throw Object.assign(new Error("Already enrolled. Update the student profile instead."), { http: 409 });
+    }
+    return current;
+  };
+
+  const requireActiveStudentClass = async (tx: Prisma.TransactionClient, id?: string | null) => {
+    if (!id) return;
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM "Class" WHERE id = ${id} AND status = 'ACTIVE' FOR SHARE
+    `;
+    if (!rows.length) throw Object.assign(new Error("Select an active class or leave the class unassigned."), { http: 400 });
   };
 
   const splitApplicantName = (name: string) => {
@@ -5336,24 +5239,22 @@ async function startServer() {
     return { firstName: parts.slice(0, -1).join(" "), lastName: parts.at(-1) || "" };
   };
 
-  const nextAdmissionNo = async (tx: any) => {
-    const year = new Date().getFullYear();
-    const count = await tx.admissionApplication.count({
-      where: { applicationNo: { startsWith: `APP-${year}-` } },
-    });
-    return `APP-${year}-${String(count + 1).padStart(4, "0")}`;
+  const nextSchoolNumber = async (tx: Prisma.TransactionClient, kind: "APP" | "ST") => {
+    const prefix = `${kind}-${schoolDateKey().slice(0, 4)}-`;
+    const table = kind === "APP" ? Prisma.sql`"AdmissionApplication"` : Prisma.sql`"Student"`;
+    const column = kind === "APP" ? Prisma.sql`"applicationNo"` : Prisma.sql`"studentCode"`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${prefix}))`;
+    const [row] = await tx.$queryRaw<{ next: string }[]>`
+      SELECT (COALESCE(MAX(substring(${column} FROM '[0-9]+$')::numeric), 0) + 1)::text AS next
+      FROM ${table} WHERE ${column} ~ ${`^${prefix}[0-9]+$`}
+    `;
+    return prefix + row.next.padStart(kind === "APP" ? 4 : 3, "0");
   };
-
-  const nextStudentCode = async (tx: any) => {
-    const year = new Date().getFullYear();
-    const count = await tx.student.count({
-      where: { studentCode: { startsWith: `ST-${year}-` } },
-    });
-    return `ST-${year}-${String(count + 1).padStart(3, "0")}`;
-  };
+  const nextAdmissionNo = (tx: Prisma.TransactionClient) => nextSchoolNumber(tx, "APP");
+  const nextStudentCode = (tx: Prisma.TransactionClient) => nextSchoolNumber(tx, "ST");
 
   const addAdmissionTimeline = async (
-    tx: any,
+    tx: Prisma.TransactionClient,
     applicationId: string,
     eventType: string,
     title: string,
@@ -5377,26 +5278,36 @@ async function startServer() {
   const admissionInclude = {
     documents: { orderBy: { createdAt: "asc" } },
     timeline: { orderBy: { createdAt: "asc" } },
-  };
+  } as const;
 
-  app.get("/api/admissions", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
+  app.get("/api/admissions/class-options", authMiddleware, requirePermission("manage_admissions"), async (_req, res) => {
+    try {
+      const classes = await prisma.class.findMany({
+        where: { status: "ACTIVE" },
+        select: { id: true, name: true, academicYear: true },
+        orderBy: [{ academicYear: "desc" }, { name: "asc" }],
+      });
+      res.json(classes);
+    } catch (err) {
+      logger.error("Error fetching admission classes:", err);
+      res.status(500).json({ error: "Could not load active classes." });
     }
+  });
+
+  app.get("/api/admissions", authMiddleware, requirePermission("view_admissions"), async (req, res) => {
     const { status, q, targetLevel, boardingType, legalDocumentationStatus } = req.query as Record<string, string | undefined>;
     try {
-      const applications = await admissionDb.admissionApplication.findMany({
+      const applications = await prisma.admissionApplication.findMany({
         where: {
           ...(status && status !== "all" ? { status } : {}),
-          ...(targetLevel && targetLevel !== "all" ? { targetLevel } : {}),
+          ...(targetLevel && targetLevel !== "all" ? { targetLevel: { equals: targetLevel, mode: "insensitive" } } : {}),
           ...(boardingType && boardingType !== "all" ? { boardingType } : {}),
           ...(legalDocumentationStatus && legalDocumentationStatus !== "all" ? { legalDocumentationStatus } : {}),
           ...(q
             ? {
                 OR: [
                   { applicantName: { contains: q, mode: "insensitive" } },
+                  { preferredName: { contains: q, mode: "insensitive" } },
                   { applicationNo: { contains: q, mode: "insensitive" } },
                   { guardianName: { contains: q, mode: "insensitive" } },
                   { identityNumber: { contains: q, mode: "insensitive" } },
@@ -5404,7 +5315,11 @@ async function startServer() {
               }
             : {}),
         },
-        include: { documents: true },
+        select: {
+          id: true, applicationNo: true, applicantName: true, preferredName: true, guardianName: true,
+          targetLevel: true, status: true, submittedAt: true, interviewAt: true, boardingType: true,
+          legalDocumentationStatus: true, documents: { select: { checklistStatus: true } },
+        },
         orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }],
       });
       res.json(applications);
@@ -5414,57 +5329,22 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions", authMiddleware, validate(schemas.admissionApplication), async (req, res) => {
+  app.post("/api/admissions", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionApplication), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     try {
       const application = await prisma.$transaction(async (tx) => {
+        await requireActiveStudentClass(tx, req.body.targetClassId);
         const applicationNo = await nextAdmissionNo(tx);
-        const created = await (tx as any).admissionApplication.create({
+        const created = await tx.admissionApplication.create({
           data: {
             applicationNo,
-            applicantName: req.body.applicantName,
-            preferredName: req.body.preferredName || null,
-            email: req.body.email || null,
-            dateOfBirth: parseAdmissionDate(req.body.dateOfBirth),
-            gender: req.body.gender || null,
-            country: req.body.country || null,
-            address: req.body.address || null,
-            contactNumber: req.body.contactNumber || null,
-            targetLevel: req.body.targetLevel || null,
-            targetClassId: req.body.targetClassId || null,
-            previousSchool: req.body.previousSchool || null,
-            previousEducationLevel: req.body.previousEducationLevel || null,
-            previousEducationNotes: req.body.previousEducationNotes || null,
-            guardianName: req.body.guardianName || null,
-            guardianRelationship: req.body.guardianRelationship || null,
-            guardianPhone: req.body.guardianPhone || null,
-            guardianEmail: req.body.guardianEmail || null,
-            emergencyContactName: req.body.emergencyContactName || null,
-            emergencyContactPhone: req.body.emergencyContactPhone || null,
-            emergencyContactRelationship: req.body.emergencyContactRelationship || null,
-            identityType: req.body.identityType || null,
-            identityNumber: req.body.identityNumber || null,
-            legalDocumentationStatus: req.body.legalDocumentationStatus || "PENDING",
-            boardingType: req.body.boardingType || "DAY",
-            medicalInformation: req.body.medicalInformation || null,
-            allergies: req.body.allergies || null,
-            medicationNotes: req.body.medicationNotes || null,
-            interviewAt: parseAdmissionDate(req.body.interviewAt),
-            interviewMode: req.body.interviewMode || null,
-            interviewLocation: req.body.interviewLocation || null,
-            interviewNotes: req.body.interviewNotes || null,
+            ...admissionProfile(req.body),
             status: req.body.status || "SUBMITTED",
-            priority: req.body.priority || "NORMAL",
-            notes: req.body.notes || null,
             createdById: jwtUser.userId,
             createdByName: jwtUser.email,
           },
         });
-        await (tx as any).admissionDocument.createMany({
+        await tx.admissionDocument.createMany({
           data: requiredAdmissionDocuments.map((doc) => ({
             applicationId: created.id,
             ...doc,
@@ -5472,12 +5352,16 @@ async function startServer() {
           })),
         });
         await addAdmissionTimeline(tx, created.id, "CREATED", "Application submitted", `Application ${applicationNo} created.`, null, created.status, jwtUser);
-        return (tx as any).admissionApplication.findUnique({ where: { id: created.id }, include: admissionInclude });
+        return tx.admissionApplication.findUniqueOrThrow({ where: { id: created.id }, include: admissionInclude });
       });
 
       await createAuditLog(jwtUser.userId, jwtUser.email, "CREATE", "ADMISSION", application.id, `Admission application ${application.applicationNo} created.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.status(201).json(application);
     } catch (err: any) {
+      if (err.http) {
+        res.status(err.http).json({ error: err.message });
+        return;
+      }
       logger.error("Error creating admission application:", err);
       if (err.code === "P2002") {
         res.status(409).json({ error: "Admission application number already exists" });
@@ -5487,14 +5371,9 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admissions/:id", authMiddleware, async (req, res) => {
-    const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
+  app.get("/api/admissions/:id", authMiddleware, requirePermission("view_admissions"), async (req, res) => {
     try {
-      const application = await admissionDb.admissionApplication.findUnique({
+      const application = await prisma.admissionApplication.findUnique({
         where: { id: req.params.id },
         include: admissionInclude,
       });
@@ -5509,61 +5388,26 @@ async function startServer() {
     }
   });
 
-  app.put("/api/admissions/:id", authMiddleware, validate(schemas.admissionApplication), async (req, res) => {
+  app.put("/api/admissions/:id", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionApplication), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     try {
-      const updated = await admissionDb.admissionApplication.update({
-        where: { id: req.params.id },
-        data: {
-          applicantName: req.body.applicantName,
-          preferredName: req.body.preferredName || null,
-          email: req.body.email || null,
-          dateOfBirth: parseAdmissionDate(req.body.dateOfBirth),
-          gender: req.body.gender || null,
-          country: req.body.country || null,
-          address: req.body.address || null,
-          contactNumber: req.body.contactNumber || null,
-          targetLevel: req.body.targetLevel || null,
-          targetClassId: req.body.targetClassId || null,
-          previousSchool: req.body.previousSchool || null,
-          previousEducationLevel: req.body.previousEducationLevel || null,
-          previousEducationNotes: req.body.previousEducationNotes || null,
-          guardianName: req.body.guardianName || null,
-          guardianRelationship: req.body.guardianRelationship || null,
-          guardianPhone: req.body.guardianPhone || null,
-          guardianEmail: req.body.guardianEmail || null,
-          emergencyContactName: req.body.emergencyContactName || null,
-          emergencyContactPhone: req.body.emergencyContactPhone || null,
-          emergencyContactRelationship: req.body.emergencyContactRelationship || null,
-          identityType: req.body.identityType || null,
-          identityNumber: req.body.identityNumber || null,
-          legalDocumentationStatus: req.body.legalDocumentationStatus || "PENDING",
-          boardingType: req.body.boardingType || "DAY",
-          medicalInformation: req.body.medicalInformation || null,
-          allergies: req.body.allergies || null,
-          medicationNotes: req.body.medicationNotes || null,
-          priority: req.body.priority || "NORMAL",
-          notes: req.body.notes || null,
-        },
-        include: admissionInclude,
-      });
-      await admissionDb.admissionTimelineEvent.create({
-        data: {
-          applicationId: req.params.id,
-          eventType: "UPDATED",
-          title: "Application updated",
-          description: "Application profile information was updated.",
-          createdById: jwtUser.userId,
-          createdByName: jwtUser.email,
-        },
+      const updated = await prisma.$transaction(async tx => {
+        await lockAdmission(tx, req.params.id);
+        await requireActiveStudentClass(tx, req.body.targetClassId);
+        await addAdmissionTimeline(tx, req.params.id, "UPDATED", "Application updated", null, null, null, jwtUser);
+        return tx.admissionApplication.update({
+          where: { id: req.params.id },
+          data: admissionProfile(req.body),
+          include: admissionInclude,
+        });
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "ADMISSION", updated.id, `Admission application ${updated.applicationNo || updated.id} updated.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(updated);
     } catch (err: any) {
+      if (err.http) {
+        res.status(err.http).json({ error: err.message });
+        return;
+      }
       logger.error("Error updating admission application:", err);
       if (err.code === "P2025") {
         res.status(404).json({ error: "Admission application not found" });
@@ -5573,29 +5417,23 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions/:id/status", authMiddleware, validate(schemas.admissionStatusUpdate), async (req, res) => {
+  app.post("/api/admissions/:id/status", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionStatusUpdate), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const current = await (tx as any).admissionApplication.findUnique({ where: { id: req.params.id } });
-        if (!current) throw Object.assign(new Error("Admission application not found"), { http: 404 });
-        const updated = await (tx as any).admissionApplication.update({
+        const current = await lockAdmission(tx, req.params.id);
+        await addAdmissionTimeline(tx, req.params.id, "STATUS", "Status changed", req.body.notes || null, current.status, req.body.status, jwtUser);
+        return tx.admissionApplication.update({
           where: { id: req.params.id },
-          data: { status: req.body.status },
+          data: { status: req.body.status, decisionAt: null, decisionById: null, decisionByName: null, decisionNotes: null },
           include: admissionInclude,
         });
-        await addAdmissionTimeline(tx, req.params.id, "STATUS", "Status changed", req.body.notes || null, current.status, req.body.status, jwtUser);
-        return updated;
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "STATUS", "ADMISSION", result.id, `Admission status changed to ${result.status}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
     } catch (err: any) {
-      if (err.http === 404) {
-        res.status(404).json({ error: err.message });
+      if (err.http) {
+        res.status(err.http).json({ error: err.message });
         return;
       }
       logger.error("Error updating admission status:", err);
@@ -5603,40 +5441,30 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions/:id/interview", authMiddleware, validate(schemas.admissionInterview), async (req, res) => {
+  app.post("/api/admissions/:id/interview", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionInterview), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const interviewAt = parseAdmissionDate(req.body.interviewAt);
-    if (!interviewAt) {
-      res.status(400).json({ error: "interviewAt: invalid date" });
-      return;
-    }
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const current = await (tx as any).admissionApplication.findUnique({ where: { id: req.params.id } });
-        if (!current) throw Object.assign(new Error("Admission application not found"), { http: 404 });
-        const updated = await (tx as any).admissionApplication.update({
+        const current = await lockAdmission(tx, req.params.id);
+        await addAdmissionTimeline(tx, req.params.id, "INTERVIEW", "Interview scheduled", req.body.interviewNotes || null, current.status, "INTERVIEW_SCHEDULED", jwtUser);
+        return tx.admissionApplication.update({
           where: { id: req.params.id },
           data: {
-            interviewAt,
+            interviewAt: req.body.interviewAt,
             interviewMode: req.body.interviewMode || null,
             interviewLocation: req.body.interviewLocation || null,
             interviewNotes: req.body.interviewNotes || null,
             status: "INTERVIEW_SCHEDULED",
+            decisionAt: null, decisionById: null, decisionByName: null, decisionNotes: null,
           },
           include: admissionInclude,
         });
-        await addAdmissionTimeline(tx, req.params.id, "INTERVIEW", "Interview scheduled", req.body.interviewNotes || null, current.status, "INTERVIEW_SCHEDULED", jwtUser);
-        return updated;
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "SCHEDULE", "ADMISSION", result.id, `Interview scheduled for ${result.applicationNo || result.id}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
     } catch (err: any) {
-      if (err.http === 404) {
-        res.status(404).json({ error: err.message });
+      if (err.http) {
+        res.status(err.http).json({ error: err.message });
         return;
       }
       logger.error("Error scheduling admission interview:", err);
@@ -5644,17 +5472,13 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions/:id/decision", authMiddleware, validate(schemas.admissionDecision), async (req, res) => {
+  app.post("/api/admissions/:id/decision", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionDecision), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const current = await (tx as any).admissionApplication.findUnique({ where: { id: req.params.id } });
-        if (!current) throw Object.assign(new Error("Admission application not found"), { http: 404 });
-        const updated = await (tx as any).admissionApplication.update({
+        const current = await lockAdmission(tx, req.params.id);
+        await addAdmissionTimeline(tx, req.params.id, "DECISION", "Decision recorded", req.body.decisionNotes || null, current.status, req.body.status, jwtUser);
+        return tx.admissionApplication.update({
           where: { id: req.params.id },
           data: {
             status: req.body.status,
@@ -5665,14 +5489,12 @@ async function startServer() {
           },
           include: admissionInclude,
         });
-        await addAdmissionTimeline(tx, req.params.id, "DECISION", `Decision: ${req.body.status}`, req.body.decisionNotes || null, current.status, req.body.status, jwtUser);
-        return updated;
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "DECISION", "ADMISSION", result.id, `Admission decision set to ${result.status}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(result);
     } catch (err: any) {
-      if (err.http === 404) {
-        res.status(404).json({ error: err.message });
+      if (err.http) {
+        res.status(err.http).json({ error: err.message });
         return;
       }
       logger.error("Error recording admission decision:", err);
@@ -5680,10 +5502,10 @@ async function startServer() {
     }
   });
 
-  app.get("/api/admissions/:id/documents/:documentId/file", authMiddleware, requireRoles(...ADMISSION_MANAGER_ROLES), async (req, res) => {
+  app.get("/api/admissions/:id/documents/:documentId/file", authMiddleware, requirePermission("view_admissions"), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
     try {
-      const document = await admissionDb.admissionDocument.findFirst({
+      const document = await prisma.admissionDocument.findFirst({
         where: { id: req.params.documentId, applicationId: req.params.id },
         select: { id: true, title: true, fileUrl: true, fileName: true },
       });
@@ -5703,93 +5525,90 @@ async function startServer() {
     }
   });
 
-  app.post("/api/admissions/:id/documents", authMiddleware, requireRoles(...ADMISSION_MANAGER_ROLES), uploadAdmissionFile, validate(schemas.admissionDocument), async (req, res) => {
+  const admissionVerification = (status: string, user: JwtPayload) => status === "VERIFIED"
+    ? { verifiedAt: new Date(), verifiedById: user.userId, verifiedByName: user.email }
+    : { verifiedAt: null, verifiedById: null, verifiedByName: null };
+
+  app.post("/api/admissions/:id/documents", authMiddleware, requirePermission("manage_admissions"), uploadAdmissionFile, async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    const file = (req as any).file as Express.Multer.File | undefined;
+    const file = req.file;
+    const parsed = schemas.admissionDocument.safeParse(req.body);
+    if (!parsed.success || (parsed.data.documentId && !file)) {
+      if (file) await fs.promises.unlink(file.path).catch(() => {});
+      res.status(400).json({ error: parsed.success ? "Choose a file to attach." : "Check the document title and status." });
+      return;
+    }
+    const body = parsed.data;
+    const status = body.checklistStatus || (file ? "RECEIVED" : "PENDING");
     try {
-      const document = await admissionDb.admissionDocument.create({
-        data: {
-          applicationId: req.params.id,
-          title: req.body.title,
-          documentType: req.body.documentType || "OTHER",
-          checklistStatus: req.body.checklistStatus || (file ? "RECEIVED" : "PENDING"),
+      const document = await prisma.$transaction(async tx => {
+        await lockAdmission(tx, req.params.id);
+        const upload = {
+          checklistStatus: status,
           fileUrl: file ? `/uploads/admissions/${file.filename}` : null,
           fileName: file?.originalname || null,
           fileSize: file?.size || 0,
           mimeType: file?.mimetype || "application/octet-stream",
-          notes: req.body.notes || null,
           uploadedById: jwtUser.userId,
           uploadedByName: jwtUser.email,
-        },
-      });
-      await admissionDb.admissionTimelineEvent.create({
-        data: {
-          applicationId: req.params.id,
-          eventType: "DOCUMENT",
-          title: file ? "Document uploaded" : "Checklist item added",
-          description: document.title,
-          createdById: jwtUser.userId,
-          createdByName: jwtUser.email,
-        },
+          ...admissionVerification(status, jwtUser),
+        };
+        const saved = body.documentId
+          ? await tx.admissionDocument.update({
+              where: { id: body.documentId, applicationId: req.params.id, fileUrl: null },
+              data: upload,
+            })
+          : await tx.admissionDocument.create({
+              data: {
+                applicationId: req.params.id,
+                title: body.title,
+                documentType: body.documentType || "OTHER",
+                notes: body.notes || null,
+                ...upload,
+              },
+            });
+        await addAdmissionTimeline(tx, req.params.id, "DOCUMENT", file ? "Document uploaded" : "Checklist item added", saved.title, null, null, jwtUser);
+        return saved;
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "CREATE", "ADMISSION_DOCUMENT", document.id, `Admission document '${document.title}' added.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.status(201).json(document);
     } catch (err: any) {
-      if (file) fs.promises.unlink(file.path).catch(() => {});
-      logger.error("Error creating admission document:", err);
-      if (err.code === "P2003") {
-        res.status(404).json({ error: "Admission application not found" });
+      if (file) await fs.promises.unlink(file.path).catch(() => {});
+      if (err.http || err.code === "P2025") {
+        res.status(err.http || 409).json({ error: err.http ? err.message : "Checklist item unavailable or already has a file." });
         return;
       }
+      logger.error("Error saving admission document:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
 
-  app.put("/api/admissions/:id/documents/:documentId", authMiddleware, validate(schemas.admissionDocument), async (req, res) => {
+  app.put("/api/admissions/:id/documents/:documentId", authMiddleware, requirePermission("manage_admissions"), validate(schemas.admissionDocument), async (req, res) => {
     const jwtUser = (req as any).user as JwtPayload;
-    if (!canManageAdmissions(jwtUser.role)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
     try {
-      const existingDocument = await admissionDb.admissionDocument.findFirst({
-        where: { id: req.params.documentId, applicationId: req.params.id },
-        select: { id: true },
-      });
-      if (!existingDocument) {
-        res.status(404).json({ error: "Admission document not found" });
-        return;
-      }
-      const document = await admissionDb.admissionDocument.update({
-        where: { id: existingDocument.id },
-        data: {
-          title: req.body.title,
-          documentType: req.body.documentType || "OTHER",
-          checklistStatus: req.body.checklistStatus || "PENDING",
-          notes: req.body.notes || null,
-          ...(req.body.checklistStatus === "VERIFIED"
-            ? { verifiedAt: new Date(), verifiedById: jwtUser.userId, verifiedByName: jwtUser.email }
-            : {}),
-        },
-      });
-      await admissionDb.admissionTimelineEvent.create({
-        data: {
-          applicationId: req.params.id,
-          eventType: "DOCUMENT",
-          title: "Document checklist updated",
-          description: `${document.title}: ${document.checklistStatus}`,
-          createdById: jwtUser.userId,
-          createdByName: jwtUser.email,
-        },
+      const document = await prisma.$transaction(async tx => {
+        await lockAdmission(tx, req.params.id);
+        const saved = await tx.admissionDocument.update({
+          where: { id: req.params.documentId, applicationId: req.params.id },
+          data: {
+            title: req.body.title,
+            documentType: req.body.documentType || undefined,
+            checklistStatus: req.body.checklistStatus,
+            notes: req.body.notes,
+            ...(req.body.checklistStatus ? admissionVerification(req.body.checklistStatus, jwtUser) : {}),
+          },
+        });
+        await addAdmissionTimeline(tx, req.params.id, "DOCUMENT", "Document checklist updated", `${saved.title} · ${saved.checklistStatus.replaceAll("_", " ").toLowerCase()}`, null, null, jwtUser);
+        return saved;
       });
       await createAuditLog(jwtUser.userId, jwtUser.email, "UPDATE", "ADMISSION_DOCUMENT", document.id, `Admission document '${document.title}' updated.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.json(document);
     } catch (err: any) {
-      logger.error("Error updating admission document:", err);
-      if (err.code === "P2025") {
-        res.status(404).json({ error: "Admission document not found" });
+      if (err.http || err.code === "P2025") {
+        res.status(err.http || 404).json({ error: err.http ? err.message : "Admission document not found" });
         return;
       }
+      logger.error("Error updating admission document:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
@@ -5798,17 +5617,22 @@ async function startServer() {
     const jwtUser = (req as any).user as JwtPayload;
     try {
       const result = await prisma.$transaction(async (tx) => {
-        const application = await (tx as any).admissionApplication.findUnique({
+        await lockAdmission(tx, req.params.id);
+        const application = await tx.admissionApplication.findUniqueOrThrow({
           where: { id: req.params.id },
           include: { documents: true },
         });
-        if (!application) throw Object.assign(new Error("Admission application not found"), { http: 404 });
         if (application.status !== "APPROVED") throw Object.assign(new Error("Only approved applications can be enrolled"), { http: 400 });
-        if (application.convertedStudentId) throw Object.assign(new Error("Application is already enrolled"), { http: 400 });
+        const classId = req.body.classId === undefined ? application.targetClassId : req.body.classId || null;
+        await requireActiveStudentClass(tx, classId);
+        if (application.dateOfBirth && req.body.enrollmentDate && req.body.enrollmentDate < schoolDateKey(application.dateOfBirth)) {
+          throw Object.assign(new Error("Enrollment cannot be before the applicant’s date of birth."), { http: 400 });
+        }
 
         const studentCode = req.body.studentCode || await nextStudentCode(tx);
         const { firstName, lastName } = splitApplicantName(application.applicantName);
-        const emailAddress = normalizeEmail(application.email || `${studentCode.toLowerCase().replace(/[^a-z0-9]/g, "")}@mrlc-student.edu`);
+        const emailId = studentCode.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const emailAddress = normalizeEmail(application.email || `${emailId || application.id}@mrlc-student.edu`);
         const initialPassword = await initialPasswordFor(req.body.password);
         const user = await tx.user.create({
           data: {
@@ -5824,7 +5648,19 @@ async function startServer() {
           data: {
             userId: user.id,
             studentCode,
+            preferredName: application.preferredName,
             dateOfBirth: application.dateOfBirth,
+            guardianRelationship: application.guardianRelationship,
+            guardianEmail: application.guardianEmail,
+            emergencyContactName: application.emergencyContactName,
+            emergencyContactPhone: application.emergencyContactPhone,
+            emergencyContactRelationship: application.emergencyContactRelationship,
+            previousSchool: application.previousSchool,
+            previousEducationLevel: application.previousEducationLevel,
+            legalDocumentationStatus: application.legalDocumentationStatus,
+            boardingType: application.boardingType || "DAY",
+            medicalInformation: application.medicalInformation,
+            allergies: application.allergies,
             guardianName: application.guardianName,
             guardianPhone: application.guardianPhone || application.contactNumber,
             contactNumber: application.contactNumber,
@@ -5835,15 +5671,10 @@ async function startServer() {
             emergencyContact: [application.emergencyContactName, application.emergencyContactPhone, application.emergencyContactRelationship].filter(Boolean).join(" | ") || null,
             notes: [
               application.notes ? `Admission notes: ${application.notes}` : null,
-              application.previousEducationLevel ? `Previous education: ${application.previousEducationLevel}` : null,
-              application.previousSchool ? `Previous school: ${application.previousSchool}` : null,
-              application.boardingType ? `Boarding/day: ${application.boardingType}` : null,
-              application.legalDocumentationStatus ? `Legal documentation: ${application.legalDocumentationStatus}` : null,
-              application.medicalInformation ? `Medical: ${application.medicalInformation}` : null,
-              application.allergies ? `Allergies: ${application.allergies}` : null,
+              application.previousEducationNotes ? `Previous education: ${application.previousEducationNotes}` : null,
               application.medicationNotes ? `Medication: ${application.medicationNotes}` : null,
             ].filter(Boolean).join("\n"),
-            classId: req.body.classId || application.targetClassId || null,
+            classId,
             gender: application.gender,
             status: "ACTIVE",
             enrollmentDate: req.body.enrollmentDate ? new Date(req.body.enrollmentDate) : new Date(),
@@ -5851,13 +5682,13 @@ async function startServer() {
           include: { user: { select: { id: true, firstName: true, lastName: true, email: true } }, class: true },
         });
 
-        for (const document of application.documents.filter((doc: any) => doc.fileUrl)) {
+        for (const document of application.documents.filter(doc => doc.fileUrl && ["RECEIVED", "VERIFIED"].includes(doc.checklistStatus))) {
           await tx.studentDocument.create({
             data: {
               studentId: student.id,
               title: document.title,
               documentType: document.documentType,
-              fileUrl: document.fileUrl,
+              fileUrl: document.fileUrl!,
               fileName: document.fileName || document.title,
               fileSize: document.fileSize || 0,
               mimeType: document.mimeType || "application/octet-stream",
@@ -5868,7 +5699,8 @@ async function startServer() {
           });
         }
 
-        const updatedApplication = await (tx as any).admissionApplication.update({
+        await addAdmissionTimeline(tx, application.id, "ENROLLED", "Converted to student", `Created student ${student.studentCode}.`, application.status, "ENROLLED", jwtUser);
+        const updatedApplication = await tx.admissionApplication.update({
           where: { id: application.id },
           data: {
             status: "ENROLLED",
@@ -5878,14 +5710,12 @@ async function startServer() {
           },
           include: admissionInclude,
         });
-        await addAdmissionTimeline(tx, application.id, "ENROLLED", "Converted to student", `Created student ${student.studentCode}.`, application.status, "ENROLLED", jwtUser);
         return { application: updatedApplication, student, temporaryPassword: initialPassword.temporaryPassword };
       });
 
       await createAuditLog(jwtUser.userId, jwtUser.email, "CONVERT", "ADMISSION", result.application.id, `Admission ${result.application.applicationNo} converted to student ${result.student.studentCode}.`, req.ip, req.headers["user-agent"] || null, "SUCCESS");
       res.status(201).json(result);
     } catch (err: any) {
-      logger.error("Error converting admission application:", err);
       if (err.http) {
         res.status(err.http).json({ error: err.message });
         return;
@@ -5894,6 +5724,7 @@ async function startServer() {
         res.status(409).json({ error: "Student code or email already exists" });
         return;
       }
+      logger.error("Error converting admission application:", err);
       res.status(500).json({ error: "Internal Server Error" });
     }
   });
@@ -7973,7 +7804,7 @@ async function startServer() {
     }
   });
 
-  const { feeReceiptPayload, expenseCanView, buildStudentFeeOverview } = registerFinanceRoutes(app, { authMiddleware, createAuditLog, logger, prisma, schemas, syncBudgetSpending, validate });
+  const { buildStudentTransactionRows, expenseCanView, buildStudentFeeOverview } = registerFinanceRoutes(app, { authMiddleware, createAuditLog, logger, prisma, schemas, syncBudgetSpending, validate });
 
   registerFinancialReportRoutes(app, { authMiddleware, expenseCanView, logger, prisma });
 

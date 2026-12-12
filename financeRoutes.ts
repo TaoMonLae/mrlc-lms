@@ -146,10 +146,15 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     const [fees, openAssignments] = await Promise.all([
       prisma.feePayment.findMany({
         where: { studentId },
-        include: { student: { include: { user: true, class: true } } }
+        include: { student: { select: {
+          id: true, studentCode: true, classId: true,
+          user: { select: { firstName: true, lastName: true, email: true } },
+          class: { select: { name: true } },
+        } } },
+        orderBy: [{ paidDate: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
       }),
       prisma.feeAssignment.findMany({
-        where: { studentId, status: { not: "PAID" } },
+        where: { studentId, status: { notIn: ["PAID", "WAIVED"] }, feePayment: null },
         include: { feeItem: true },
       }),
     ]);
@@ -166,7 +171,7 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
       discountAmount: a.discountAmount ?? 0,
       paidAmount: a.paidAmount ?? 0,
       balance: a.outstandingAmount,
-      currency: fallbackCurrency,
+      currency: a.feeItem.currency,
       status: a.status,
       description: a.feeItem?.name ? `${a.feeItem.name} (Assigned)` : "Assigned Fee",
       paymentMethod: null,
@@ -3122,5 +3127,5 @@ export function registerFinanceRoutes(app: Express, ctx: FinanceRoutesContext) {
     }
   });
 
-  return { feeReceiptPayload, expenseCanView, buildStudentFeeOverview };
+  return { feeReceiptPayload, expenseCanView, buildStudentFeeOverview, buildStudentTransactionRows };
 }

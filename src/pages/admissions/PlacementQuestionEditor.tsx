@@ -8,6 +8,8 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { apiGet, apiSend } from '../../lib/api';
 import { PLACEMENT_BANDS, PLACEMENT_BAND_GRADES, PLACEMENT_BAND_LABELS, PLACEMENT_SECTIONS, PLACEMENT_SECTION_IDS, type PlacementBand, type PlacementSectionId } from '../../../shared/placementTest';
+import { useAuth } from '../../providers/AuthProvider';
+import { placementDate as when } from './placementShared';
 import { StudentQuestionPreview, readLocalDraft, useUnsavedGuard, writeLocalDraft, type LocalDraft } from './placementEditing';
 
 interface BankQuestion { id: string; section: PlacementSectionId; band: PlacementBand; skill: string; passageId: string | null; prompt: string; options: string[]; answer: number; active: boolean; updatedAt: string }
@@ -20,7 +22,6 @@ interface Draft { section: PlacementSectionId; band: PlacementBand; skill: strin
 const letter = (i: number) => String.fromCharCode(65 + i);
 const pct = (part: number, whole: number) => whole ? Math.round((part / whole) * 100) : 0;
 const same = (a: Draft | null, b: Draft | null) => JSON.stringify(a) === JSON.stringify(b);
-const when = (value: string) => new Date(value).toLocaleString('en-MY', { dateStyle: 'medium', timeStyle: 'short' });
 
 function toDraft(q: BankQuestion): Draft {
   return { section: q.section, band: q.band, skill: q.skill, passageId: q.passageId ?? '', prompt: q.prompt, options: [...q.options], answer: q.answer, active: q.active };
@@ -34,14 +35,20 @@ function problems(draft: Draft) {
   if (options.length < 2) errors.options = 'Add at least two answer choices.';
   else if (options.some(o => !o)) errors.options = 'Fill in every answer choice, or remove the empty ones.';
   else if (new Set(options).size !== options.length) errors.options = 'Two answer choices are the same.';
+  else if (draft.answer < 0 || draft.answer >= options.length) errors.options = 'Mark the correct answer before saving.';
   return errors;
 }
 
 export default function PlacementQuestionEditor() {
   const { formId = '', questionId = 'new' } = useParams();
+  const { user } = useAuth();
+  const storageKey = `mrlc-placement-question:${user?.id}:${formId}:${questionId}`;
+  return <Editor key={storageKey} formId={formId} questionId={questionId} storageKey={storageKey} />;
+}
+
+function Editor({ formId, questionId, storageKey }: { formId: string; questionId: string; storageKey: string }) {
   const [params] = useSearchParams();
   const isNew = questionId === 'new';
-  const storageKey = `mrlc-placement-question:${formId}:${questionId}`;
   const [detail, setDetail] = useState<FormDetail | null>(null);
   const [original, setOriginal] = useState<BankQuestion | null>(null);
   const [initial, setInitial] = useState<Draft | null>(null);
@@ -69,7 +76,7 @@ export default function PlacementQuestionEditor() {
     if (isNew) {
       const section = (PLACEMENT_SECTION_IDS as readonly string[]).includes(params.get('section') || '') ? params.get('section') as PlacementSectionId : 'RLA';
       const band = (PLACEMENT_BANDS as readonly string[]).includes(params.get('band') || '') ? params.get('band') as PlacementBand : 'FOUNDATION';
-      base = { section, band, skill: '', passageId: '', prompt: '', options: ['', '', '', ''], answer: 0, active: true };
+      base = { section, band, skill: '', passageId: '', prompt: '', options: ['', '', '', ''], answer: -1, active: true };
     } else {
       question = data.questions.find(q => q.id === questionId) ?? null;
       if (!question) throw new Error('This question no longer exists in the draft.');
@@ -79,17 +86,17 @@ export default function PlacementQuestionEditor() {
     setOriginal(question);
     setInitial(base);
     setDraft(base);
-    const saved = readLocalDraft<Draft>(storageKey);
+    const saved = data.canEdit ? readLocalDraft<Draft>(storageKey) : null;
     setRestore(saved && !same(saved.value, base) ? saved : null);
   }, [formId, questionId, isNew, params, storageKey]);
 
   useEffect(() => { load().catch(err => setLoadError(err.message || 'This question could not load')); }, [load]);
 
   useEffect(() => {
-    if (!draft || !initial || restore) return;
+    if (!detail?.canEdit || !draft || !initial || restore) return;
     if (dirty) writeLocalDraft<Draft>(storageKey, { value: draft, savedAt: new Date().toISOString(), baseUpdatedAt: original?.updatedAt ?? null });
     else writeLocalDraft(storageKey, null);
-  }, [draft, initial, dirty, restore, storageKey, original]);
+  }, [detail, draft, initial, dirty, restore, storageKey, original]);
 
   const errors = useMemo(() => draft ? problems(draft) : {}, [draft]);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft(prev => prev ? { ...prev, [key]: value } : prev);
@@ -98,7 +105,7 @@ export default function PlacementQuestionEditor() {
 
   const save = useCallback(async (event?: FormEvent, addAnother = false) => {
     event?.preventDefault();
-    if (!draft || !detail || saving) return;
+    if (!draft || !detail?.canEdit || saving) return;
     if (Object.keys(errors).length) {
       setShowErrors(true);
       requestAnimationFrame(() => document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
@@ -114,7 +121,7 @@ export default function PlacementQuestionEditor() {
       writeLocalDraft(storageKey, null);
       toast.success(original ? 'Question saved to the draft' : 'Question added to the draft');
       if (addAnother) {
-        const next: Draft = { ...draft, skill: '', prompt: '', options: ['', '', '', ''], answer: 0 };
+        const next: Draft = { ...draft, skill: '', prompt: '', options: ['', '', '', ''], answer: -1 };
         setInitial(next);
         setDraft(next);
         setShowErrors(false);
@@ -155,7 +162,7 @@ export default function PlacementQuestionEditor() {
 
     {restore && <div role="status" className="mt-5 flex flex-col gap-3 rounded-sm border border-primary/40 bg-primary/5 p-4 sm:flex-row sm:items-center sm:justify-between">
       <p className="flex items-start gap-2 text-sm"><History className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" /><span>You have unsaved changes to this question from {when(restore.savedAt)}.{original && restore.baseUpdatedAt && restore.baseUpdatedAt !== original.updatedAt ? ' The question was saved by someone since then, so check their version before you restore yours.' : ''}</span></p>
-      <div className="flex shrink-0 gap-2">
+      <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" onClick={() => { writeLocalDraft(storageKey, null); setRestore(null); }}>Discard them</Button>
         <Button type="button" onClick={() => { setDraft(restore.value); setRestore(null); }}><RotateCcw className="mr-2 h-4 w-4" />Restore my changes</Button>
       </div>
@@ -165,7 +172,7 @@ export default function PlacementQuestionEditor() {
 
     <div className="mt-6 grid gap-6 pb-28 lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)]">
       <div className="space-y-6">
-        {!isNew && <section aria-labelledby="history-title" className="rounded-sm border border-border bg-card p-5 shadow-sm">
+        {!isNew && <section aria-labelledby="history-title" className="rounded-sm border border-border bg-card p-5">
           <h2 id="history-title" className="flex items-center gap-2 text-base font-semibold"><BarChart3 className="h-4 w-4" aria-hidden="true" />How students did on this question</h2>
           {!stats?.seen ? <p className="mt-2 text-sm text-muted-foreground">No students have had this question yet, so changing it affects no results.</p> : <>
             <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -182,26 +189,26 @@ export default function PlacementQuestionEditor() {
           </>}
         </section>}
 
-        <section aria-labelledby="where-title" className="rounded-sm border border-border bg-card p-5 shadow-sm">
+        <section aria-labelledby="where-title" className="rounded-sm border border-border bg-card p-5">
           <h2 id="where-title" className="text-base font-semibold">Where it appears</h2>
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <label className="text-sm font-medium">Subject
-              <select value={draft.section} disabled={!canEdit} onChange={event => set('section', event.target.value as PlacementSectionId)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <select value={draft.section} disabled={!canEdit || saving} onChange={event => set('section', event.target.value as PlacementSectionId)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
                 {PLACEMENT_SECTIONS.map(s => <option key={s.id} value={s.id}>{s.title}</option>)}
               </select>
             </label>
             <label className="text-sm font-medium">Level
-              <select value={draft.band} disabled={!canEdit} onChange={event => set('band', event.target.value as PlacementBand)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <select value={draft.band} disabled={!canEdit || saving} onChange={event => set('band', event.target.value as PlacementBand)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
                 {PLACEMENT_BANDS.map(b => <option key={b} value={b}>{PLACEMENT_BAND_LABELS[b]}</option>)}
               </select>
               <span className="mt-1 block text-xs font-normal text-muted-foreground">{PLACEMENT_BAND_GRADES[draft.band]}</span>
             </label>
             <label className="text-sm font-medium">Skill
-              <Input value={draft.skill} disabled={!canEdit} maxLength={80} aria-invalid={invalid('skill')} aria-describedby={invalid('skill') ? 'skill-error' : undefined} onChange={event => set('skill', event.target.value)} className="mt-1.5 aria-invalid:border-destructive" placeholder="For example: Main idea, Percent" />
+              <Input value={draft.skill} disabled={!canEdit || saving} maxLength={80} aria-invalid={invalid('skill')} aria-describedby={invalid('skill') ? 'skill-error' : undefined} onChange={event => set('skill', event.target.value)} className="mt-1.5 aria-invalid:border-destructive" placeholder="For example: Main idea, Percent" />
               {invalid('skill') && <span id="skill-error" className="mt-1 block text-xs font-medium text-destructive">{errors.skill}</span>}
             </label>
             <label className="text-sm font-medium">Passage <span className="font-normal text-muted-foreground">optional</span>
-              <select value={draft.passageId} disabled={!canEdit} onChange={event => set('passageId', event.target.value)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
+              <select value={draft.passageId} disabled={!canEdit || saving} onChange={event => set('passageId', event.target.value)} className="mt-1.5 h-10 w-full rounded-md border border-input bg-background px-3 text-sm">
                 <option value="">No passage</option>
                 {detail.passages.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}
               </select>
@@ -209,10 +216,10 @@ export default function PlacementQuestionEditor() {
           </div>
         </section>
 
-        <section aria-labelledby="question-title" className="rounded-sm border border-border bg-card p-5 shadow-sm">
+        <section aria-labelledby="question-title" className="rounded-sm border border-border bg-card p-5">
           <h2 id="question-title" className="text-base font-semibold">Question</h2>
           <label htmlFor="prompt" className="sr-only">Question text</label>
-          <Textarea id="prompt" ref={promptRef} value={draft.prompt} disabled={!canEdit} rows={4} maxLength={1500} aria-invalid={invalid('prompt')} aria-describedby={invalid('prompt') ? 'prompt-error' : 'prompt-hint'} onChange={event => set('prompt', event.target.value)} className="mt-3 aria-invalid:border-destructive" />
+          <Textarea id="prompt" ref={promptRef} value={draft.prompt} disabled={!canEdit || saving} rows={4} maxLength={1500} aria-invalid={invalid('prompt')} aria-describedby={invalid('prompt') ? 'prompt-error' : 'prompt-hint'} onChange={event => set('prompt', event.target.value)} className="mt-3 aria-invalid:border-destructive" />
           {invalid('prompt') ? <p id="prompt-error" className="mt-1 text-xs font-medium text-destructive">{errors.prompt}</p> : <p id="prompt-hint" className="mt-1 text-xs text-muted-foreground">Use plain words a newcomer learning English can read. A new line in the text starts a new line for students.</p>}
 
           <fieldset className="mt-6" aria-describedby={invalid('options') ? 'options-error' : 'options-hint'}>
@@ -220,18 +227,18 @@ export default function PlacementQuestionEditor() {
             <p id="options-hint" className="text-xs text-muted-foreground">Select the correct answer. Wrong answers work best when they come from mistakes students really make.</p>
             <div className="mt-3 space-y-2">
               {draft.options.map((option, i) => <div key={i} className={`flex items-center gap-2 rounded-md border p-1.5 pl-3 ${draft.answer === i ? 'border-success bg-success/5' : 'border-border'}`}>
-                <input type="radio" name="correct" checked={draft.answer === i} disabled={!canEdit} onChange={() => set('answer', i)} aria-label={`Choice ${letter(i)} is the correct answer`} className="h-4 w-4 accent-[var(--success)]" />
+                <input type="radio" name="correct" aria-invalid={invalid('options')} aria-describedby={invalid('options') ? 'options-error' : 'options-hint'} checked={draft.answer === i} disabled={!canEdit || saving} onChange={() => set('answer', i)} aria-label={`Choice ${letter(i)} is the correct answer`} className="h-4 w-4 accent-[var(--success)]" />
                 <span className="w-4 text-xs font-semibold text-muted-foreground" aria-hidden="true">{letter(i)}</span>
-                <Input value={option} disabled={!canEdit} maxLength={400} aria-label={`Choice ${letter(i)}`} aria-invalid={showErrors && !option.trim() ? true : undefined} onChange={event => set('options', draft.options.map((o, j) => j === i ? event.target.value : o))} className="h-9 flex-1 aria-invalid:border-destructive" />
-                {draft.answer === i ? <span className="w-14 text-xs font-medium text-success">Correct</span> : <span className="w-14" aria-hidden="true" />}
-                {canEdit && <Button type="button" variant="ghost" size="sm" aria-label={`Remove choice ${letter(i)}`} disabled={draft.options.length <= 2} onClick={() => setDraft({ ...draft, options: draft.options.filter((_, j) => j !== i), answer: draft.answer === i ? 0 : draft.answer > i ? draft.answer - 1 : draft.answer })}><X className="h-4 w-4" /></Button>}
+                <Input value={option} disabled={!canEdit || saving} maxLength={400} aria-label={`Choice ${letter(i)}`} aria-invalid={showErrors && !option.trim() ? true : undefined} onChange={event => set('options', draft.options.map((o, j) => j === i ? event.target.value : o))} className="h-9 flex-1 aria-invalid:border-destructive" />
+                {draft.answer === i ? <span className="hidden w-14 text-xs font-medium text-success sm:inline">Correct</span> : <span className="hidden w-14 sm:inline" aria-hidden="true" />}
+                {canEdit && <Button type="button" variant="ghost" size="sm" aria-label={`Remove choice ${letter(i)}`} disabled={draft.options.length <= 2} onClick={() => setDraft({ ...draft, options: draft.options.filter((_, j) => j !== i), answer: draft.answer === i ? -1 : draft.answer > i ? draft.answer - 1 : draft.answer })}><X className="h-4 w-4" /></Button>}
               </div>)}
             </div>
             {invalid('options') && <p id="options-error" className="mt-2 text-xs font-medium text-destructive">{errors.options}</p>}
             {canEdit && draft.options.length < 6 && <Button type="button" variant="outline" size="sm" className="mt-3" onClick={() => set('options', [...draft.options, ''])}><Plus className="mr-1.5 h-4 w-4" />Add choice</Button>}
           </fieldset>
 
-          {!isNew && <label className="mt-6 flex items-center gap-3 border-t border-border pt-4 text-sm"><Switch checked={draft.active} disabled={!canEdit} onCheckedChange={checked => set('active', Boolean(checked))} /><span><span className="font-medium">{draft.active ? 'In the test' : 'Retired'}</span><span className="block text-xs text-muted-foreground">Retired questions stay in the bank but are left out when the draft is published.</span></span></label>}
+          {!isNew && <label className="mt-6 flex items-center gap-3 border-t border-border pt-4 text-sm"><Switch checked={draft.active} disabled={!canEdit || saving} onCheckedChange={checked => set('active', Boolean(checked))} /><span><span className="font-medium">{draft.active ? 'In the test' : 'Retired'}</span><span className="block text-xs text-muted-foreground">Retired questions stay in the bank but are left out when the draft is published.</span></span></label>}
         </section>
       </div>
 

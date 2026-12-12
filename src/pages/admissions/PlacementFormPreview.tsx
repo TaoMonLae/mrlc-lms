@@ -3,9 +3,9 @@ import { Link, useParams } from 'react-router';
 import { AlertTriangle, ArrowLeft, ArrowRight, ClipboardCheck, Clock, Loader2, Pencil, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { apiGet } from '../../lib/api';
-import { DEFAULT_THRESHOLDS, PLACEMENT_BANDS, PLACEMENT_BAND_LABELS, PLACEMENT_FLAG_LABELS, PLACEMENT_LEVEL_LABELS, PLACEMENT_SECTIONS, PLACEMENT_WRITING_PROMPT, scorePlacement, type PlacementBand, type PlacementSectionId, type PlacementThresholds } from '../../../shared/placementTest';
-import { LevelBadge } from './placementShared';
+import { useRequest } from '../../hooks/useRequest';
+import { PLACEMENT_BANDS, PLACEMENT_BAND_LABELS, PLACEMENT_FLAG_LABELS, PLACEMENT_SECTIONS, PLACEMENT_WRITING_PROMPT, scorePlacement, type PlacementBand, type PlacementSectionId, type PlacementThresholds } from '../../../shared/placementTest';
+import { LevelBadge, SubjectScores } from './placementShared';
 import { StudentQuestionPreview } from './placementEditing';
 
 interface BankQuestion { id: string; section: PlacementSectionId; band: PlacementBand; skill: string; passageId: string | null; prompt: string; options: string[]; answer: number; sortOrder: number; active: boolean }
@@ -18,27 +18,24 @@ const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds
 
 export default function PlacementFormPreview() {
   const { formId = '' } = useParams();
-  const [detail, setDetail] = useState<FormDetail | null>(null);
-  const [error, setError] = useState('');
+  return <Preview key={formId} formId={formId} />;
+}
+
+function Preview({ formId }: { formId: string }) {
+  const form = useRequest<FormDetail>(`/api/placement-bank/forms/${formId}`);
+  const { data: detail } = form;
+  const settings = useRequest<{ foundationMastery: number; preGedMastery: number; gedMastery: number; timeLimitMinutes: number }>('/api/placement-settings');
+  const error = form.error || settings.error;
   const [sectionId, setSectionIdRaw] = useState<Part>('RLA');
-  const [thresholds, setThresholds] = useState<PlacementThresholds>(DEFAULT_THRESHOLDS);
-  const [limitMinutes, setLimitMinutes] = useState(90);
+  const thresholds = useMemo<PlacementThresholds | undefined>(() => settings.data && ({
+    FOUNDATION: settings.data.foundationMastery, PRE_GED: settings.data.preGedMastery, GED: settings.data.gedMastery
+  }), [settings.data]);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
   const [writing, setWriting] = useState('');
   const setSectionId = (part: Part) => { setSectionIdRaw(part); window.scrollTo({ top: 0 }); };
   const [showAnswers, setShowAnswers] = useState(false);
   const [chosen, setChosen] = useState<Record<string, number>>({});
-
-  useEffect(() => {
-    apiGet<FormDetail>(`/api/placement-bank/forms/${formId}`).then(setDetail).catch(err => setError(err.message || 'This form could not load'));
-  }, [formId]);
-
-  useEffect(() => {
-    apiGet<{ foundationMastery: number; preGedMastery: number; gedMastery: number; timeLimitMinutes?: number }>('/api/placement-settings')
-      .then(s => { setThresholds({ FOUNDATION: s.foundationMastery, PRE_GED: s.preGedMastery, GED: s.gedMastery }); if (s.timeLimitMinutes) setLimitMinutes(s.timeLimitMinutes); })
-      .catch(() => undefined);
-  }, []);
 
   useEffect(() => {
     if (!startedAt) return;
@@ -51,17 +48,18 @@ export default function PlacementFormPreview() {
     return (detail?.questions ?? []).filter(q => q.active).sort((a, b) => PLACEMENT_SECTIONS.findIndex(s => s.id === a.section) - PLACEMENT_SECTIONS.findIndex(s => s.id === b.section) || bandRank(a.band) - bandRank(b.band) || a.sortOrder - b.sortOrder);
   }, [detail]);
   const passages = useMemo(() => new Map((detail?.passages ?? []).map(p => [p.id, p])), [detail]);
-  const result = useMemo(() => detail ? scorePlacement(chosen, {
+  const result = useMemo(() => detail && thresholds ? scorePlacement(chosen, {
     snapshot: { versionId: 'preview', form: detail.form.id, version: 0, passages: detail.passages, questions: ordered.map(q => ({ id: q.id, form: detail.form.id, section: q.section, band: q.band, skill: q.skill, passageId: q.passageId ?? undefined, prompt: q.prompt, options: q.options, answer: q.answer })) },
     thresholds,
     writingSample: writing,
   }) : null, [detail, ordered, chosen, thresholds, writing]);
   const choose = (id: string, value: number) => { if (!startedAt) setStartedAt(Date.now()); setChosen(prev => ({ ...prev, [id]: value })); };
-  const restart = () => { setChosen({}); setWriting(''); setStartedAt(null); setSectionId('RLA'); };
+  const restart = () => { setChosen({}); setWriting(''); setShowAnswers(false); setStartedAt(null); setSectionId('RLA'); };
 
-  if (error) return <div className="mx-auto max-w-3xl space-y-4"><Link to="/placement-results/questions" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Question bank</Link><p className="flex items-center gap-2 text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p></div>;
-  if (!detail) return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading the preview</div>;
+  if (error) return <div className="mx-auto max-w-3xl space-y-4"><Link to="/placement-results/questions" className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="h-4 w-4" />Question bank</Link><p className="flex items-center gap-2 text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p><Button variant="outline" onClick={() => {form.retry();settings.retry();}}>Retry</Button></div>;
+  if (!detail || !settings.data) return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading the preview</div>;
 
+  const limitMinutes = settings.data.timeLimitMinutes;
   const section = PLACEMENT_SECTIONS.find(s => s.id === sectionId);
   const inSection = ordered.filter(q => q.section === sectionId);
   const answered = Object.keys(chosen).filter(id => ordered.some(q => q.id === id)).length;
@@ -80,7 +78,7 @@ export default function PlacementFormPreview() {
       <p className="max-w-3xl text-sm text-muted-foreground">Take the current draft{detail.form.hasChanges && detail.form.latest ? `, which differs from live version ${detail.form.latest.version},` : ''} the way a newcomer does, then open Result to see the class it would recommend with today’s cut-offs. Nothing you do here is saved or counted in question history.</p>
     </div>
 
-    <div className="sticky top-0 z-10 -mx-4 mt-5 border-y border-border bg-background/95 px-4 py-2 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:-mx-6 sm:px-6">
+    <div className="sticky top-0 z-10 -mx-4 mt-5 border-y border-border bg-background px-4 py-2 sm:-mx-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div role="group" aria-label="Test parts" className="flex flex-wrap gap-1">
           {PLACEMENT_SECTIONS.map(s => {
@@ -110,16 +108,7 @@ export default function PlacementFormPreview() {
           <div><p className="text-xs text-muted-foreground">Answered</p><p className="text-xl font-semibold tabular-nums">{result.answered}</p></div>
           {startedAt && <div><p className="text-xs text-muted-foreground">Time used</p><p className="text-xl font-semibold tabular-nums">{clock(elapsed)}</p></div>}
         </div>
-        <div className="mt-5 overflow-x-auto">
-          <table className="w-full min-w-[560px] text-sm">
-            <thead className="text-left text-xs text-muted-foreground"><tr><th className="py-2 pr-4 font-medium">Subject</th>{PLACEMENT_BANDS.map(b => <th key={b} className="py-2 pr-4 text-right font-medium">{PLACEMENT_BAND_LABELS[b]}</th>)}<th className="py-2 text-right font-medium">Level</th></tr></thead>
-            <tbody>{result.sections.map(sec => <tr key={sec.section} className="border-t border-border">
-              <td className="py-2.5 pr-4 font-medium">{PLACEMENT_SECTIONS.find(s => s.id === sec.section)?.title}</td>
-              {sec.bands.map(b => <td key={b.band} className={`py-2.5 pr-4 text-right tabular-nums ${b.mastered ? 'text-success' : 'text-muted-foreground'}`}>{b.correct}/{b.total}<span className="sr-only">{b.mastered ? ', passed' : ', not passed'}</span></td>)}
-              <td className="py-2.5 text-right">{PLACEMENT_LEVEL_LABELS[sec.level]}</td>
-            </tr>)}</tbody>
-          </table>
-        </div>
+        <SubjectScores scores={result.sections} />
         <p className="mt-3 text-xs text-muted-foreground">The class comes from Reading and Math. Science or Social Studies below Pre-GED lowers a GED result to Pre-GED. Teachers still read the writing and make the final decision.</p>
         {result.flags.length > 0 && <p className="mt-3 text-sm text-warning">A real test like this would be flagged for review: {result.flags.map(f => PLACEMENT_FLAG_LABELS[f] ?? f).join('; ')}.</p>}
         {answered === 0 && <p className="mt-4 text-sm"><button type="button" className="font-medium text-primary underline underline-offset-4" onClick={() => setSectionId('RLA')}>Start with Reading</button> to see a result.</p>}

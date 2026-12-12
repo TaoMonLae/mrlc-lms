@@ -30,11 +30,12 @@ test("familyAccess shares everything for minors and nothing for adults until the
   assert.deepEqual(consented.scopes, ["ATTENDANCE", "FEES"]);
 });
 
-test("attendanceWindow widens a day range to catch rows stored around local midnight", () => {
+test("attendanceWindow covers exactly the reported Kuala Lumpur school days", () => {
   const start = utcDay("2026-11-02")!;
   const end = utcDay("2026-11-04")!;
-  assert.deepEqual(attendanceWindow(start), { gte: new Date("2026-11-01T12:00:00Z"), lt: new Date("2026-11-03T12:00:00Z") });
-  assert.deepEqual(attendanceWindow(start, end), { gte: new Date("2026-11-01T12:00:00Z"), lt: new Date("2026-11-05T12:00:00Z") });
+  assert.deepEqual(attendanceWindow(start), { gte: new Date("2026-11-01T16:00:00Z"), lt: new Date("2026-11-02T16:00:00Z") });
+  assert.deepEqual(attendanceWindow(start, end), { gte: new Date("2026-11-01T16:00:00Z"), lt: new Date("2026-11-04T16:00:00Z") });
+  assert.throws(() => attendanceWindow(end, start), /Invalid absence dates/);
   assert.equal(dateRangeLabel(start, start), "2 Nov");
   assert.equal(dateRangeLabel(start, end), "2 Nov to 4 Nov");
 });

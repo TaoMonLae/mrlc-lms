@@ -19,6 +19,7 @@ export function AppLayout() {
   const { user } = useAuth();
   const takingExam = /^\/exam2\/attempts\/[^/]+\/play\/?$/.test(location.pathname);
   const editingGrades = /^\/(gradebook(?:\/ged-readiness)?\/?$|exam2\/grade\/)/.test(location.pathname);
+  const managingStudents = /^\/(?:students|admissions|placement-results|family\/inbox)(?:\/|$)/.test(location.pathname);
   const usingLibrary = /^\/(?:(?:student|teacher)\/)?(?:books|library|elibrary|videos)(?:\/|$)/.test(location.pathname);
   const reviewingRecords = /^\/(?:documents|student\/documents|teacher\/reports|reports(?:\/[^/]+)?|attendance\/(?:session-)?reports|analytics\/attendance|focus-monitor)\/?$/.test(location.pathname);
   const printingExam = /^\/exam2\/[^/]+\/print\/?$/.test(location.pathname);
@@ -60,7 +61,7 @@ export function AppLayout() {
             </div>
           </main>
         </SidebarInset>
-        {!takingExam && !playingWordConnect && !editingGrades && !reviewingRecords && !usingLibrary && !/^\/exams\/[^/]+\/(studio|edit)\/?$/.test(location.pathname) && <FloatingPanelProvider>
+        {!takingExam && !playingWordConnect && !editingGrades && !reviewingRecords && !managingStudents && !usingLibrary && !/^\/exams\/[^/]+\/(studio|edit)\/?$/.test(location.pathname) && <FloatingPanelProvider>
           <ChatWidget />
         </FloatingPanelProvider>}
       </div>

@@ -1,33 +1,60 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import type { z } from 'zod';
+import type { studentCreate } from '../../../lib/studentRecords';
+import { schoolDateKey } from '../../../shared/schoolTime';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+  studentClassLabels,
+  studentGenders,
+  studentStatuses,
+  type StudentClass,
+} from '../../../shared/studentRecords';
+import { studentStatus } from './studentDirectory';
+import { useRequest } from '../../hooks/useRequest';
+import { apiSend } from '../../lib/api';
+import { getErrorMessage } from '../../lib/errors';
 import { Image as ImageIcon, UploadCloud } from 'lucide-react';
 import { toast } from 'sonner';
 import { ProfilePhotoUploader } from '@/src/components/profile/ProfilePhotoUploader';
 import { ProfilePhotoCropDialog } from '@/src/components/profile/ProfilePhotoCropDialog';
-import { localToday } from '../../lib/dates';
 import { useAuth } from '../../providers/AuthProvider';
 import { STUDENT_COUNCIL_ROLES, STUDENT_COUNCIL_ROLE_LABELS } from '../../../shared/studentCouncil';
-import { TemporaryCredentialsDialog, type TemporaryCredential } from '@/src/components/auth/TemporaryCredentialsDialog';
+import {
+  TemporaryCredentialsDialog,
+  type TemporaryCredential,
+} from '@/src/components/auth/TemporaryCredentialsDialog';
 
+type Fields = z.input<typeof studentCreate>;
+export type StudentFormRecord = Omit<Fields, 'firstName' | 'lastName' | 'email' | 'studentCode'> & {
+  id: string;
+  studentCode: string;
+  profilePhotoUrl?: string;
+  user?: { firstName: string; lastName: string; email: string; profilePhotoUrl?: string } | null;
+  class?: StudentClass;
+};
 interface StudentFormProps {
-  initialData?: any;
+  initialData?: StudentFormRecord;
   isEdit?: boolean;
 }
 
 const COUNTRY_OPTIONS = [
-  'Malaysia', 'Myanmar', 'Thailand', 'Bangladesh', 'India', 'Indonesia',
-  'Pakistan', 'Philippines', 'Somalia', 'Sri Lanka', 'Syria', 'Yemen', 'Other',
+  'Malaysia',
+  'Myanmar',
+  'Thailand',
+  'Bangladesh',
+  'India',
+  'Indonesia',
+  'Pakistan',
+  'Philippines',
+  'Somalia',
+  'Sri Lanka',
+  'Syria',
+  'Yemen',
+  'Other',
 ];
 
 const ID_TYPE_OPTIONS = [
@@ -37,8 +64,15 @@ const ID_TYPE_OPTIONS = [
 ];
 
 const EDUCATION_LEVELS = [
-  'No Formal Education', 'Primary School', 'Secondary School', 'GED Preparation',
-  'GED Certificate', 'Some College', "Bachelor's Degree", "Master's Degree", 'Other',
+  'No Formal Education',
+  'Primary School',
+  'Secondary School',
+  'GED Preparation',
+  'GED Certificate',
+  'Some College',
+  "Bachelor's Degree",
+  "Master's Degree",
+  'Other',
 ];
 
 const LEGAL_STATUS_OPTIONS = [
@@ -49,77 +83,70 @@ const LEGAL_STATUS_OPTIONS = [
   { value: 'NOT_REQUIRED', label: 'Not Required' },
 ];
 
-const splitFullName = (fullName: string) => {
-  const parts = fullName.trim().replace(/\s+/g, ' ').split(' ');
-  if (parts.length <= 1) return { firstName: parts[0] || '', lastName: '' };
-  return { firstName: parts.slice(0, -1).join(' '), lastName: parts.at(-1) || '' };
-};
+const sectionClass = 'bg-card rounded-sm border border-border p-4 sm:p-6';
+const headingClass = 'text-lg font-semibold text-foreground mb-4 border-b border-border pb-3';
+const options = (values: readonly string[]) => values.map((value) => ({ value, label: studentStatus(value) }));
 
-const sectionClass = 'bg-card rounded-sm border border-border p-6 shadow-sm';
-const headingClass = 'text-lg font-bold text-foreground mb-4 border-b border-border pb-2';
+function initialValues(record?: StudentFormRecord): Record<string, string> {
+  const values: Record<string, string> = {
+    status: 'ACTIVE',
+    boardingType: 'DAY',
+    enrollmentDate: schoolDateKey(),
+  };
+  if (!record) return values;
+  for (const [key, value] of Object.entries(record)) if (typeof value === 'string') values[key] = value;
+  for (const key of ['firstName', 'lastName', 'email'] as const) values[key] = record.user?.[key] || '';
+  values.classId = record.classId || record.class?.id || '';
+  values.dateOfBirth = record.dateOfBirth?.slice(0, 10) || '';
+  if (record.enrollmentDate) values.enrollmentDate = schoolDateKey(new Date(record.enrollmentDate));
+  return values;
+}
 
 export default function StudentForm({ initialData, isEdit = false }: StudentFormProps) {
   const { user } = useAuth();
   const canEditPhoto = user?.role === 'ADMIN';
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const back = () => navigate(initialData ? '/students/' + initialData.id : '/students', { state });
   const [newCredentials, setNewCredentials] = useState<TemporaryCredential[]>([]);
-  const [classes, setClasses] = useState<any[]>([]);
-  const [selectedClass, setSelectedClass] = useState<string>('');
-  const [selectedGender, setSelectedGender] = useState<string>('MALE');
-  const [selectedStatus, setSelectedStatus] = useState<string>('ACTIVE');
-  const [selectedBoardingType, setSelectedBoardingType] = useState<string>(initialData?.boardingType || 'DAY');
-  const [selectedCouncilRole, setSelectedCouncilRole] = useState<string>(initialData?.studentCouncilRole || 'NONE');
-  const [selectedCountry, setSelectedCountry] = useState<string>(initialData?.country || '');
-  const [selectedIdType, setSelectedIdType] = useState<string>(initialData?.identityType || '');
-  const [selectedLegalStatus, setSelectedLegalStatus] = useState<string>(initialData?.legalDocumentationStatus || '');
-  const [selectedEducationLevel, setSelectedEducationLevel] = useState<string>(initialData?.educationLevel || '');
-  const [selectedPrevEduLevel, setSelectedPrevEduLevel] = useState<string>(initialData?.previousEducationLevel || '');
-  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(initialData?.profilePhotoUrl || initialData?.user?.profilePhotoUrl || null);
+  const { data: classes, error: classError, retry } = useRequest<StudentClass[]>('/api/classes');
+  const [defaults] = useState(() => initialValues(initialData));
+  const [error, setError] = useState('');
+  const classLabels = studentClassLabels(
+    (classes ?? []).filter((c) => !c.status || c.status === 'ACTIVE' || c.id === defaults.classId),
+  );
+  if (defaults.classId && !classLabels.has(defaults.classId))
+    classLabels.set(defaults.classId, initialData?.class?.name || 'Current class');
+  const unlinked = isEdit && !initialData?.user;
+  const [saving, setSaving] = useState(false);
+  const isSubmitting = saving || newCredentials.length > 0;
+  const [profilePhotoUrl, setProfilePhotoUrl] = useState<string | null>(
+    initialData?.profilePhotoUrl || initialData?.user?.profilePhotoUrl || null,
+  );
   const [pendingProfilePhoto, setPendingProfilePhoto] = useState<File | null>(null);
   const [pendingProfilePhotoPreview, setPendingProfilePhotoPreview] = useState<string | null>(null);
   const [pendingCropFile, setPendingCropFile] = useState<File | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  useEffect(() => {
-    const fetchClasses = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token') ?? '';
-        const res = await fetch('/api/classes', { headers: { Authorization: `Bearer ${token}` } });
-        if (res.ok) setClasses(await res.json());
-      } catch (err) {
-        console.error('Error fetching classes:', err);
-      }
-    };
-    fetchClasses();
-  }, []);
-
-  useEffect(() => {
-    if (initialData) {
-      if (initialData.classId) setSelectedClass(initialData.classId);
-      else if (initialData.class?.id) setSelectedClass(initialData.class.id);
-      if (initialData.gender) setSelectedGender(initialData.gender);
-      if (initialData.status) setSelectedStatus(initialData.status);
-      if (initialData.boardingType) setSelectedBoardingType(initialData.boardingType);
-      setSelectedCouncilRole(initialData.studentCouncilRole || 'NONE');
-      if (initialData.country) setSelectedCountry(initialData.country);
-      if (initialData.identityType) setSelectedIdType(initialData.identityType);
-      if (initialData.legalDocumentationStatus) setSelectedLegalStatus(initialData.legalDocumentationStatus);
-      if (initialData.educationLevel) setSelectedEducationLevel(initialData.educationLevel);
-      if (initialData.previousEducationLevel) setSelectedPrevEduLevel(initialData.previousEducationLevel);
-      setProfilePhotoUrl(initialData.profilePhotoUrl || initialData.user?.profilePhotoUrl || null);
-    }
-  }, [initialData]);
-
-  useEffect(() => () => {
-    if (pendingProfilePhotoPreview) URL.revokeObjectURL(pendingProfilePhotoPreview);
-  }, [pendingProfilePhotoPreview]);
+  useEffect(
+    () => () => {
+      if (pendingProfilePhotoPreview) URL.revokeObjectURL(pendingProfilePhotoPreview);
+    },
+    [pendingProfilePhotoPreview],
+  );
 
   const handlePendingPhotoChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     if (!canEditPhoto) return;
     const file = event.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { toast.error('Profile picture must be 5 MB or smaller'); event.target.value = ''; return; }
-    if (!file.type.startsWith('image/')) { toast.error('Profile picture must be an image file'); event.target.value = ''; return; }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('Profile picture must be 5 MB or smaller');
+      event.target.value = '';
+      return;
+    }
+    if (!file.type.startsWith('image/')) {
+      toast.error('Profile picture must be an image file');
+      event.target.value = '';
+      return;
+    }
     setPendingCropFile(file);
     event.target.value = '';
   };
@@ -138,410 +165,337 @@ export default function StudentForm({ initialData, isEdit = false }: StudentForm
     body.append('file', pendingProfilePhoto);
     body.append('targetType', 'student');
     body.append('targetId', studentId);
-    const res = await fetch('/api/profile-photo', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body });
+    const res = await fetch('/api/profile-photo', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body,
+    });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(payload.error || 'Student saved, but profile picture upload failed');
   };
 
-  const val = (form: HTMLFormElement, id: string) =>
-    (form.querySelector(`#${id}`) as HTMLInputElement | HTMLTextAreaElement | null)?.value ?? '';
+  function field(
+    key: keyof Fields,
+    label: string,
+    config: {
+      type?: string;
+      required?: boolean;
+      hint?: string;
+      choices?: { value: string; label: string }[];
+      empty?: string;
+      disabled?: boolean;
+    } = {},
+  ) {
+    const { type = 'text', required, choices, hint, disabled, empty } = config;
+    const value = defaults[key] || '';
+    const attrs = {
+      id: key,
+      name: key,
+      required,
+      disabled,
+      defaultValue: value,
+      'aria-describedby': hint ? key + '-hint' : undefined,
+    };
+    return (
+      <div className="min-w-0 space-y-2" key={key}>
+        <Label htmlFor={key}>
+          {label}
+          {required && (
+            <span aria-hidden className="text-destructive">
+              {' '}
+              *
+            </span>
+          )}
+        </Label>
+        {choices ? (
+          <select
+            id={key}
+            name={key}
+            required={required}
+            disabled={disabled}
+            defaultValue={value}
+            aria-describedby={attrs['aria-describedby']}
+            className="h-11 w-full min-w-0 rounded-sm border border-input bg-card px-2 text-base focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:text-sm"
+          >
+            {!required && <option value="">{empty || 'Not recorded'}</option>}
+            {value && !choices.some((choice) => choice.value === value) && <option value={value}>{value}</option>}
+            {choices.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        ) : type === 'textarea' ? (
+          <Textarea {...attrs} rows={3} />
+        ) : (
+          <Input
+            {...attrs}
+            type={type}
+            max={key === 'dateOfBirth' ? schoolDateKey() : undefined}
+            className="h-11"
+          />
+        )}
+        {hint && (
+          <p id={key + '-hint'} className="text-xs text-muted-foreground">
+            {hint}
+          </p>
+        )}
+      </div>
+    );
+  }
 
-  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setIsSubmitting(true);
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting) return;
+    const form = event.currentTarget;
+    const payload: Record<string, string | null> = {};
+    for (const [key, input] of new FormData(form)) {
+      if (typeof input !== 'string') continue;
+      const value = input.trim();
+      if (isEdit ? value === (defaults[key] || '') : !value) continue;
+      payload[key] = value || null;
+    }
+    if (!isEdit && !payload.email) {
+      const id = payload.studentCode?.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (!id) {
+        setError('Enter an email or a student ID that contains letters A–Z or numbers.');
+        form.querySelector<HTMLInputElement>('#email')?.focus();
+        return;
+      }
+      payload.email = id + '@mrlc-student.edu';
+    }
+    if ('emergencyContactName' in payload || 'emergencyContactPhone' in payload) {
+      payload.emergencyContact =
+        ['emergencyContactName', 'emergencyContactPhone']
+          .map((key) => (key in payload ? payload[key] : defaults[key]))
+          .filter(Boolean)
+          .join(' - ') || null;
+    }
+    if (isEdit && !Object.keys(payload).length) {
+      back();
+      return;
+    }
+    setError('');
+    setSaving(true);
     try {
-      const form = e.currentTarget;
-      const studentId = val(form, 'studentId');
-      const emailInput = val(form, 'email');
-      const fullName = val(form, 'fullName');
-      const { firstName, lastName } = splitFullName(fullName);
-
-      const emergencyContactName = val(form, 'emergencyContactName');
-      const emergencyContactPhone = val(form, 'emergencyContactPhone');
-
-      // If studentId is provided, use it to generate email; otherwise use the provided email
-      let email: string;
-      if (studentId) {
-        const sanitizedId = studentId.toLowerCase().replace(/[^a-z0-9]/g, '');
-        email = emailInput || `${sanitizedId}@mrlc-student.edu`;
-      } else {
-        if (!emailInput) {
-          toast.error('Email is required when Student ID is not provided');
-          setIsSubmitting(false);
-          return;
-        }
-        email = emailInput;
-      }
-
-      const payload = {
-        studentCode: studentId || undefined, // Send undefined to trigger auto-generation
-        firstName,
-        lastName,
-        email,
-        preferredName: val(form, 'preferredName'),
-        dateOfBirth: val(form, 'dateOfBirth') ? new Date(val(form, 'dateOfBirth')).toISOString() : null,
-        gender: selectedGender,
-        country: selectedCountry,
-        contactNumber: val(form, 'contactNumber'),
-        address: val(form, 'address'),
-        // Identity & legal
-        identityType: selectedIdType,
-        identityNumber: val(form, 'identityNumber'),
-        legalDocumentationStatus: selectedLegalStatus || null,
-        // Academic
-        classId: selectedClass || null,
-        educationLevel: selectedEducationLevel || null,
-        previousSchool: val(form, 'previousSchool'),
-        previousEducationLevel: selectedPrevEduLevel || null,
-        enrollmentDate: val(form, 'enrollmentDate') ? new Date(val(form, 'enrollmentDate')).toISOString() : new Date().toISOString(),
-        status: selectedStatus,
-        boardingType: selectedBoardingType,
-        studentCouncilRole: selectedCouncilRole === 'NONE' ? null : selectedCouncilRole,
-        // Guardian
-        guardianName: val(form, 'guardianName'),
-        guardianRelationship: val(form, 'guardianRelationship'),
-        guardianPhone: val(form, 'guardianPhone'),
-        guardianEmail: val(form, 'guardianEmail'),
-        // Emergency contact
-        emergencyContactName,
-        emergencyContactPhone,
-        emergencyContactRelationship: val(form, 'emergencyContactRelationship'),
-        emergencyContact: [emergencyContactName, emergencyContactPhone].filter(Boolean).join(' - '),
-        // Health
-        medicalInformation: val(form, 'medicalInformation'),
-        allergies: val(form, 'allergies'),
-        // Notes
-        notes: val(form, 'notes'),
-      };
-
-      const token = sessionStorage.getItem('auth_token') ?? '';
-      const url = isEdit ? `/api/students/${initialData.id}` : '/api/students';
-      const method = isEdit ? 'PUT' : 'POST';
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to save student details');
-      }
-      const savedStudent = await res.json();
-      const credentials: TemporaryCredential[] = !isEdit && savedStudent?.temporaryPassword
-        ? [{
-          name: [savedStudent.user?.firstName, savedStudent.user?.lastName].filter(Boolean).join(' '),
-          email: savedStudent.user?.email ?? '',
-          temporaryPassword: savedStudent.temporaryPassword,
-        }]
-        : [];
+      const savedStudent = await apiSend<StudentFormRecord & { temporaryPassword?: string }>(
+        initialData ? '/api/students/' + initialData.id : '/api/students',
+        isEdit ? 'PUT' : 'POST',
+        payload,
+      );
+      const credentials: TemporaryCredential[] =
+        !isEdit && savedStudent?.temporaryPassword
+          ? [
+              {
+                name: [savedStudent.user?.firstName, savedStudent.user?.lastName].filter(Boolean).join(' '),
+                email: savedStudent.user?.email ?? '',
+                temporaryPassword: savedStudent.temporaryPassword,
+              },
+            ]
+          : [];
       if (credentials.length) setNewCredentials(credentials);
 
       if (!isEdit && savedStudent?.id && pendingProfilePhoto) {
         try {
           await uploadPendingProfilePhoto(savedStudent.id);
-        } catch (photoError: any) {
-          toast.error(photoError?.message || 'Student saved, but profile picture upload failed');
+        } catch {
+          toast.error('Student saved, but the profile photo could not be uploaded.');
         }
       }
 
       toast.success(isEdit ? 'Student updated successfully' : 'Student enrolled successfully');
       if (credentials.length) return;
-      navigate('/students');
-    } catch (err: any) {
-      console.error(err);
-      toast.error(err.message || 'Failed to save student');
+      back();
+    } catch (err) {
+      setError(getErrorMessage(err));
     } finally {
-      setIsSubmitting(false);
+      setSaving(false);
     }
   };
 
-  const getFormattedDate = (dateStr?: string) => {
-    if (!dateStr) return '';
-    try { return new Date(dateStr).toISOString().split('T')[0]; } catch { return dateStr; }
-  };
-
-  const defaultFullName = `${initialData?.user?.firstName || initialData?.firstName || ''} ${initialData?.user?.lastName || initialData?.lastName || ''}`.trim();
-
   return (
     <>
-    <TemporaryCredentialsDialog credentials={newCredentials} accountLabel="student" onDone={() => navigate('/students')} />
-    <form onSubmit={handleSubmit} className="space-y-8">
-      {/* Personal Information */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Personal Information</h2>
+      <TemporaryCredentialsDialog credentials={newCredentials} accountLabel="student" onDone={back} />
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <fieldset className="min-w-0 space-y-5" disabled={isSubmitting}>
+          <div className={sectionClass}>
+            <h2 className={headingClass}>Personal information</h2>
 
-        {isEdit && initialData?.id ? (
-          <div className="mb-6">
-            <ProfilePhotoUploader
-              currentUrl={profilePhotoUrl}
-              fallbackText={`${initialData?.user?.firstName?.[0] || initialData?.firstName?.[0] || ''}${initialData?.user?.lastName?.[0] || initialData?.lastName?.[0] || ''}`}
-              targetType="student"
-              targetId={initialData.id}
-              onUploaded={setProfilePhotoUrl}
-              imageClassName="h-24 w-24 rounded-full"
-            />
-          </div>
-        ) : canEditPhoto ? (
-          <div className="mb-6 flex flex-col items-start gap-3">
-            <Label>Profile Photo</Label>
-            <div className="flex items-center gap-4">
-              <div className="h-24 w-24 rounded-full overflow-hidden bg-muted border border-border flex items-center justify-center">
-                {pendingProfilePhotoPreview ? (
-                  <img src={pendingProfilePhotoPreview} alt="Profile preview" className="h-full w-full object-cover" />
-                ) : (
-                  <ImageIcon className="h-8 w-8 text-muted-foreground" />
-                )}
+            {isEdit && initialData?.id ? (
+              <div className="mb-6">
+                <ProfilePhotoUploader
+                  currentUrl={profilePhotoUrl}
+                  fallbackText={`${initialData?.user?.firstName?.[0] || ''}${initialData?.user?.lastName?.[0] || ''}`}
+                  targetType="student"
+                  targetId={initialData.id}
+                  onUploaded={setProfilePhotoUrl}
+                  imageClassName="h-24 w-24 rounded-full"
+                />
               </div>
-              <div>
-                <Label htmlFor="profilePhoto" className="cursor-pointer">
-                  <div className="inline-flex items-center rounded-md border border-border px-4 py-2 text-sm font-medium hover:bg-muted/50">
-                    <UploadCloud className="mr-2 h-4 w-4" /> Choose Photo
+            ) : canEditPhoto ? (
+              <div className="mb-6 flex flex-col items-start gap-3">
+                <Label>Profile photo</Label>
+                <div className="flex flex-wrap items-center gap-4 focus-within:ring-2 focus-within:ring-ring">
+                  <div className="h-24 w-24 rounded-full overflow-hidden bg-muted border border-border flex items-center justify-center">
+                    {pendingProfilePhotoPreview ? (
+                      <img
+                        src={pendingProfilePhotoPreview}
+                        alt="Profile preview"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <ImageIcon className="h-8 w-8 text-muted-foreground" />
+                    )}
                   </div>
-                </Label>
-                <input id="profilePhoto" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" className="hidden" onChange={handlePendingPhotoChange} />
-                <p className="mt-2 text-xs text-muted-foreground">PNG, JPG, WEBP, GIF, or SVG up to 5 MB.</p>
+                  <div>
+                    <Label htmlFor="profilePhoto" className="cursor-pointer">
+                      <div className="inline-flex items-center rounded-md border border-border px-4 py-2 text-sm font-medium hover:bg-muted/50">
+                        <UploadCloud className="mr-2 h-4 w-4" /> Choose photo
+                      </div>
+                    </Label>
+                    <input
+                      id="profilePhoto"
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                      className="sr-only"
+                      onChange={handlePendingPhotoChange}
+                    />
+                    <p className="mt-2 text-xs text-muted-foreground">PNG, JPG, WEBP, GIF, or SVG up to 5 MB.</p>
+                  </div>
+                </div>
               </div>
+            ) : (
+              <p className="mb-6 text-xs text-muted-foreground">Student photos are managed by admin.</p>
+            )}
+
+            {unlinked && (
+              <p className="mb-4 text-sm text-muted-foreground">
+                This record has no linked account. Link one under Users to change the student’s name and email.
+              </p>
+            )}
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {!unlinked && field('firstName', 'First name', { required: true })}
+              {!unlinked && field('lastName', 'Last name', { required: !isEdit || !!defaults.lastName })}
+              {field('preferredName', 'Preferred name')}
+              {field('studentCode', 'Student ID', {
+                required: isEdit,
+                hint: isEdit ? undefined : 'Leave blank to generate an ID.',
+              })}
+              {!unlinked &&
+                field('email', 'Email', {
+                  type: 'email',
+                  required: isEdit,
+                  hint: isEdit ? undefined : 'Leave blank to use the ID for a school email.',
+                })}
+              {field('dateOfBirth', 'Date of birth', { type: 'date' })}
+              {field('gender', 'Gender', { choices: options(studentGenders) })}
+              {field('country', 'Country or nationality', {
+                choices: COUNTRY_OPTIONS.map((value) => ({ value, label: value })),
+              })}
+              {field('contactNumber', 'Student phone', { type: 'tel' })}
             </div>
+            <div className="mt-4">{field('address', 'Address', { type: 'textarea' })}</div>
           </div>
-        ) : <p className="mb-6 text-xs text-muted-foreground">Student photos are managed by admin.</p>}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          <div className="space-y-2">
-            <Label htmlFor="studentId">Student ID</Label>
-            <Input id="studentId" defaultValue={initialData?.studentCode || initialData?.studentId} placeholder="e.g. ST-2024-001" />
-            <p className="text-xs text-muted-foreground">Leave blank to auto-generate (e.g. ST-2026-001)</p>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="email">Email <span className="text-red-500">*</span></Label>
-            <Input id="email" type="email" defaultValue={initialData?.user?.email} placeholder="student@mrlc-student.edu" />
-            <p className="text-xs text-muted-foreground">Required if Student ID is blank</p>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="fullName">Full Name <span className="text-red-500">*</span></Label>
-            <Input id="fullName" defaultValue={defaultFullName} placeholder="Enter student's full name" required />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="preferredName">Preferred Name</Label>
-            <Input id="preferredName" defaultValue={initialData?.preferredName} placeholder="Nickname / preferred name" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="dateOfBirth">Date of Birth</Label>
-            <Input id="dateOfBirth" type="date" defaultValue={getFormattedDate(initialData?.dateOfBirth)} />
-          </div>
-          <div className="space-y-2">
-            <Label>Gender</Label>
-            <Select value={selectedGender} onValueChange={setSelectedGender}>
-              <SelectTrigger><SelectValue placeholder="Select gender" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="MALE">Male</SelectItem>
-                <SelectItem value="FEMALE">Female</SelectItem>
-                <SelectItem value="OTHER">Other</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label>Country / Nationality</Label>
-            <Select value={selectedCountry} onValueChange={setSelectedCountry}>
-              <SelectTrigger><SelectValue placeholder="Select country">{selectedCountry || 'Select country'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {COUNTRY_OPTIONS.map((country) => <SelectItem key={country} value={country}>{country}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="contactNumber">Student Contact Number</Label>
-            <Input id="contactNumber" defaultValue={initialData?.contactNumber} placeholder="+60..." />
-          </div>
-          <div className="space-y-2 lg:col-span-3">
-            <Label htmlFor="address">Current Address</Label>
-            <Textarea id="address" defaultValue={initialData?.address} placeholder="Full address" rows={2} />
-          </div>
+          <section className={sectionClass}>
+            <h2 className={headingClass}>Enrollment</h2>
+            {classError && (
+              <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+                Couldn’t load classes. The current assignment will stay unchanged.
+                <Button type="button" variant="outline" onClick={retry}>
+                  Try again
+                </Button>
+              </div>
+            )}
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {field('classId', 'Assigned class', {
+                choices: [...classLabels].map(([value, label]) => ({ value, label })),
+                empty: !classes && !classError ? 'Loading classes…' : 'Unassigned',
+                disabled: !classes,
+              })}
+              {field('enrollmentDate', 'Enrollment date', { type: 'date', required: true })}
+              {field('status', 'Student status', { choices: options(studentStatuses), required: true })}
+              {field('boardingType', 'Residence', {
+                choices: [
+                  { value: 'DAY', label: 'Day student' },
+                  { value: 'BOARDING', label: 'Boarding student' },
+                ],
+                required: true,
+              })}
+              {field('studentCouncilRole', 'Student council role', {
+                choices: STUDENT_COUNCIL_ROLES.map((value) => ({
+                  value,
+                  label: STUDENT_COUNCIL_ROLE_LABELS[value],
+                })),
+                empty: 'No council role',
+              })}
+            </div>
+          </section>
+          <section className={sectionClass}>
+            <h2 className={headingClass}>Education and identity</h2>
+            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
+              {field('educationLevel', 'Current education level', {
+                choices: EDUCATION_LEVELS.map((value) => ({ value, label: value })),
+              })}
+              {field('previousEducationLevel', 'Previous education level', {
+                choices: EDUCATION_LEVELS.map((value) => ({ value, label: value })),
+              })}
+              {field('previousSchool', 'Previous school')}
+              {field('identityType', 'ID type', { choices: ID_TYPE_OPTIONS })}
+              {field('identityNumber', 'ID number')}
+              {field('legalDocumentationStatus', 'Legal documentation status', { choices: LEGAL_STATUS_OPTIONS })}
+            </div>
+          </section>
+          <section className={sectionClass}>
+            <h2 className={headingClass}>Guardian</h2>
+            <div className="grid gap-4 md:grid-cols-2">
+              {field('guardianName', 'Guardian name')}
+              {field('guardianRelationship', 'Relationship to student')}
+              {field('guardianPhone', 'Guardian phone', { type: 'tel' })}
+              {field('guardianEmail', 'Guardian email', { type: 'email' })}
+            </div>
+          </section>
+          <section className={sectionClass}>
+            <h2 className={headingClass}>Emergency contact</h2>
+            {initialData?.emergencyContact &&
+              !initialData?.emergencyContactName &&
+              !initialData?.emergencyContactPhone && (
+                <p className="mb-3 text-sm">Current contact · {initialData.emergencyContact}</p>
+              )}
+            <div className="grid gap-4 md:grid-cols-3">
+              {field('emergencyContactName', 'Contact name')}
+              {field('emergencyContactRelationship', 'Relationship to student')}
+              {field('emergencyContactPhone', 'Contact phone', { type: 'tel' })}
+            </div>
+          </section>
+          <section className={sectionClass}>
+            <h2 className={headingClass}>Health and notes</h2>
+            <div className="grid gap-4 md:grid-cols-2">
+              {field('medicalInformation', 'Medical information', { type: 'textarea' })}
+              {field('allergies', 'Allergies', { type: 'textarea' })}
+              <div className="md:col-span-2">{field('notes', 'Internal notes', { type: 'textarea' })}</div>
+            </div>
+          </section>
+        </fieldset>
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-3">
+          {error && (
+            <p role="alert" className="mr-auto text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <Button type="button" variant="outline" onClick={back} disabled={isSubmitting}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={isSubmitting}>
+            {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create student'}
+          </Button>
         </div>
-      </div>
-
-      {/* Identity & Legal */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Identity &amp; Legal Documentation</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="space-y-2">
-            <Label>ID Type</Label>
-            <Select value={selectedIdType} onValueChange={setSelectedIdType}>
-              <SelectTrigger><SelectValue placeholder="Select ID type">{ID_TYPE_OPTIONS.find((o) => o.value === selectedIdType)?.label || 'Select ID type'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {ID_TYPE_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="identityNumber">ID Number</Label>
-            <Input id="identityNumber" defaultValue={initialData?.identityNumber} placeholder="Enter selected ID number" />
-          </div>
-          <div className="space-y-2">
-            <Label>Legal Documentation Status</Label>
-            <Select value={selectedLegalStatus} onValueChange={setSelectedLegalStatus}>
-              <SelectTrigger><SelectValue placeholder="Select status">{LEGAL_STATUS_OPTIONS.find((o) => o.value === selectedLegalStatus)?.label || 'Select status'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {LEGAL_STATUS_OPTIONS.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      </div>
-
-      {/* Academic Background */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Academic Background &amp; Enrollment</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          <div className="space-y-2">
-            <Label htmlFor="classId">Assigned Class <span className="text-red-500">*</span></Label>
-            <Select value={selectedClass} onValueChange={setSelectedClass} required>
-              <SelectTrigger><SelectValue placeholder="Select class">{classes.find((c) => c.id === selectedClass)?.name || 'Select class'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {classes.map((cls) => <SelectItem key={cls.id} value={cls.id}>{cls.name}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label>Current Education Level</Label>
-            <Select value={selectedEducationLevel} onValueChange={setSelectedEducationLevel}>
-              <SelectTrigger><SelectValue placeholder="Select level">{selectedEducationLevel || 'Select level'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {EDUCATION_LEVELS.map((level) => <SelectItem key={level} value={level}>{level}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label>Previous Education Level</Label>
-            <Select value={selectedPrevEduLevel} onValueChange={setSelectedPrevEduLevel}>
-              <SelectTrigger><SelectValue placeholder="Select level">{selectedPrevEduLevel || 'Select level'}</SelectValue></SelectTrigger>
-              <SelectContent>
-                {EDUCATION_LEVELS.map((level) => <SelectItem key={level} value={level}>{level}</SelectItem>)}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2 md:col-span-2">
-            <Label htmlFor="previousSchool">Previous School</Label>
-            <Input id="previousSchool" defaultValue={initialData?.previousSchool} placeholder="Name of previous school (if any)" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="enrollmentDate">Enrollment Date <span className="text-red-500">*</span></Label>
-            <Input id="enrollmentDate" type="date" defaultValue={getFormattedDate(initialData?.enrollmentDate) || localToday()} required />
-          </div>
-          <div className="space-y-2">
-            <Label>Student Status</Label>
-            <Select value={selectedStatus} onValueChange={setSelectedStatus}>
-              <SelectTrigger><SelectValue placeholder="Select status" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ACTIVE">Active</SelectItem>
-                <SelectItem value="ON_LEAVE">On Leave</SelectItem>
-                <SelectItem value="GRADUATED">Graduated</SelectItem>
-                <SelectItem value="DROPPED">Dropped</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="space-y-2">
-            <Label>Residence Type</Label>
-            <Select value={selectedBoardingType} onValueChange={setSelectedBoardingType}>
-              <SelectTrigger><SelectValue placeholder="Select residence type" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="DAY">Day Student</SelectItem>
-                <SelectItem value="BOARDING">Boarding Student</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Boarding students can submit spending for their assigned daily duties.</p>
-          </div>
-          <div className="space-y-2">
-            <Label>Student Council Role</Label>
-            <Select value={selectedCouncilRole} onValueChange={setSelectedCouncilRole}>
-              <SelectTrigger><SelectValue placeholder="No council role" /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="NONE">No council role</SelectItem>
-                {STUDENT_COUNCIL_ROLES.map((role) => (
-                  <SelectItem key={role} value={role}>{STUDENT_COUNCIL_ROLE_LABELS[role]}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <p className="text-xs text-muted-foreground">Shown on the student profile and duty-planning board.</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Guardian Information */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Guardian Information</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          <div className="space-y-2">
-            <Label htmlFor="guardianName">Guardian Name</Label>
-            <Input id="guardianName" defaultValue={initialData?.guardianName} placeholder="Name of parent/guardian" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="guardianRelationship">Relationship</Label>
-            <Input id="guardianRelationship" defaultValue={initialData?.guardianRelationship} placeholder="e.g. Mother, Uncle" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="guardianPhone">Guardian Phone</Label>
-            <Input id="guardianPhone" defaultValue={initialData?.guardianPhone} placeholder="+60..." />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="guardianEmail">Guardian Email</Label>
-            <Input id="guardianEmail" type="email" defaultValue={initialData?.guardianEmail} placeholder="guardian@example.com" />
-          </div>
-        </div>
-      </div>
-
-      {/* Emergency Contact */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Emergency Contact</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactName">Contact Name</Label>
-            <Input id="emergencyContactName" defaultValue={initialData?.emergencyContactName} placeholder="Full name" />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactPhone">Contact Phone</Label>
-            <Input id="emergencyContactPhone" defaultValue={initialData?.emergencyContactPhone} placeholder="+60..." />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="emergencyContactRelationship">Relationship</Label>
-            <Input id="emergencyContactRelationship" defaultValue={initialData?.emergencyContactRelationship} placeholder="e.g. Aunt, Friend" />
-          </div>
-        </div>
-      </div>
-
-      {/* Health & Medical */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Health &amp; Medical</h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="space-y-2">
-            <Label htmlFor="medicalInformation">Medical Information</Label>
-            <Textarea id="medicalInformation" defaultValue={initialData?.medicalInformation} placeholder="Conditions, medications, ongoing care…" rows={3} />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="allergies">Allergies</Label>
-            <Textarea id="allergies" defaultValue={initialData?.allergies} placeholder="Known allergies (food, medication, etc.)" rows={3} />
-          </div>
-        </div>
-      </div>
-
-      {/* Notes */}
-      <div className={sectionClass}>
-        <h2 className={headingClass}>Internal Notes</h2>
-        <Textarea id="notes" defaultValue={initialData?.notes} placeholder="Any background notes for staff…" rows={3} />
-      </div>
-
-      <div className="flex items-center justify-end gap-3 pt-4 border-t border-border">
-        <Button type="button" variant="outline" onClick={() => navigate('/students')} disabled={isSubmitting}>Cancel</Button>
-        <Button type="submit" className="bg-primary hover:bg-primary/90 text-primary-foreground" disabled={isSubmitting}>
-          {isSubmitting ? 'Saving...' : (isEdit ? 'Save Changes' : 'Create Student')}
-        </Button>
-      </div>
-      <ProfilePhotoCropDialog
-        file={pendingCropFile}
-        open={canEditPhoto && Boolean(pendingCropFile)}
-        onCancel={() => setPendingCropFile(null)}
-        onCropped={acceptPendingCrop}
-      />
-    </form>
+        <ProfilePhotoCropDialog
+          file={pendingCropFile}
+          open={canEditPhoto && Boolean(pendingCropFile)}
+          onCancel={() => setPendingCropFile(null)}
+          onCropped={acceptPendingCrop}
+        />
+      </form>
     </>
   );
 }

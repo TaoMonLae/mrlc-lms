@@ -1,67 +1,45 @@
-import React, { useState, useEffect } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useLocation, useParams } from 'react-router';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import StudentForm from './StudentForm';
+import { useRequest } from '../../hooks/useRequest';
+import { studentName } from './studentDirectory';
+import StudentForm, { type StudentFormRecord } from './StudentForm';
 
 export default function StudentEdit() {
-  const { id } = useParams<{ id: string }>();
-  const [student, setStudent] = useState<any>(null);
-  const [isLoading, setIsLoading] = useState(true);
-
-  useEffect(() => {
-    const fetchStudent = async () => {
-      try {
-        const token = sessionStorage.getItem('auth_token');
-        const res = await fetch(`/api/students/${id}`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-        if (!res.ok) throw new Error('Failed to fetch student details');
-        const data = await res.json();
-        setStudent(data);
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    if (id) fetchStudent();
-  }, [id]);
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <span className="animate-spin rounded-full h-6 w-6 border-2 border-aubergine-600 border-t-transparent mr-2"></span>
-        <span className="text-muted-foreground">Loading student details...</span>
-      </div>
-    );
-  }
-
-  if (!student) {
-    return (
-      <div className="text-center py-12 text-muted-foreground">
-        <p>Student profile not found.</p>
-        <Button variant="outline" className="mt-4" render={<Link to="/students" />} nativeButton={false}>
-          Back to Students
-        </Button>
-      </div>
-    );
-  }
-
+  const { id } = useParams();
+  const { state } = useLocation();
+  const { data: student, error, retry } = useRequest<StudentFormRecord>('/api/students/' + id);
   return (
-    <div className="space-y-6 max-w-[1200px] mx-auto">
-      <div>
-        <Button variant="ghost" size="sm" className="-ml-3 mb-2 text-muted-foreground hover:text-foreground" render={<Link to={`/students/${id}`} />} nativeButton={false}>
-          <ArrowLeft className="mr-2 h-4 w-4" />
-          Back to Profile
+    <div className="mx-auto max-w-[1200px] space-y-5">
+      <header>
+        <Button
+          variant="ghost"
+          className="-ml-3 mb-2 text-muted-foreground"
+          render={<Link to={error ? '/students' : '/students/' + id} state={state} />}
+          nativeButton={false}
+        >
+          <ArrowLeft />
+          {error ? 'Back to Students' : 'Back to profile'}
         </Button>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Edit Student Details</h1>
-        <p className="text-sm text-muted-foreground mt-1">Update information for {student.user?.firstName} {student.user?.lastName}.</p>
-      </div>
-
-      <StudentForm initialData={student} isEdit />
+        <h1 className="text-2xl font-bold">Edit student</h1>
+        {student && (
+          <p className="mt-1 text-sm text-muted-foreground">
+            {studentName(student)} · {student.studentCode}
+          </p>
+        )}
+      </header>
+      {error ? (
+        <div role="alert" className="space-y-3">
+          <p>Couldn’t load student details. {error}</p>
+          <Button variant="outline" onClick={retry}>
+            Try again
+          </Button>
+        </div>
+      ) : student ? (
+        <StudentForm initialData={student} key={id} isEdit />
+      ) : (
+        <p role="status">Loading student details…</p>
+      )}
     </div>
   );
 }

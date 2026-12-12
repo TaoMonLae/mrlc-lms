@@ -1,429 +1,279 @@
-import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router';
-import { Search, Plus, Filter, MoreHorizontal, User, UserPlus, UserMinus, Trash2 } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { Search, UserPlus, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { UserAvatar } from '@/components/ui/user-avatar';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-  DropdownMenuGroup,
-} from '@/components/ui/dropdown-menu';
-import { Badge } from '@/components/ui/badge';
-import { StudentCsvImport, StudentTemplateButton } from '../../components/students/StudentCsvImport';
-import { toast } from 'sonner';
+import { StudentCsvImport } from '../../components/students/StudentCsvImport';
 import { TableSkeleton } from '../../components/ui/loading-skeleton';
-import { EmptySearchState } from '../../components/ui/empty-state';
-import { getErrorMessage } from '../../lib/errors';
-import { apiSend } from '../../lib/api';
 import { useAuth } from '../../providers/AuthProvider';
+import { useRequest } from '../../hooks/useRequest';
 import { studentCouncilRoleLabel } from '../../../shared/studentCouncil';
+import { studentStatuses, studentClassLabels } from '../../../shared/studentRecords';
+import {
+  blankFilters,
+  type DirectoryStudent,
+  filterStudents,
+  studentName,
+  studentDate,
+  studentStatus,
+} from './studentDirectory';
+import { StudentActions } from './StudentActions';
+
+const pageSize = 50;
+const selectStyle =
+  'h-10 min-w-0 w-full rounded-sm border border-input bg-card px-2 text-sm focus-visible:outline-2 focus-visible:outline-ring';
+const columns = 'md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,1.3fr)_7rem_6rem_2.5rem] md:items-center md:gap-3';
 
 export default function StudentsList() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
-  const [searchTerm, setSearchTerm] = useState('');
-  const [classFilter, setClassFilter] = useState('ALL');
-  const [statusFilter, setStatusFilter] = useState('ALL');
-  const [students, setStudents] = useState<any[]>([]);
-  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const reloadStudents = async () => {
-    try {
-      const res = await fetch('/api/students', { headers: { Authorization: `Bearer ${sessionStorage.getItem('auth_token')}` } });
-      if (res.ok) setStudents(await res.json());
-    } catch { /* keep prior list */ }
-  };
-
-  // "Left the school" — soft-remove. Sets status to DROPPED so the student
-  // drops off active rosters/attendance but every grade, attendance record,
-  // exam attempt, etc. is kept, and it's reversible by editing the status
-  // back. This is intentionally a single confirm(), same as other
-  // status-only changes elsewhere in the app.
-  const markDropped = async (student: { id: string; firstName: string; lastName: string }) => {
-    const name = `${student.firstName} ${student.lastName}`.trim();
-    if (!confirm(`Mark ${name} as Dropped (left the school)? They'll disappear from active class rosters and attendance marking, but all their grades, attendance, and exam history is kept. You can reverse this later from Edit Details.`)) return;
-    try {
-      await apiSend(`/api/students/${student.id}`, 'PUT', { status: 'DROPPED' });
-      toast.success(`${name} marked as Dropped.`);
-      reloadStudents();
-    } catch (err) {
-      toast.error(getErrorMessage(err));
-    }
-  };
-
-  // Permanent hard delete — cascades to erase attendance, grades, exam
-  // attempts, fee payments, and case records for this student. Irreversible,
-  // so it's guarded with a stronger, type-to-confirm prompt rather than the
-  // plain confirm() used for the reversible "Dropped" action above.
-  const permanentlyDelete = async (student: { id: string; firstName: string; lastName: string; studentId: string }) => {
-    const name = `${student.firstName} ${student.lastName}`.trim();
-    const typed = window.prompt(
-      `This PERMANENTLY deletes ${name} (${student.studentId}) and ALL their records — attendance, grades, exam history, fee payments, case notes. This cannot be undone.\n\nIf you just want to remove them from active rosters, cancel this and use "Mark as Left (Dropped)" instead — it keeps their history.\n\nType the student ID "${student.studentId}" to confirm permanent deletion:`
-    );
-    if (typed === null) return;
-    if (typed !== student.studentId) {
-      toast.error('Student ID did not match — nothing was deleted.');
-      return;
-    }
-    try {
-      await apiSend(`/api/students/${student.id}`, 'DELETE');
-      toast.success(`${name} permanently deleted.`);
-      reloadStudents();
-    } catch (err) {
-      toast.error(getErrorMessage(err));
-    }
-  };
-
-  useEffect(() => {
-    const token = sessionStorage.getItem('auth_token');
-    const fetchStudents = async () => {
-      try {
-        const res = await fetch('/api/students', {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        });
-        if (!res.ok) throw new Error('Failed to fetch students');
-        const data = await res.json();
-        setStudents(data);
-      } catch (err) {
-        toast.error(getErrorMessage(err));
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    const fetchClasses = async () => {
-      try {
-        const res = await fetch('/api/classes', {
-          headers: { 'Authorization': `Bearer ${token}` }
-        });
-        if (!res.ok) return;
-        const data = await res.json();
-        setClasses(data.map((c: any) => ({ id: c.id, name: c.name })));
-      } catch {
-        /* leave class filter with just "All Classes" on error */
-      }
-    };
-    fetchStudents();
-    fetchClasses();
-  }, []);
-
-  const mappedStudents = students.map((s: any) => ({
-    id: s.id,
-    studentId: s.studentCode,
-    firstName: s.user?.firstName || '',
-    lastName: s.user?.lastName || '',
-    profilePhotoUrl: s.user?.profilePhotoUrl || s.profilePhotoUrl || null,
-    class: s.class?.name || 'Unassigned',
-    status: s.status || 'ACTIVE',
-    gender: s.gender || 'MALE',
-    enrollmentDate: s.enrollmentDate,
-    studentCouncilRole: studentCouncilRoleLabel(s.studentCouncilRole),
+  const { state: previous } = useLocation();
+  const [state, setState] = useState<{ filters: typeof blankFilters; page: number }>(() => ({
+    filters: previous?.filters ?? blankFilters,
+    page: previous?.page ?? 1,
   }));
-
-  const filteredStudents = mappedStudents.filter(student => {
-    const matchesSearch =
-      student.firstName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      student.lastName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      student.studentId.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (student.studentCouncilRole || '').toLowerCase().includes(searchTerm.toLowerCase());
-
-    const matchesClass = classFilter === 'ALL' || student.class === classFilter;
-    const matchesStatus = statusFilter === 'ALL' || student.status === statusFilter;
-
-    return matchesSearch && matchesClass && matchesStatus;
-  });
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'ACTIVE': return <Badge className="bg-emerald-500 hover:bg-emerald-600">Active</Badge>;
-      case 'ON_LEAVE': return <Badge variant="outline" className="text-amber-600 border-amber-600">On Leave</Badge>;
-      case 'GRADUATED': return <Badge variant="secondary" className="bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">Graduated</Badge>;
-      case 'DROPPED': return <Badge variant="destructive">Dropped</Badge>;
-      default: return <Badge variant="outline">{status}</Badge>;
-    }
-  };
-
+  const navigate = useNavigate();
+  const { filters } = state;
+  const { data, error, retry } = useRequest<DirectoryStudent[]>('/api/students');
+  const classes = useMemo(() => {
+    const items = new Map(data?.flatMap((s) => (s.class ? [[s.class.id, s.class] as const] : [])));
+    return studentClassLabels(
+      [...items.values()].sort(
+        (a, b) => a.name.localeCompare(b.name) || String(b.academicYear).localeCompare(String(a.academicYear)),
+      ),
+    );
+  }, [data]);
+  const matches = useMemo(() => filterStudents(data ?? [], filters), [data, filters]);
+  const total = matches.length;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(state.page, pageCount);
+  const start = (page - 1) * pageSize;
+  const filtering = Boolean(filters.search.trim() || filters.status || filters.classId);
+  function change(values: Partial<typeof blankFilters>, page = 1) {
+    const next = { filters: { ...filters, ...values }, page };
+    setState(next);
+    navigate('/students', { replace: true, state: next });
+  }
+  function paginate(next: number) {
+    change({}, next);
+    document.getElementById('student-search')?.focus();
+    document.getElementById('main-content')?.scrollTo({ top: 0 });
+  }
   return (
-    <div className="space-y-6 max-w-[1600px] mx-auto">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="mx-auto max-w-[1400px] space-y-5">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">Students</h1>
-          <p className="text-sm text-muted-foreground mt-1">Manage student records, enrollment, and academic profiles.</p>
+          <h1 className="text-2xl font-bold">Students</h1>
+          <p role="status" className="mt-1 text-sm text-muted-foreground tabular-nums">
+            {data
+              ? (filtering
+                  ? total + ' of ' + data.length + ' students'
+                  : data.length + (data.length === 1 ? ' student' : ' students')) +
+                (isAdmin ? '' : ' in your classes')
+              : error
+                ? 'Directory unavailable'
+                : 'Loading students…'}
+          </p>
         </div>
-        <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
-          {isAdmin && (
-            <>
-              <div className="flex gap-2">
-                <StudentTemplateButton />
-                <StudentCsvImport onImported={reloadStudents} />
-              </div>
-              <Button className="bg-primary hover:bg-primary/90 text-primary-foreground w-full sm:w-auto" render={<Link to="/students/new" />} nativeButton={false}>
-                <UserPlus className="mr-2 h-4 w-4" />
-                Add Student
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Card Container */}
-      <div className="bg-card rounded-sm border border-border shadow-sm overflow-hidden">
-        {/* Filters */}
-        <div className="p-4 border-b border-border flex flex-col sm:flex-row gap-4 items-center">
-          <div className="relative flex-1 w-full">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-2">
+            <StudentCsvImport onImported={retry} />
+            <Button nativeButton={false} render={<Link to="/students/new" state={state} />}>
+              <UserPlus />
+              Add student
+            </Button>
+          </div>
+        )}
+      </header>
+      <div className="rounded-sm border border-border bg-card">
+        <div className="grid grid-cols-2 gap-2 p-3 sm:p-4 lg:flex lg:items-center lg:gap-3">
+          <div className="relative col-span-2 min-w-0 lg:flex-1">
+            <Search className="pointer-events-none absolute top-3 left-3 size-4 text-muted-foreground" />
             <Input
-              placeholder="Search by name or ID..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-9 bg-muted/50 border-border"
+              id="student-search"
+              type="search"
+              aria-label="Search students"
+              placeholder="Search by name, ID, class or role"
+              value={filters.search}
+              onChange={(e) => change({ search: e.target.value })}
+              className="h-10 bg-card pl-9"
             />
           </div>
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <Filter className="h-4 w-4 text-muted-foreground hidden sm:block" />
-            <Select value={classFilter} onValueChange={setClassFilter}>
-              <SelectTrigger className="w-full sm:w-[180px] bg-muted/50 border-border">
-                <SelectValue placeholder="All Classes" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Classes</SelectItem>
-                {classes.map((c) => (
-                  <SelectItem key={c.id} value={c.name}>{c.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger className="w-full sm:w-[150px] bg-muted/50 border-border">
-                <SelectValue placeholder="All Status" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">All Status</SelectItem>
-                <SelectItem value="ACTIVE">Active</SelectItem>
-                <SelectItem value="ON_LEAVE">On Leave</SelectItem>
-                <SelectItem value="GRADUATED">Graduated</SelectItem>
-                <SelectItem value="DROPPED">Dropped</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        {/* Desktop Table View */}
-        <div className="hidden md:block">
-          {isLoading ? (
-            <TableSkeleton rows={10} />
-          ) : (
-            <>
-              {filteredStudents.length === 0 && searchTerm && (
-                <EmptySearchState searchTerm={searchTerm} onClear={() => setSearchTerm('')} />
-              )}
-              {filteredStudents.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm" role="table" aria-label="Students list">
-                    <caption className="sr-only">List of all students including name, student ID, class, gender, enrollment date, and status</caption>
-                    <thead className="bg-muted/50 text-muted-foreground uppercase tracking-wider font-semibold text-[11px]">
-                      <tr>
-                        <th scope="col" className="px-6 py-4">Student</th>
-                        <th scope="col" className="px-6 py-4">ID / Gender</th>
-                        <th scope="col" className="px-6 py-4">Class</th>
-                        <th scope="col" className="px-6 py-4">Enrollment Date</th>
-                        <th scope="col" className="px-6 py-4">Status</th>
-                        <th scope="col" className="px-6 py-4 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-border">
-                      {filteredStudents.map((student) => (
-                        <tr key={student.id} className="hover:bg-muted/50 transition-colors group">
-                          <td className="px-6 py-4">
-                            <div className="flex items-center gap-3">
-                              <UserAvatar name={`${student.firstName} ${student.lastName}`} src={student.profilePhotoUrl} className="h-9 w-9 text-xs" />
-                              <div>
-                                <Link to={`/students/${student.id}`} className="font-semibold text-foreground hover:text-aubergine-600 dark:hover:text-aubergine-400">
-                                  {student.firstName} {student.lastName}
-                                </Link>
-                                {student.studentCouncilRole && (
-                                  <Badge variant="outline" className="mt-1 block w-fit border-academic-teal/30 bg-academic-teal/10 text-[11px] text-academic-teal">
-                                    {student.studentCouncilRole}
-                                  </Badge>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-                          <td className="px-6 py-4">
-                            <div className="font-medium text-foreground">{student.studentId}</div>
-                            <div className="text-[11px] text-muted-foreground capitalize">{student.gender.toLowerCase()}</div>
-                          </td>
-                          <td className="px-6 py-4 text-muted-foreground font-medium">
-                            {student.class}
-                          </td>
-                          <td className="px-6 py-4 text-muted-foreground">
-                            {new Date(student.enrollmentDate).toLocaleDateString()}
-                          </td>
-                          <td className="px-6 py-4">
-                            {getStatusBadge(student.status)}
-                          </td>
-                          <td className="px-6 py-4 text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger render={<Button variant="ghost" className="h-8 w-8 p-0" aria-label={`Open menu for ${student.firstName} ${student.lastName}`} />} nativeButton={true}>
-                                <span className="sr-only">Open menu</span>
-                                <MoreHorizontal className="h-4 w-4 text-muted-foreground" />
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuGroup>
-                                  <DropdownMenuLabel>Actions</DropdownMenuLabel>
-                                  <DropdownMenuItem render={<Link to={`/students/${student.id}`} />}>
-                                    View Profile
-                                  </DropdownMenuItem>
-                                  {isAdmin && (
-                                    <DropdownMenuItem render={<Link to={`/students/${student.id}/edit`} />}>
-                                      Edit Details
-                                    </DropdownMenuItem>
-                                  )}
-                                </DropdownMenuGroup>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-aubergine-600" render={<Link to="/attendance" />}>
-                                  Record Attendance
-                                </DropdownMenuItem>
-                                {isAdmin && student.status !== 'DROPPED' && (
-                                  <>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem className="text-amber-600" onClick={() => markDropped(student)}>
-                                      <UserMinus className="mr-2 h-4 w-4" />
-                                      Mark as Left (Dropped)
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                                {isAdmin && (
-                                  <DropdownMenuItem className="text-red-600" onClick={() => permanentlyDelete(student)}>
-                                    <Trash2 className="mr-2 h-4 w-4" />
-                                    Delete Permanently
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              {filteredStudents.length === 0 && !searchTerm && (
-                <div className="text-center py-10 text-muted-foreground">
-                  <User className="h-10 w-10 mx-auto text-slate-300 mb-2" />
-                  <p>No students found matching your filters.</p>
-                </div>
-              )}
-            </>
+          <select
+            aria-label="Class"
+            className={selectStyle + ' lg:w-52'}
+            value={filters.classId}
+            onChange={(e) => change({ classId: e.target.value })}
+          >
+            <option value="">All classes</option>
+            <option value="none">Unassigned</option>
+            {filters.classId && filters.classId !== 'none' && !classes.has(filters.classId) && (
+              <option value={filters.classId}>Selected class</option>
+            )}
+            {[...classes].map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Student status"
+            className={selectStyle + ' lg:w-40'}
+            value={filters.status}
+            onChange={(e) => change({ status: e.target.value })}
+          >
+            <option value="">All statuses</option>
+            {[...new Set([...studentStatuses, ...(data ?? []).map((s) => s.status || 'none')])].map((status) => (
+              <option key={status} value={status}>
+                {status === 'none' ? 'Not recorded' : studentStatus(status)}
+              </option>
+            ))}
+          </select>
+          {filtering && (
+            <Button variant="ghost" className="col-span-2" onClick={() => change(blankFilters)}>
+              Clear filters
+            </Button>
           )}
         </div>
-
-        {/* Mobile Card View */}
-        <div className="grid grid-cols-1 gap-4 p-4 md:hidden">
-          {isLoading ? (
-            <div className="space-y-4">
-              {[1, 2, 3].map((i) => (
-                <div key={i} className="border border-border rounded-lg p-4 space-y-3">
-                  <div className="flex justify-between items-start">
-                    <div className="flex items-center gap-3">
-                      <div className="h-10 w-10 rounded-full bg-muted animate-pulse"></div>
-                      <div className="space-y-2">
-                        <div className="h-4 w-32 bg-muted rounded animate-pulse"></div>
-                        <div className="h-3 w-24 bg-muted rounded animate-pulse"></div>
+        {error ? (
+          <div role="alert" className="space-y-3 border-t border-border px-4 py-10 text-center text-sm">
+            <p>Couldn’t load students. {error}</p>
+            <Button variant="outline" onClick={retry}>
+              Try again
+            </Button>
+          </div>
+        ) : !data ? (
+          <TableSkeleton />
+        ) : !total ? (
+          <div className="space-y-2 border-t border-border px-4 py-12 text-center">
+            <h2 className="font-semibold">{filtering ? 'No matching students' : 'No students yet'}</h2>
+            <p className="text-sm text-muted-foreground">
+              {filtering
+                ? 'Try another name or clear the filters.'
+                : isAdmin
+                  ? 'Add a student or import a CSV file to start the directory.'
+                  : 'Your assigned students will appear here.'}
+            </p>
+          </div>
+        ) : (
+          <>
+            <div
+              aria-hidden="true"
+              className={
+                columns +
+                ' hidden border-y border-border bg-muted/50 px-4 py-2.5 text-sm font-medium text-muted-foreground'
+              }
+            >
+              <span>Student</span>
+              <span>Class</span>
+              <span>Enrolled</span>
+              <span>Status</span>
+            </div>
+            <ul
+              aria-label="Student directory"
+              className="divide-y divide-border border-t border-border md:border-0"
+            >
+              {matches.slice(start, start + pageSize).map((student) => {
+                const name = studentName(student);
+                const role = studentCouncilRoleLabel(student.studentCouncilRole);
+                const preferred =
+                  student.preferredName && student.preferredName !== name ? student.preferredName : null;
+                const url = '/students/' + student.id;
+                const year = student.class?.academicYear;
+                return (
+                  <li
+                    key={student.id}
+                    className={
+                      columns +
+                      ' relative grid grid-cols-[minmax(0,1fr)_auto] gap-x-2 gap-y-1 px-4 py-3 text-sm hover:bg-muted/30 focus-within:bg-muted/30 [overflow-wrap:anywhere]'
+                    }
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <UserAvatar
+                        className="size-10 shrink-0"
+                        name={name}
+                        src={student.user?.profilePhotoUrl || student.profilePhotoUrl}
+                      />
+                      <div className="min-w-0">
+                        <Link
+                          to={url}
+                          state={state}
+                          className="font-semibold text-foreground after:absolute after:inset-0 hover:text-primary hover:underline focus-visible:underline"
+                        >
+                          {name}
+                        </Link>
+                        {preferred && <span className="text-muted-foreground"> ({preferred})</span>}
+                        <p className="text-xs text-muted-foreground tabular-nums">
+                          {[student.studentCode, student.gender ? studentStatus(student.gender) : null, role]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </p>
                       </div>
                     </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : filteredStudents.length === 0 ? (
-            searchTerm ? (
-              <EmptySearchState searchTerm={searchTerm} onClear={() => setSearchTerm('')} />
-            ) : (
-              <div className="text-center py-10 text-muted-foreground">
-                <User className="h-8 w-8 mx-auto text-slate-300 mb-2" />
-                <p>No students found</p>
-              </div>
-            )
-          ) : (
-            filteredStudents.map((student) => (
-              <div key={student.id} className="border border-border rounded-lg p-4 space-y-3 bg-card shadow-sm relative">
-                <div className="flex justify-between items-start">
-                  <div className="flex items-center gap-3">
-                    <UserAvatar name={`${student.firstName} ${student.lastName}`} src={student.profilePhotoUrl} className="h-10 w-10 text-sm" />
-                    <div>
-                      <Link to={`/students/${student.id}`} className="font-semibold text-foreground block hover:underline">
-                        {student.firstName} {student.lastName}
-                      </Link>
-                      <span className="text-xs text-muted-foreground font-mono">{student.studentId}</span>
-                      {student.studentCouncilRole && (
-                        <Badge variant="outline" className="mt-1 block w-fit border-academic-teal/30 bg-academic-teal/10 text-[11px] text-academic-teal">
-                          {student.studentCouncilRole}
-                        </Badge>
+                    <div className="col-start-1 pl-[3.25rem] md:col-auto md:pl-0">
+                      {student.class?.name || 'Unassigned'}
+                      {year && <span className="ml-1 text-xs text-muted-foreground md:ml-0 md:block">{year}</span>}
+                    </div>
+                    <div className="col-start-1 pl-[3.25rem] text-xs text-muted-foreground tabular-nums md:col-auto md:pl-0 md:text-sm">
+                      <span className="md:hidden">Enrolled </span>
+                      {studentDate(student.enrollmentDate)}
+                    </div>
+                    <span
+                      className={
+                        'col-start-2 row-start-2 self-center justify-self-end font-medium md:col-auto md:row-auto md:justify-self-start ' +
+                        (student.status === 'ACTIVE'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : student.status === 'ON_LEAVE'
+                            ? 'text-amber-800 dark:text-amber-400'
+                            : 'text-muted-foreground')
+                      }
+                    >
+                      {studentStatus(student.status)}
+                    </span>
+                    <div className="relative col-start-2 row-start-1 justify-self-end md:col-auto md:row-auto">
+                      {isAdmin ? (
+                        <StudentActions student={student} onSaved={retry} />
+                      ) : (
+                        <ChevronRight aria-hidden className="pointer-events-none size-4 text-muted-foreground" />
                       )}
                     </div>
-                  </div>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button variant="ghost" className="h-8 w-8 p-0 -mr-2 -mt-1" aria-label={`Open options menu for ${student.firstName} ${student.lastName}`} />} nativeButton={true}>
-                      <MoreHorizontal className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                      <DropdownMenuItem render={<Link to={`/students/${student.id}`} />}>
-                        View Profile
-                      </DropdownMenuItem>
-                      {isAdmin && (
-                        <DropdownMenuItem render={<Link to={`/students/${student.id}/edit`} />}>
-                          Edit
-                        </DropdownMenuItem>
-                      )}
-                      {isAdmin && student.status !== 'DROPPED' && (
-                        <DropdownMenuItem className="text-amber-600" onClick={() => markDropped(student)}>
-                          <UserMinus className="mr-2 h-4 w-4" />
-                          Mark as Left (Dropped)
-                        </DropdownMenuItem>
-                      )}
-                      {isAdmin && (
-                        <DropdownMenuItem className="text-red-600" onClick={() => permanentlyDelete(student)}>
-                          <Trash2 className="mr-2 h-4 w-4" />
-                          Delete Permanently
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
+                  </li>
+                );
+              })}
+            </ul>
+            {pageCount > 1 && (
+              <nav
+                aria-label="Directory pages"
+                className="flex items-center justify-between border-t border-border px-4 py-3 text-sm tabular-nums"
+              >
+                <span>
+                  {start + 1}–{Math.min(start + pageSize, total)} of {total}
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    aria-label="Previous page"
+                    disabled={page === 1}
+                    onClick={() => paginate(page - 1)}
+                  >
+                    <ChevronLeft />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="icon"
+                    aria-label="Next page"
+                    disabled={page === pageCount}
+                    onClick={() => paginate(page + 1)}
+                  >
+                    <ChevronRight />
+                  </Button>
                 </div>
-
-                <div className="grid grid-cols-2 gap-2 text-sm pt-2 border-t border-border">
-                  <div>
-                    <span className="text-xs text-muted-foreground block">Class</span>
-                    <span className="font-medium text-foreground truncate block">{student.class}</span>
-                  </div>
-                  <div>
-                    <span className="text-xs text-muted-foreground block">Enrolled</span>
-                    <span className="font-medium text-foreground truncate block">{new Date(student.enrollmentDate).toLocaleDateString()}</span>
-                  </div>
-                </div>
-
-                <div className="pt-2">
-                  {getStatusBadge(student.status)}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+              </nav>
+            )}
+          </>
+        )}
       </div>
     </div>
   );

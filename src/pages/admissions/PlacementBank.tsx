@@ -5,9 +5,10 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { buttonVariants } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
+import { useRequest } from '../../hooks/useRequest';
 import { apiGet, apiSend } from '../../lib/api';
 import { PLACEMENT_BANDS, PLACEMENT_BAND_GRADES, PLACEMENT_BAND_LABELS, PLACEMENT_SECTIONS, type PlacementBand, type PlacementSectionId } from '../../../shared/placementTest';
-import { PlacementHeader } from './placementShared';
+import { PlacementHeader, placementDate as when } from './placementShared';
 import { StudentQuestionPreview } from './placementEditing';
 
 interface FormSummary {
@@ -47,7 +48,6 @@ function statsTone(stat: QuestionStats) {
   return '';
 }
 
-const when = (value: string) => new Date(value).toLocaleString('en-MY', { dateStyle: 'medium', timeStyle: 'short' });
 
 export default function PlacementBank() {
   const [forms, setForms] = useState<FormSummary[]>([]);
@@ -58,8 +58,9 @@ export default function PlacementBank() {
   const setParamsRef = useRef(setParams);
   setParamsRef.current = setParams;
   const setFormId = useCallback((id: string) => setParamsRef.current(prev => { const next = new URLSearchParams(prev); next.set('form', id); return next; }, { replace: true }), []);
-  const [detail, setDetail] = useState<FormDetail | null>(null);
-  const [stats, setStats] = useState<Record<string, QuestionStats>>({});
+  const path = forms.some(form => form.id === formId) ? `/api/placement-bank/forms/${formId}` : undefined;
+  const { data: detail, error: detailError, retry: reloadDetail } = useRequest<FormDetail>(path);
+  const stats = useRequest<Record<string, QuestionStats>>(path && `${path}/stats`);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -68,7 +69,7 @@ export default function PlacementBank() {
   const [showHistory, setShowHistory] = useState(false);
 
   const loadForms = useCallback(async (select?: string) => {
-    const data = await apiGet<{ forms: FormSummary[]; canEdit: boolean }>('/api/placement-bank');
+    const data = await apiGet<{ forms: FormSummary[]; canEdit: boolean }>('/api/placement-bank', {timeoutMs:30000});
     setForms(data.forms);
     setCanEdit(data.canEdit);
     const current = new URLSearchParams(window.location.search).get('form');
@@ -76,28 +77,17 @@ export default function PlacementBank() {
     if (next && next !== current) setFormId(next);
   }, [setFormId]);
 
-  const loadDetail = useCallback(async (id: string) => {
-    if (!id) return;
-    const [form, usage] = await Promise.all([
-      apiGet<FormDetail>(`/api/placement-bank/forms/${id}`),
-      apiGet<Record<string, QuestionStats>>(`/api/placement-bank/forms/${id}/stats`).catch(() => ({})),
-    ]);
-    setDetail(form);
-    setStats(usage);
-  }, []);
-
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    setError('');
+    setLoading(true);
     loadForms().catch(err => setError(err.message || 'The question bank could not load')).finally(() => setLoading(false));
-  }, [loadForms]);
-
-  useEffect(() => {
-    if (!formId) return;
-    setDetail(null);
-    loadDetail(formId).catch(err => setError(err.message || 'This form could not load'));
-  }, [formId, loadDetail]);
+  }, [loadForms, attempt]);
 
   const refresh = async () => {
-    await Promise.all([loadForms(), loadDetail(formId)]);
+    reloadDetail();
+    stats.retry();
+    await loadForms();
   };
 
   const run = async (key: string, fn: () => Promise<void>) => {
@@ -151,13 +141,13 @@ export default function PlacementBank() {
     await refresh();
   });
 
-  if (error) return <div className="mx-auto max-w-7xl space-y-6"><PlacementHeader title="Question bank" description="Write and publish the questions newcomers see." /><p className="flex items-center gap-2 text-sm text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p></div>;
+  if (error) return <div className="mx-auto max-w-7xl space-y-6"><PlacementHeader title="Question bank" description="Write and publish the questions newcomers see." /><p className="flex items-center gap-2 text-sm text-destructive" role="alert"><AlertTriangle className="h-4 w-4" />{error}</p><Button variant="outline" onClick={() => setAttempt(value => value+1)}>Retry</Button></div>;
   if (loading) return <div className="flex items-center gap-2 p-6 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading the question bank</div>;
 
   const v = detail?.validation;
   const visible = (detail?.questions ?? []).filter(q => showRetired || q.active);
 
-  return <div className="mx-auto max-w-7xl space-y-6">
+  return <div className="mx-auto max-w-7xl space-y-6 [overflow-wrap:anywhere]">
     <PlacementHeader
       title="Question bank"
       description="Teachers edit a draft and an administrator publishes it. Each test is scored against the exact version the student received, so editing never changes results already sent."
@@ -170,26 +160,27 @@ export default function PlacementBank() {
     {!canEdit && <p className="flex items-center gap-2 rounded-sm border border-border bg-card px-4 py-3 text-sm text-muted-foreground"><Lock className="h-4 w-4" aria-hidden="true" />You can view the question bank. Teachers and administrators can edit it.</p>}
 
     <div role="group" aria-label="Forms" className="flex flex-wrap gap-2">
-      {forms.map(form => <button key={form.id} type="button" aria-pressed={form.id === formId} onClick={() => setFormId(form.id)} className={`min-h-11 rounded-sm border px-3 py-1.5 text-left text-sm transition-colors ${form.id === formId ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-input'}`}>
+      {forms.map(form => <button key={form.id} type="button" aria-pressed={form.id === formId} disabled={busy !== null} onClick={() => { setFormId(form.id); setShowRetired(false); setShowHistory(false); setPreviewing(new Set()); }} className={`min-h-11 rounded-sm border px-3 py-1.5 text-left text-sm transition-colors ${form.id === formId ? 'border-primary bg-primary/5' : 'border-border bg-card hover:border-input'}`}>
         <span className="block font-semibold">{form.name}</span>
         <span className="block text-xs text-muted-foreground">{form.latest ? `v${form.latest.version} · ${form.latest.questionCount} questions` : 'Not published'}{form.active ? ' · In rotation' : ' · Off'}{form.hasChanges && form.latest ? ' · Draft changed' : ''}</span>
       </button>)}
     </div>
 
-    {!detail && <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading Form {formId}</div>}
+    {detailError && <p className="flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert">{detailError}<Button variant="outline" size="sm" onClick={reloadDetail}>Retry</Button></p>}
+    {!detail && !detailError && <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status"><Loader2 className="h-4 w-4 animate-spin" />Loading Form {formId}</div>}
 
     {detail && v && <>
-      <section aria-labelledby="status-title" className="rounded-sm border border-border bg-card p-5 shadow-sm">
+      <section aria-labelledby="status-title" className="rounded-sm border border-border bg-card p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0">
             <h2 id="status-title" className="text-lg font-semibold">{detail.form.name}</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              {detail.form.latest ? <>Live: version {detail.form.latest.version}, {detail.form.latest.questionCount} questions, published {when(detail.form.latest.publishedAt)}{detail.form.latest.publishedByName ? ` by ${detail.form.latest.publishedByName}` : ''}.</> : 'This form has never been published, so newcomers cannot receive it yet.'}
+              {detail.form.latest ? <>{detail.form.active ? 'Live' : 'Out of rotation'} · version {detail.form.latest.version}, {detail.form.latest.questionCount} questions, published {when(detail.form.latest.publishedAt)}{detail.form.latest.publishedByName ? ` by ${detail.form.latest.publishedByName}` : ''}.</> : 'This form has never been published, so newcomers cannot receive it yet.'}
             </p>
             <p className="mt-1 text-sm">
               {detail.form.hasChanges
                 ? <span className="font-medium text-warning">The draft has changes that newcomers do not see yet.</span>
-                : <span className="inline-flex items-center gap-1.5 text-success"><CheckCircle2 className="h-4 w-4" aria-hidden="true" />The draft matches the live version.</span>}
+                : <span className="inline-flex items-center gap-1.5 text-success"><CheckCircle2 className="h-4 w-4" aria-hidden="true" />The draft matches the published version.</span>}
             </p>
             {!detail.canPublish && detail.form.hasChanges && <p className="mt-1 flex items-center gap-1.5 text-sm text-muted-foreground"><Lock className="h-4 w-4" aria-hidden="true" />An administrator reviews and publishes the draft.</p>}
           </div>
@@ -217,21 +208,21 @@ export default function PlacementBank() {
             </table>
             <p className="mt-2 text-xs text-muted-foreground">Foundation is {PLACEMENT_BAND_GRADES.FOUNDATION}, Pre-GED {PLACEMENT_BAND_GRADES.PRE_GED}, GED {PLACEMENT_BAND_GRADES.GED}.</p>
           </div>
-          <div className="space-y-4 lg:border-l lg:border-border lg:pl-5">
+          <div className="space-y-4 lg:pl-5">
             {v.errors.length > 0 && <div role="alert">
               <p className="flex items-center gap-2 text-sm font-semibold text-destructive"><X className="h-4 w-4" aria-hidden="true" />Fix before publishing</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-6 text-sm">{v.errors.slice(0, 8).map(e => <li key={e}>{e}</li>)}</ul>
+              <ul className="mt-1 list-disc space-y-0.5 pl-6 text-sm">{v.errors.map(e => <li key={e}>{e}</li>)}</ul>
             </div>}
             {v.warnings.length > 0 && <div>
               <p className="flex items-center gap-2 text-sm font-semibold text-warning"><AlertTriangle className="h-4 w-4" aria-hidden="true" />Worth checking</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-6 text-sm">{v.warnings.slice(0, 6).map(w => <li key={w}>{w}</li>)}</ul>
+              <ul className="mt-1 list-disc space-y-0.5 pl-6 text-sm">{v.warnings.map(w => <li key={w}>{w}</li>)}</ul>
             </div>}
             {v.errors.length === 0 && v.warnings.length === 0 && <p className="flex items-center gap-2 text-sm text-success"><Check className="h-4 w-4" aria-hidden="true" />Every subject has questions at all three levels, and the counts match the other forms.</p>}
           </div>
         </div>
       </section>
 
-      <section aria-labelledby="passages-title" className="rounded-sm border border-border bg-card p-5 shadow-sm">
+      <section aria-labelledby="passages-title" className="rounded-sm border border-border bg-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 id="passages-title" className="text-lg font-semibold">Passages</h2>
@@ -255,6 +246,7 @@ export default function PlacementBank() {
         </ul>}
       </section>
 
+      {stats.error && <p role="alert" className="flex flex-wrap items-center gap-2 text-sm">Question statistics are unavailable.<Button variant="outline" size="sm" onClick={stats.retry}>Retry statistics</Button></p>}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold">Questions</h2>
         {detail.form.retiredCount > 0 && <label className="flex items-center gap-2 text-sm"><Switch checked={showRetired} onCheckedChange={checked => setShowRetired(Boolean(checked))} />Show {detail.form.retiredCount} retired</label>}
@@ -262,7 +254,7 @@ export default function PlacementBank() {
 
       {PLACEMENT_SECTIONS.map(section => {
         const inSection = visible.filter(q => q.section === section.id);
-        return <section key={section.id} aria-labelledby={`sec-${section.id}`} className="rounded-sm border border-border bg-card shadow-sm">
+        return <section key={section.id} aria-labelledby={`sec-${section.id}`} className="rounded-sm border border-border bg-card">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3">
             <h3 id={`sec-${section.id}`} className="font-semibold">{section.title} <span className="font-normal text-muted-foreground">· {inSection.filter(q => q.active).length} questions</span></h3>
             {canEdit && <Link to={`${editBase}/questions/new?section=${section.id}`} className={buttonVariants({ variant: 'outline', size: 'sm' }) + ' border'}><Plus className="mr-1.5 h-4 w-4" aria-hidden="true" />Add question</Link>}
@@ -278,7 +270,8 @@ export default function PlacementBank() {
                     <p className="mt-1 line-clamp-2 whitespace-pre-line text-sm font-medium">{q.prompt}</p>
                     <p className="mt-1 text-xs text-muted-foreground"><span className="font-medium text-success">Correct:</span> {q.options[q.answer]} <span className="mx-1">·</span>{q.options.length} choices</p>
                     {(() => {
-                      const stat = stats[q.id];
+                      if (!stats.data) return null;
+                      const stat = stats.data[q.id];
                       if (!stat?.seen) return <p className="mt-1 text-xs text-muted-foreground">No students have had this question yet.</p>;
                       const note = statsTone(stat);
                       return <p className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground"><BarChart3 className="h-3.5 w-3.5" aria-hidden="true" /><span><span className="font-medium text-foreground tabular-nums">{stat.seen}</span> students · <span className="tabular-nums">{pct(stat.correct, stat.seen)}%</span> right · <span className="tabular-nums">{stat.wrong}</span> missed · <span className="tabular-nums">{stat.blank}</span> blank</span>{note && <span className="font-medium text-warning">{note}</span>}</p>;
@@ -288,8 +281,8 @@ export default function PlacementBank() {
                     <Button type="button" variant="ghost" size="sm" aria-expanded={previewing.has(q.id)} aria-controls={`preview-${q.id}`} onClick={() => togglePreview(q.id)}>{previewing.has(q.id) ? <EyeOff className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" /> : <Eye className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />}Preview</Button>
                     <Link to={`${editBase}/questions/${q.id}`} className={buttonVariants({ variant: 'ghost', size: 'sm' })}><Pencil className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />{canEdit ? 'Edit' : 'Open'}</Link>
                   {canEdit && <>
-                    <Button type="button" variant="ghost" size="sm" aria-label={`Move up: ${q.skill}`} disabled={index === 0 || busy !== null} onClick={() => void run(`mv-${q.id}`, async () => { await apiSend(`/api/placement-bank/questions/${q.id}/move`, 'POST', { direction: 'up' }); await loadDetail(formId); })}><ArrowUp className="h-4 w-4" /></Button>
-                    <Button type="button" variant="ghost" size="sm" aria-label={`Move down: ${q.skill}`} disabled={index === items.length - 1 || busy !== null} onClick={() => void run(`mv-${q.id}`, async () => { await apiSend(`/api/placement-bank/questions/${q.id}/move`, 'POST', { direction: 'down' }); await loadDetail(formId); })}><ArrowDown className="h-4 w-4" /></Button>
+                    <Button type="button" variant="ghost" size="sm" aria-label={`Move up: ${q.skill}`} disabled={index === 0 || busy !== null} onClick={() => void run(`mv-${q.id}`, async () => { await apiSend(`/api/placement-bank/questions/${q.id}/move`, 'POST', { direction: 'up', includeRetired: showRetired }); await refresh(); })}><ArrowUp className="h-4 w-4" /></Button>
+                    <Button type="button" variant="ghost" size="sm" aria-label={`Move down: ${q.skill}`} disabled={index === items.length - 1 || busy !== null} onClick={() => void run(`mv-${q.id}`, async () => { await apiSend(`/api/placement-bank/questions/${q.id}/move`, 'POST', { direction: 'down', includeRetired: showRetired }); await refresh(); })}><ArrowDown className="h-4 w-4" /></Button>
                     <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => void run(`act-${q.id}`, async () => { await apiSend(`/api/placement-bank/questions/${q.id}/active`, 'POST', { active: !q.active }); await refresh(); })}>{q.active ? <><X className="mr-1.5 h-3.5 w-3.5" />Retire</> : <><RotateCcw className="mr-1.5 h-3.5 w-3.5" />Restore</>}</Button>
                     {!q.active && <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={() => void run(`del-${q.id}`, async () => {
                       if (!window.confirm('Delete this retired question from the draft? Published versions keep their copy.')) return;

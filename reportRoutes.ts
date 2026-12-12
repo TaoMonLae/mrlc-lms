@@ -326,7 +326,13 @@ export function registerReportRoutes(app: Express, ctx: ReportRoutesContext) {
       const profileIds = await profileClasses(req);
       const scope = await attendanceScope(req, res, "daily", profileIds);
       if (!scope) return;
-      const { rows, overall } = await attendanceReport({ ...scope, date }, profileIds);
+      const { studentId } = req.query;
+      if (studentId !== undefined && (typeof studentId !== "string" || !studentId.trim())) {
+        res.status(400).json({ error: "Select a valid student" });
+        return;
+      }
+      const target = typeof studentId === "string" ? { studentId } : {};
+      const { rows, overall } = await attendanceReport({ ...scope, ...target, date }, profileIds);
       res.json({
         rows: rows.map(({ studentId, canViewStudent, studentName, studentCode, classId, className, total, present, absent, late, excused, rate }) => ({
           studentId, canViewStudent, name: studentName, code: studentCode, classId, className, total, present, absent, late, excused, rate,

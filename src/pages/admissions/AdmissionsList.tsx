@@ -1,275 +1,223 @@
-import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router';
-import { CalendarClock, FileCheck2, Filter, Loader2, Search, UserPlus, type LucideIcon } from 'lucide-react';
+import { useState, useEffect } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router';
+import { ChevronRight, Search, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
-import { apiGet, apiSend, qs } from '../../lib/api';
+import { qs } from '../../lib/api';
+import { useRequest } from '../../hooks/useRequest';
+import { usePermissions } from '../../lib/permissions';
+import ApplicationForm from './ApplicationForm';
+import {
+  type ApplicationRow,
+  checklistSummary,
+  decisions,
+  Field,
+  label,
+  Loading,
+  RequestError,
+  schoolDate,
+  schoolDateTime,
+  selectStyle,
+  stages,
+  Status,
+} from './admissionUi';
 
-interface AdmissionApplication {
-  id: string;
-  applicationNo?: string;
-  applicantName: string;
-  guardianName?: string;
-  contactNumber?: string;
-  targetLevel?: string;
-  status: string;
-  boardingType?: string;
-  legalDocumentationStatus?: string;
-  submittedAt: string;
-  documents?: Array<{ checklistStatus: string }>;
-}
-
-const statusOptions = ['all', 'SUBMITTED', 'DOCUMENTS_PENDING', 'INTERVIEW_SCHEDULED', 'UNDER_REVIEW', 'APPROVED', 'WAITLISTED', 'REJECTED', 'ENROLLED', 'WITHDRAWN'];
-const legalOptions = ['PENDING', 'VERIFIED', 'MISSING', 'EXPIRED'];
-const boardingOptions = ['DAY', 'BOARDING'];
-const idTypeOptions = ['UNHCR_ID', 'PPN', 'CCN', 'PASSPORT', 'OTHER'];
-
-const emptyForm = {
-  applicantName: '',
-  preferredName: '',
-  email: '',
-  dateOfBirth: '',
-  gender: '',
-  country: '',
-  address: '',
-  contactNumber: '',
-  targetLevel: '',
-  previousSchool: '',
-  previousEducationLevel: '',
-  previousEducationNotes: '',
-  guardianName: '',
-  guardianRelationship: '',
-  guardianPhone: '',
-  guardianEmail: '',
-  emergencyContactName: '',
-  emergencyContactPhone: '',
-  emergencyContactRelationship: '',
-  identityType: '',
-  identityNumber: '',
-  legalDocumentationStatus: 'PENDING',
-  boardingType: 'DAY',
-  medicalInformation: '',
-  allergies: '',
-  medicationNotes: '',
-  notes: '',
-};
+const statuses = [
+  ...stages.slice(0, 2),
+  'INTERVIEW_SCHEDULED',
+  'UNDER_REVIEW',
+  ...decisions,
+  'ENROLLED',
+  'WITHDRAWN',
+  'NEW',
+];
+const emptyFilters = { query: '', status: '', level: '' };
+const row =
+  'grid min-w-0 items-center gap-x-4 gap-y-2 px-4 sm:px-5 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1.2fr)_minmax(0,1.35fr)_1rem]';
 
 export default function AdmissionsList() {
   const navigate = useNavigate();
-  const [applications, setApplications] = useState<AdmissionApplication[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [query, setQuery] = useState('');
-  const [status, setStatus] = useState('all');
-  const [targetLevel, setTargetLevel] = useState('');
-  const [form, setForm] = useState<Record<string, string>>(emptyForm);
-
-  const loadApplications = async () => {
-    setLoading(true);
-    try {
-      const data = await apiGet<AdmissionApplication[]>(`/api/admissions${qs({ q: query, status, targetLevel })}`);
-      setApplications(Array.isArray(data) ? data : []);
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to load admissions');
-      setApplications([]);
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  const location = useLocation();
+  const { hasPermission } = usePermissions();
+  const [creating, setCreating] = useState(false);
+  const [filters, setFilters] = useState<typeof emptyFilters>(location.state?.admissionFilters || emptyFilters);
+  const { query, status, level } = filters;
+  const [search, setSearch] = useState(query);
   useEffect(() => {
-    loadApplications();
-  }, []);
+    const timer = setTimeout(() => setSearch(query.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [query]);
+  const { data, error, retry } = useRequest<ApplicationRow[]>('/api/admissions' + qs({ q: search }));
+  const levels = Array.from(new Set([level, ...(data || []).map((a) => a.targetLevel)].filter(Boolean))).sort();
+  const matches = data?.filter(
+    (app) => (!status || app.status === status) && (!level || app.targetLevel === level),
+  );
+  const filtered = Boolean(query || status || level);
+  const loading = !error && (!matches || query.trim() !== search);
+  const state = { admissionFilters: filters };
 
-  const setField = (name: string, value: string) => setForm((prev) => ({ ...prev, [name]: value }));
-
-  const submitApplication = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      const created = await apiSend<AdmissionApplication>('/api/admissions', 'POST', form);
-      toast.success('Application submitted');
-      setForm(emptyForm);
-      navigate(`/admissions/${created.id}`);
-    } catch (error: any) {
-      toast.error(error.message || 'Failed to submit application');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const checklistSummary = (app: AdmissionApplication) => {
-    const docs = app.documents || [];
-    if (!docs.length) return 'No checklist';
-    const verified = docs.filter((doc) => doc.checklistStatus === 'VERIFIED').length;
-    return `${verified}/${docs.length} verified`;
-  };
+  if (creating)
+    return (
+      <ApplicationForm
+        onCancel={() => setCreating(false)}
+        onSaved={(app) => {
+          toast.success('Application submitted');
+          navigate('/admissions/' + app.id, { state });
+        }}
+      />
+    );
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">Admissions & Enrollment</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Submit applications, review documents, schedule interviews, decide, waitlist, and enroll approved students.</p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 xl:grid-cols-[430px_1fr]">
-        <form onSubmit={submitApplication} className="rounded-sm border border-border bg-card p-5 shadow-sm">
-          <div className="mb-5">
-            <h2 className="text-lg font-semibold text-foreground">New Application</h2>
-            <p className="mt-1 text-sm text-muted-foreground">No demo data is used; this creates a real admissions record.</p>
-          </div>
-
-          <div className="space-y-5">
-            <section className="space-y-3">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Applicant</h3>
-              <Field label="Full name" name="applicantName" value={form.applicantName} onChange={setField} required />
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Preferred name" name="preferredName" value={form.preferredName} onChange={setField} />
-                <Field label="Email" name="email" type="email" value={form.email} onChange={setField} />
-                <Field label="Date of birth" name="dateOfBirth" type="date" value={form.dateOfBirth} onChange={setField} />
-                <SelectField label="Gender" name="gender" value={form.gender} onChange={setField} options={['MALE', 'FEMALE', 'OTHER']} />
-                <Field label="Country" name="country" value={form.country} onChange={setField} />
-                <Field label="Contact number" name="contactNumber" value={form.contactNumber} onChange={setField} />
-              </div>
-              <TextField label="Address" name="address" value={form.address} onChange={setField} />
-            </section>
-
-            <section className="space-y-3">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Academic</h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Target grade / level" name="targetLevel" value={form.targetLevel} onChange={setField} />
-                <Field label="Previous school" name="previousSchool" value={form.previousSchool} onChange={setField} />
-              </div>
-              <Field label="Previous education level" name="previousEducationLevel" value={form.previousEducationLevel} onChange={setField} />
-              <TextField label="Previous education notes" name="previousEducationNotes" value={form.previousEducationNotes} onChange={setField} />
-            </section>
-
-            <section className="space-y-3">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Guardian & Emergency</h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <Field label="Guardian name" name="guardianName" value={form.guardianName} onChange={setField} />
-                <Field label="Relationship" name="guardianRelationship" value={form.guardianRelationship} onChange={setField} />
-                <Field label="Guardian phone" name="guardianPhone" value={form.guardianPhone} onChange={setField} />
-                <Field label="Guardian email" name="guardianEmail" type="email" value={form.guardianEmail} onChange={setField} />
-                <Field label="Emergency contact" name="emergencyContactName" value={form.emergencyContactName} onChange={setField} />
-                <Field label="Emergency phone" name="emergencyContactPhone" value={form.emergencyContactPhone} onChange={setField} />
-              </div>
-              <Field label="Emergency relationship" name="emergencyContactRelationship" value={form.emergencyContactRelationship} onChange={setField} />
-            </section>
-
-            <section className="space-y-3">
-              <h3 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">Legal, Boarding & Medical</h3>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <SelectField label="ID type" name="identityType" value={form.identityType} onChange={setField} options={idTypeOptions} />
-                <Field label="ID number" name="identityNumber" value={form.identityNumber} onChange={setField} />
-                <SelectField label="Legal status" name="legalDocumentationStatus" value={form.legalDocumentationStatus} onChange={setField} options={legalOptions} />
-                <SelectField label="Boarding type" name="boardingType" value={form.boardingType} onChange={setField} options={boardingOptions} />
-              </div>
-              <TextField label="Medical information" name="medicalInformation" value={form.medicalInformation} onChange={setField} />
-              <Field label="Allergies" name="allergies" value={form.allergies} onChange={setField} />
-              <Field label="Medication notes" name="medicationNotes" value={form.medicationNotes} onChange={setField} />
-              <TextField label="Application notes" name="notes" value={form.notes} onChange={setField} />
-            </section>
-          </div>
-
-          <Button type="submit" disabled={saving} className="mt-5 w-full">
-            {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <UserPlus className="mr-2 h-4 w-4" />}
-            Submit Application
+    <div className="mx-auto max-w-7xl space-y-5 pb-16">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-bold">Admissions</h1>
+        {hasPermission('manage_admissions') && (
+          <Button type="button" size="lg" onClick={() => setCreating(true)}>
+            <UserPlus aria-hidden />
+            New application
           </Button>
-        </form>
-
-        <section className="space-y-4">
-          <div className="rounded-sm border border-border bg-card p-4 shadow-sm">
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_180px_180px_auto]">
+        )}
+      </header>
+      <section aria-label="Applications" className="min-w-0 rounded-sm border border-border bg-card">
+        <div className="grid grid-cols-2 gap-3 p-4 sm:p-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1fr)]">
+          <div className="col-span-2 lg:col-span-1">
+            <Field title="Search applications">
               <div className="relative">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, application no, guardian, ID..." className="pl-9" />
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <Input
+                  type="search"
+                  placeholder="Name, guardian, number or ID"
+                  className="h-11 pl-9"
+                  value={query}
+                  onChange={(e) => setFilters({ ...filters, query: e.target.value })}
+                />
               </div>
-              <select value={status} onChange={(event) => setStatus(event.target.value)} className="h-10 rounded-md border border-border bg-white px-3 text-sm dark:bg-surface-raised">
-                {statusOptions.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}
-              </select>
-              <Input value={targetLevel} onChange={(event) => setTargetLevel(event.target.value)} placeholder="Target level" />
-              <Button type="button" onClick={loadApplications} disabled={loading} variant="outline">
-                {loading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Filter className="mr-2 h-4 w-4" />}
-                Filter
-              </Button>
-            </div>
+            </Field>
           </div>
-
-          <div className="rounded-sm border border-border bg-card shadow-sm">
-            {loading ? (
-              <div className="flex h-56 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
-            ) : applications.length === 0 ? (
-              <div className="p-10 text-center text-sm text-muted-foreground">No admission applications found.</div>
-            ) : (
-              <div className="divide-y divide-border">
-                {applications.map((application) => (
-                  <Link key={application.id} to={`/admissions/${application.id}`} className="block p-4 transition hover:bg-muted/50">
-                    <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-semibold text-foreground">{application.applicantName}</h3>
-                          <span className="rounded-md bg-muted px-2 py-1 text-xs font-medium text-muted-foreground">{application.status.replaceAll('_', ' ')}</span>
-                        </div>
-                        <p className="mt-1 text-sm text-muted-foreground">{application.applicationNo || 'No application number'} - {application.targetLevel || 'No target level'} - {application.guardianName || 'No guardian'}</p>
-                      </div>
-                      <div className="grid grid-cols-2 gap-3 text-sm lg:min-w-[360px]">
-                        <Metric icon={FileCheck2} label="Checklist" value={checklistSummary(application)} />
-                        <Metric icon={CalendarClock} label="Submitted" value={new Date(application.submittedAt).toLocaleDateString()} />
+          <Field title="Status">
+            <select
+              className={selectStyle}
+              value={status}
+              onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+            >
+              <option value="">All statuses</option>
+              {statuses.map((s) => (
+                <option key={s} value={s}>
+                  {label(s)}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field title="Target level">
+            <select
+              className={selectStyle}
+              value={level}
+              onChange={(e) => setFilters({ ...filters, level: e.target.value })}
+            >
+              <option value="">All levels</option>
+              {levels.map((l) => (
+                <option key={l} value={l}>
+                  {l}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <div className="flex min-h-11 items-center justify-between gap-2 px-4 pb-2 text-sm sm:px-5">
+          <p role="status" className="font-medium tabular-nums">
+            {loading
+              ? 'Loading applications…'
+              : error
+                ? 'Applications unavailable'
+                : matches.length + ' application' + (matches.length === 1 ? '' : 's')}
+          </p>
+          {filtered && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="text-primary"
+              onClick={() => {
+                setFilters(emptyFilters);
+                setSearch('');
+              }}
+            >
+              Clear filters
+            </Button>
+          )}
+        </div>
+        {error ? (
+          <RequestError message={error} retry={retry} />
+        ) : loading ? (
+          <Loading />
+        ) : !matches.length ? (
+          <div className="border-t border-border px-5 py-8 text-sm text-muted-foreground">
+            {filtered
+              ? 'No matches. Try another name or clear the filters.'
+              : 'No applications yet. New applications will appear here.'}
+          </div>
+        ) : (
+          <>
+            <div
+              aria-hidden
+              className={
+                row +
+                ' hidden border-t border-border bg-muted/50 py-2 text-sm font-medium text-muted-foreground xl:grid'
+              }
+            >
+              <span>Applicant</span>
+              <span>Target level</span>
+              <span>Documents</span>
+              <span>Status</span>
+            </div>
+            <ul className="divide-y divide-border border-t border-border">
+              {matches.map((app) => (
+                <li key={app.id}>
+                  <Link
+                    to={'/admissions/' + app.id}
+                    state={state}
+                    className={
+                      row +
+                      ' grid-cols-[minmax(0,1fr)_1rem] py-4 text-sm [overflow-wrap:anywhere] hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring'
+                    }
+                  >
+                    <div className="space-y-0.5">
+                      <div className="text-base font-semibold leading-relaxed">{app.applicantName}</div>
+                      <div className="text-muted-foreground">{app.applicationNo || 'No application number'}</div>
+                      {app.guardianName && (
+                        <div className="text-muted-foreground">Guardian · {app.guardianName}</div>
+                      )}
+                    </div>
+                    <span className="col-start-1 xl:col-start-auto">
+                      <span className="text-muted-foreground xl:hidden">Level · </span>
+                      {app.targetLevel || 'Not specified'}
+                    </span>
+                    <div className="col-start-1 xl:col-start-auto">
+                      <span className="text-muted-foreground xl:hidden">Documents · </span>
+                      {checklistSummary(app.documents)}
+                    </div>
+                    <div className="col-start-1 space-y-1 xl:col-start-auto">
+                      <Status status={app.status} />
+                      <div className="text-muted-foreground tabular-nums">
+                        {app.status === 'INTERVIEW_SCHEDULED' && app.interviewAt
+                          ? schoolDateTime(app.interviewAt)
+                          : 'Submitted ' + schoolDate(app.submittedAt)}
                       </div>
                     </div>
+                    <ChevronRight
+                      aria-hidden
+                      className="col-start-2 row-start-1 size-4 text-muted-foreground xl:col-start-auto xl:row-start-auto"
+                    />
                   </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, name, value, onChange, type = 'text', required = false }: { label: string; name: string; value: string; onChange: (name: string, value: string) => void; type?: string; required?: boolean }) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={name}>{label}{required ? ' *' : ''}</Label>
-      <Input id={name} type={type} value={value} onChange={(event) => onChange(name, event.target.value)} required={required} />
-    </div>
-  );
-}
-
-function TextField({ label, name, value, onChange }: { label: string; name: string; value: string; onChange: (name: string, value: string) => void }) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={name}>{label}</Label>
-      <Textarea id={name} value={value} onChange={(event) => onChange(name, event.target.value)} rows={3} />
-    </div>
-  );
-}
-
-function SelectField({ label, name, value, onChange, options }: { label: string; name: string; value: string; onChange: (name: string, value: string) => void; options: string[] }) {
-  return (
-    <div className="space-y-2">
-      <Label htmlFor={name}>{label}</Label>
-      <select id={name} value={value} onChange={(event) => onChange(name, event.target.value)} className="h-10 w-full rounded-md border border-border bg-white px-3 text-sm text-foreground dark:bg-surface-raised">
-        <option value="">Select</option>
-        {options.map((option) => <option key={option} value={option}>{option.replaceAll('_', ' ')}</option>)}
-      </select>
-    </div>
-  );
-}
-
-function Metric({ icon: Icon, label, value }: { icon: LucideIcon; label: string; value: string }) {
-  return (
-    <div className="rounded-lg border border-border bg-muted/50 px-3 py-2">
-      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-        <Icon className="h-3.5 w-3.5" />
-        {label}
-      </div>
-      <div className="mt-1 font-semibold text-foreground">{value}</div>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
     </div>
   );
 }

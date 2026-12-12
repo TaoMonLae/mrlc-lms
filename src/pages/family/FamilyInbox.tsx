@@ -1,205 +1,589 @@
-import { useEffect, useMemo, useState } from "react";
-import { CalendarX2, Check, MessageSquare, Send, ShieldCheck } from "lucide-react";
-import { apiGet, apiSend } from "@/src/lib/api";
-import { absenceTypes, dateLabel, messageTopics, plainDateLabel } from "./familyShared";
+import { useMemo, useState } from 'react';
+import { Check, ChevronDown, Clock3, Pencil, RefreshCw, Search, Send, ShieldCheck } from 'lucide-react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { useRequest } from '@/src/hooks/useRequest';
+import { apiSend } from '@/src/lib/api';
+import { type Scope, fieldClass, plainDateLabel } from './familyShared';
+import {
+  type FamilyLink,
+  type InboxMessage,
+  type InboxNotice,
+  type InboxRow,
+  linkRows,
+  matches,
+  messageRows,
+  noticeRows,
+  scopeOptions,
+  stamp,
+} from './familyInboxQueue';
 
-type InboxMessage = {
-  id: string; topic: string; body: string; reply: string | null; status: string;
-  createdAt: string; repliedAt: string | null; repliedByName: string | null; guardianReadAt: string | null;
-  guardian: { firstName: string; lastName: string; email: string };
-  student: { preferredName: string | null; studentCode: string; user: { firstName: string; lastName: string } | null };
+const sections = {
+  messages: {
+    label: 'Messages',
+    waiting: 'Awaiting reply',
+    empty: 'New messages from guardians will appear here.',
+  },
+  absences: { label: 'Absence notices', waiting: 'New notices', empty: 'No pending or recent absence notices.' },
+  links: {
+    label: 'Family links',
+    waiting: 'Awaiting choice',
+    empty: 'No guardian accounts are linked to learners yet.',
+  },
 };
-type InboxNotice = {
-  id: string; type: string; startDate: string; endDate: string; reason: string; status: string; staffNote: string | null;
-  acknowledgedByName: string | null; acknowledgedAt: string | null; createdAt: string;
-  guardian: { firstName: string; lastName: string; email: string };
-  student: { preferredName: string | null; studentCode: string; class: { name: string } | null; user: { firstName: string; lastName: string } | null };
-};
+type Section = keyof typeof sections;
+const sectionKeys = Object.keys(sections) as Section[];
+const pageSize = 25;
 
-type FamilyLink = {
-  id: string;
-  guardian: { name: string; email: string; active: boolean };
-  student: { id: string; name: string; code: string; className: string | null };
-  age: number | null; adultFrom: string | null; basis: "MINOR" | "AGE_UNKNOWN" | "ADULT_CONSENT" | "ADULT_NO_CONSENT"; scopes: string[];
-  consent: { scopes: string[]; at: string | null; byName: string | null; note: string | null };
-};
-const scopeOptions = [{ key: "LEARNING", label: "Learning and results" }, { key: "ATTENDANCE", label: "Attendance" }, { key: "FEES", label: "Fees" }];
-const basisLabel: Record<FamilyLink["basis"], string> = { MINOR: "Under 18 · family sees everything", AGE_UNKNOWN: "Date of birth missing · family sees everything", ADULT_CONSENT: "18+ · learner's choice recorded", ADULT_NO_CONSENT: "18+ · waiting for learner's choice" };
-const topicLabel: Record<string, string> = Object.fromEntries(messageTopics.map((item) => [item.key, item.label]));
-const typeLabel: Record<string, string> = Object.fromEntries(absenceTypes.map((item) => [item.key, item.label]));
-const personName = (person: { firstName: string; lastName: string } | null | undefined) => [person?.firstName, person?.lastName].filter(Boolean).join(" ");
-const learnerName = (student: { preferredName: string | null; studentCode: string; user: { firstName: string; lastName: string } | null }) => student.preferredName || personName(student.user) || student.studentCode;
-const plainDate = (value: string) => plainDateLabel(value, { weekday: "short", day: "numeric", month: "short" });
-const stamp = (value: string) => dateLabel(value, { dateStyle: "medium" });
-const fieldClass = "mt-1.5 block w-full resize-y rounded-md border border-input bg-card p-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40";
-const primaryButton = "inline-flex min-h-10 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50";
+type Draft = { text: string; excused: boolean; scopes: Scope[]; version: string | null };
+
+function initialDraft(row: InboxRow): Draft {
+  return {
+    text: row.kind === 'message' ? (row.item.reply ?? '') : '',
+    scopes: row.kind === 'link' ? row.item.consent.scopes : [],
+    version: row.version,
+    excused: true,
+  };
+}
+
+function actionLabel(row: InboxRow, draft: Draft) {
+  if (row.kind === 'message') return row.item.reply ? 'Send updated reply' : 'Send reply';
+  if (row.kind === 'notice') return 'Acknowledge';
+  return draft.scopes.length ? 'Save sharing choice' : 'Record no sharing';
+}
+
+async function saveRow(row: InboxRow, draft: Draft) {
+  const text = draft.text.trim();
+  if (row.kind === 'message') {
+    await apiSend('/api/family/inbox/' + row.id, 'PATCH', { reply: text, expectedRepliedAt: draft.version });
+    return 'Reply sent to ' + row.guardian + '.';
+  }
+  if (row.kind === 'notice') {
+    const result = await apiSend<{ excusedRecords: number }>(
+      '/api/family/absences/' + row.id + '/acknowledge',
+      'PATCH',
+      { staffNote: text || undefined, markExcused: draft.excused },
+    );
+    const count = result.excusedRecords;
+    return (
+      'Notice acknowledged for ' +
+      row.learner +
+      '. ' +
+      (count
+        ? count + (count === 1 ? ' record' : ' records') + ' marked excused.'
+        : 'No attendance records changed.')
+    );
+  }
+  await apiSend('/api/family/links/' + row.id + '/consent', 'PUT', {
+    scopes: draft.scopes,
+    note: text,
+    expectedConsentAt: draft.version,
+  });
+  return 'Sharing choice recorded for ' + row.learner + '.';
+}
+
+const checkClass =
+  'size-4 shrink-0 accent-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring';
+const bodyClass = 'max-w-[72ch] whitespace-pre-wrap text-sm leading-7 text-foreground [overflow-wrap:anywhere]';
+
+function Details({
+  row,
+  draft,
+  update,
+  cancel,
+  saving,
+  error,
+  save,
+}: {
+  row: InboxRow;
+  draft?: Draft;
+  update: (value: Draft) => void;
+  cancel: () => void;
+  saving: boolean;
+  error?: string;
+  save: (value: Draft) => void;
+}) {
+  const value = draft ?? initialDraft(row);
+  const message = row.kind === 'message' ? row.item : null;
+  const notice = row.kind === 'notice' ? row.item : null;
+  const link = row.kind === 'link' ? row.item : null;
+  const stale = value.version !== row.version;
+  const editable = row.pending || (message && !!draft) || link?.basis === 'ADULT_CONSENT';
+  const maximum = message ? 2000 : notice ? 1000 : 500;
+  const minimum = message ? 2 : notice ? 0 : 3;
+  const label = {
+    message: message?.reply ? 'Update reply' : 'Reply to guardian',
+    notice: 'Note to the family (optional)',
+    link: 'How the learner answered',
+  }[row.kind];
+  const soon =
+    link?.basis === 'MINOR' && link.adultFrom && new Date(link.adultFrom).getTime() - Date.now() < 60 * 86400000;
+
+  return (
+    <div id={'details-' + row.id} className="space-y-3 px-4 pb-5 text-sm [overflow-wrap:anywhere] sm:px-6">
+      <p className="text-muted-foreground" data-no-i18n>
+        {row.email}
+        {notice && ' · ' + stamp(notice.createdAt)}
+      </p>
+      {!link && (
+        <p className={bodyClass} data-no-i18n>
+          {row.preview}
+        </p>
+      )}
+      {message?.reply && (
+        <>
+          <div className="border-t border-border pt-3">
+            <p className="font-medium" data-no-i18n>
+              {message.repliedByName || 'MRLC office'}
+              {message.repliedAt && ' · ' + stamp(message.repliedAt)}
+            </p>
+            <p className={bodyClass} data-no-i18n>
+              {message.reply}
+            </p>
+          </div>
+          {!draft && (
+            <Button variant="outline" size="lg" onClick={() => update(value)}>
+              <Pencil />
+              Edit reply
+            </Button>
+          )}
+        </>
+      )}
+      {notice?.acknowledgedAt && (
+        <p className="text-muted-foreground">
+          Acknowledged by{' '}
+          <span data-no-i18n>
+            {notice.acknowledgedByName} · {stamp(notice.acknowledgedAt)}
+          </span>
+        </p>
+      )}
+      {notice?.staffNote && (
+        <p className={bodyClass} data-no-i18n>
+          {notice.staffNote}
+        </p>
+      )}
+      {link && (
+        <>
+          <p>{row.preview}</p>
+          {soon && (
+            <p>Turns 18 on {plainDateLabel(link.adultFrom!)}. Record their sharing choice once they turn 18.</p>
+          )}
+          {link.basis === 'AGE_UNKNOWN' && (
+            <p>Add the learner’s date of birth to their student record to apply the correct sharing rule.</p>
+          )}
+          {link.consent.at && (
+            <p className="text-muted-foreground">
+              Recorded by{' '}
+              <span data-no-i18n>
+                {link.consent.byName} · {stamp(link.consent.at)} · {link.consent.note}
+              </span>
+            </p>
+          )}
+        </>
+      )}
+      {!editable && draft && (
+        <div>
+          <p className="font-medium">This record changed. Your draft was not sent.</p>
+          <p className={bodyClass} data-no-i18n>
+            {draft.text}
+          </p>
+          <Button variant="outline" size="lg" onClick={cancel}>
+            Discard draft
+          </Button>
+        </div>
+      )}
+      {editable && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            save(value);
+          }}
+          className="border-t border-border pt-3"
+        >
+          <fieldset disabled={saving} className="space-y-3">
+            {link && (
+              <fieldset>
+                <legend className="font-semibold">The learner agrees to share</legend>
+                <div className="flex flex-wrap gap-x-5">
+                  {scopeOptions.map(({ key, label }) => (
+                    <label key={key} className="flex min-h-11 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        className={checkClass}
+                        checked={value.scopes.includes(key)}
+                        onChange={(event) =>
+                          update({
+                            ...value,
+                            scopes: event.target.checked
+                              ? [...value.scopes, key]
+                              : value.scopes.filter((scope) => scope !== key),
+                          })
+                        }
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                {!value.scopes.length && (
+                  <p className="text-muted-foreground">No learning, attendance or fee records will be shared.</p>
+                )}
+              </fieldset>
+            )}
+            <div>
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor={'draft-' + row.id} className="font-semibold">
+                  {label}
+                </label>
+                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                  {value.text.length} / {maximum}
+                </span>
+              </div>
+              {message?.reply && (
+                <p className="mt-1 text-muted-foreground">
+                  This replaces the previous reply and alerts the guardian again.
+                </p>
+              )}
+              <textarea
+                id={'draft-' + row.id}
+                rows={message ? 3 : 2}
+                maxLength={maximum}
+                required={minimum > 0}
+                placeholder={
+                  link
+                    ? 'Signed consent form at the office, 19 Nov'
+                    : message
+                      ? 'Write a reply in the family’s preferred language.'
+                      : 'Add a note for the guardian.'
+                }
+                value={value.text}
+                onChange={(event) => update({ ...value, text: event.target.value })}
+                className={cn(fieldClass, 'resize-y py-2 text-base leading-7 sm:text-sm sm:leading-7')}
+              />
+              {value.text && value.text.trim().length < minimum && (
+                <p className="text-muted-foreground">Enter at least {minimum} characters.</p>
+              )}
+            </div>
+            {notice && (
+              <label className="flex min-h-11 items-center gap-2">
+                <input
+                  type="checkbox"
+                  className={checkClass}
+                  checked={value.excused}
+                  onChange={(event) => update({ ...value, excused: event.target.checked })}
+                />
+                Change existing absent marks to excused for these dates
+              </label>
+            )}
+            {stale && (
+              <p role="alert" className="text-destructive">
+                This record changed while you were editing. Copy any text you need, then discard this draft and
+                review the update.
+              </p>
+            )}
+            {error && (
+              <p role="alert" className="text-destructive">
+                {error}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="submit"
+                size="lg"
+                disabled={
+                  saving || stale || value.text.trim().length < minimum || message?.reply === value.text.trim()
+                }
+              >
+                {message ? <Send /> : notice ? <Check /> : <ShieldCheck />}
+                {saving ? 'Saving…' : actionLabel(row, value)}
+              </Button>
+              {draft && (
+                <Button type="button" variant="ghost" size="lg" onClick={cancel}>
+                  Discard draft
+                </Button>
+              )}
+            </div>
+          </fieldset>
+        </form>
+      )}
+    </div>
+  );
+}
+
+type QueueProps = { section: Section; rows?: InboxRow[]; error?: string; retry: () => void };
+
+function Queue({ section, rows, error, retry }: QueueProps) {
+  const [query, setQuery] = useState('');
+  const [pending, setPending] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ id: string; message: string } | null>(null);
+  const [success, setSuccess] = useState('');
+  const [limit, setLimit] = useState(pageSize);
+  const filtered = useMemo(
+    () => rows?.filter((row) => (!pending || row.pending) && (!query || matches(row, query))) ?? [],
+    [rows, pending, query],
+  );
+  const visible = filtered.slice(0, limit);
+  const info = sections[section];
+  const discard = (id: string) => {
+    setDrafts((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setFailure(null);
+  };
+  const save = async (row: InboxRow, value: Draft) => {
+    if (saving || value.version !== row.version) return;
+    setSaving(row.id);
+    setSuccess('');
+    setFailure(null);
+    try {
+      const result = await saveRow(row, value);
+      setSuccess(result);
+      discard(row.id);
+      setSelected(null);
+      retry();
+    } catch (reason) {
+      setFailure({
+        id: row.id,
+        message: reason instanceof Error ? reason.message : 'Unable to save. Please try again.',
+      });
+    } finally {
+      setSaving(null);
+    }
+  };
+  return (
+    <>
+      {section === 'links' && (
+        <p className="mb-4 max-w-[72ch] leading-6 text-muted-foreground">
+          Ask learners aged 18 or older what their family can see. Guardians can always read school updates and
+          schedules, send messages and report absences.
+        </p>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 pb-3">
+        <label className="relative flex min-w-0 flex-1 basis-full items-center sm:max-w-md sm:basis-56">
+          <Search
+            className="pointer-events-none absolute left-3 size-4 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            aria-label={'Search ' + info.label.toLowerCase()}
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setLimit(pageSize);
+            }}
+            className={cn(fieldClass, 'mt-0 pl-10 text-base sm:text-sm')}
+            placeholder="Search by learner, ID or guardian"
+          />
+        </label>
+        <label className="flex min-h-11 items-center gap-2 font-medium sm:ml-auto">
+          <input
+            type="checkbox"
+            checked={pending}
+            onChange={(event) => {
+              setPending(event.target.checked);
+              setLimit(pageSize);
+            }}
+            className={checkClass}
+          />
+          {info.waiting}
+        </label>
+        <Button
+          variant="outline"
+          size="lg"
+          disabled={!!saving || (!rows && !error)}
+          onClick={() => {
+            setSuccess('');
+            setFailure(null);
+            retry();
+          }}
+        >
+          <RefreshCw />
+          Refresh
+        </Button>
+      </div>
+      {success && (
+        <p role="status" className="mb-3 font-medium text-success">
+          {success}
+        </p>
+      )}
+      {error ? (
+        <div className="flex flex-wrap items-center gap-3 py-6">
+          <p role="alert" className="text-destructive">
+            {error}
+          </p>
+          <Button variant="outline" size="lg" onClick={retry}>
+            Try again
+          </Button>
+        </div>
+      ) : !rows ? (
+        <div
+          role="status"
+          aria-label={'Loading ' + info.label.toLowerCase()}
+          className="h-40 rounded-lg border border-border bg-card motion-safe:animate-pulse"
+        />
+      ) : !rows.length ? (
+        <p className="py-10 text-center text-muted-foreground">{info.empty}</p>
+      ) : !visible.length ? (
+        <div className="py-10 text-center">
+          <p role="status">No matches in {info.label.toLowerCase()}.</p>
+          <Button
+            variant="ghost"
+            size="lg"
+            onClick={() => {
+              setPending(false);
+              setQuery('');
+            }}
+          >
+            Clear filters
+          </Button>
+        </div>
+      ) : (
+        <>
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card">
+            {visible.map((row) => {
+              const expanded = selected === row.id;
+              return (
+                <li key={row.id}>
+                  <h2>
+                    <button
+                      type="button"
+                      aria-expanded={expanded}
+                      aria-controls={expanded ? 'details-' + row.id : undefined}
+                      disabled={!!saving}
+                      onClick={() => {
+                        setSelected(expanded ? null : row.id);
+                        setSuccess('');
+                      }}
+                      className="flex w-full items-center gap-3 rounded-md px-4 py-4 text-left transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-6"
+                    >
+                      <span className="min-w-0 flex-1 space-y-1 [overflow-wrap:anywhere]">
+                        <span className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                          <span className="text-base font-semibold leading-relaxed">
+                            <span data-no-i18n>{row.learner}</span>{' '}
+                            <span className="text-sm font-normal text-muted-foreground">
+                              · {row.kind === 'link' ? 'Guardian' : 'From'}{' '}
+                              <span data-no-i18n>{row.guardian}</span>
+                            </span>
+                          </span>
+                          <span
+                            className={
+                              'inline-flex items-center gap-1.5 text-sm font-medium ' +
+                              (row.pending ? 'text-warning' : 'text-muted-foreground')
+                            }
+                          >
+                            {row.pending && <Clock3 className="size-4" aria-hidden="true" />}
+                            {row.status}
+                          </span>
+                        </span>
+                        <span className="block text-xs leading-5 text-muted-foreground">{row.meta}</span>
+                        {!expanded && (
+                          <span className="block truncate leading-6" data-no-i18n>
+                            {drafts[row.id] && <strong className="text-primary">Draft · </strong>}
+                            {row.preview}
+                          </span>
+                        )}
+                      </span>
+                      <ChevronDown
+                        className={'size-4 shrink-0 text-muted-foreground ' + (expanded ? 'rotate-180' : '')}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  </h2>
+                  {expanded && (
+                    <Details
+                      row={row}
+                      draft={drafts[row.id]}
+                      update={(value) => setDrafts((current) => ({ ...current, [row.id]: value }))}
+                      cancel={() => discard(row.id)}
+                      saving={!!saving}
+                      error={failure?.id === row.id ? failure.message : undefined}
+                      save={(draft) => save(row, draft)}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3">
+            <p className="text-xs text-muted-foreground" role="status">
+              {visible.length} of {filtered.length} shown
+              {section === 'messages' && rows.length >= 200 && ' · Includes up to 200 recent replies'}
+              {section === 'absences' && ' · All pending notices and the last 30 days'}
+            </p>
+            {filtered.length > limit && (
+              <Button size="lg" variant="outline" onClick={() => setLimit(limit + pageSize)}>
+                Show more
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </>
+  );
+}
 
 export default function FamilyInbox() {
-  const [tab, setTab] = useState<"messages" | "absences" | "links">("messages");
-  const [links, setLinks] = useState<FamilyLink[]>([]);
-  const [consentDraft, setConsentDraft] = useState<Record<string, string[]>>({});
-  const [excuse, setExcuse] = useState<Record<string, boolean>>({});
-  const [messages, setMessages] = useState<InboxMessage[]>([]);
-  const [notices, setNotices] = useState<InboxNotice[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState<string | null>(null);
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    Promise.all([
-      apiGet<InboxMessage[]>("/api/family/inbox", { signal: controller.signal }),
-      apiGet<InboxNotice[]>("/api/family/absences/inbox", { signal: controller.signal }),
-      apiGet<FamilyLink[]>("/api/family/links", { signal: controller.signal }),
-    ])
-      .then(([messageData, noticeData, linkData]) => { setMessages(messageData); setNotices(noticeData); setLinks(linkData); setError(""); })
-      .catch((reason) => { if (!controller.signal.aborted) setError(reason.message || "Unable to load the family inbox"); })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [revision]);
-
-  const reply = async (id: string) => {
-    const text = drafts[id]?.trim();
-    if (!text || text.length < 2) return;
-    setSaving(id); setError("");
-    try {
-      await apiSend(`/api/family/inbox/${id}`, "PATCH", { reply: text });
-      setDrafts((current) => ({ ...current, [id]: "" }));
-      setRevision((value) => value + 1);
-    } catch (reason: any) {
-      setError(reason.message || "Unable to send reply");
-    } finally { setSaving(null); }
+  const messages = useRequest<InboxMessage[]>('/api/family/inbox');
+  const notices = useRequest<InboxNotice[]>('/api/family/absences/inbox');
+  const links = useRequest<FamilyLink[]>('/api/family/links');
+  const queues = {
+    messages: { ...messages, rows: useMemo(() => messages.data && messageRows(messages.data), [messages.data]) },
+    absences: { ...notices, rows: useMemo(() => notices.data && noticeRows(notices.data), [notices.data]) },
+    links: { ...links, rows: useMemo(() => links.data && linkRows(links.data), [links.data]) },
   };
-
-  const acknowledge = async (id: string) => {
-    setSaving(id); setError("");
-    try {
-      await apiSend(`/api/family/absences/${id}/acknowledge`, "PATCH", { staffNote: drafts[id]?.trim() || undefined, markExcused: excuse[id] !== false });
-      setDrafts((current) => ({ ...current, [id]: "" }));
-      setRevision((value) => value + 1);
-    } catch (reason: any) {
-      setError(reason.message || "Unable to acknowledge notice");
-    } finally { setSaving(null); }
-  };
-
-  const saveConsent = async (link: FamilyLink) => {
-    const scopes = consentDraft[link.id] ?? link.consent.scopes;
-    const note = drafts[`consent-${link.id}`]?.trim() || "";
-    if (note.length < 3) { setError("Add a short note saying how the learner gave their answer, for example: signed form, 19 Nov."); return; }
-    setSaving(link.id); setError("");
-    try {
-      await apiSend(`/api/family/links/${link.id}/consent`, "PUT", { scopes, note });
-      setDrafts((current) => ({ ...current, [`consent-${link.id}`]: "" }));
-      setRevision((value) => value + 1);
-    } catch (reason: any) {
-      setError(reason.message || "Unable to save the learner's choice");
-    } finally { setSaving(null); }
-  };
-
-  const waitingLinks = links.filter((link) => link.basis === "ADULT_NO_CONSENT").length;
-  const sortedLinks = useMemo(() => [...links].sort((a, b) => {
-    const rank = { ADULT_NO_CONSENT: 0, AGE_UNKNOWN: 1, ADULT_CONSENT: 2, MINOR: 3 } as const;
-    return rank[a.basis] - rank[b.basis] || a.student.name.localeCompare(b.student.name);
-  }), [links]);
-  const turning18 = (link: FamilyLink) => link.basis === "MINOR" && link.adultFrom && new Date(link.adultFrom).getTime() - Date.now() < 60 * 86_400_000;
-
-  const openMessages = messages.filter((message) => message.status === "OPEN").length;
-  const newNotices = notices.filter((notice) => notice.status === "SUBMITTED").length;
-  const sortedNotices = useMemo(() => [...notices].sort((a, b) => (a.status === "SUBMITTED" ? 0 : 1) - (b.status === "SUBMITTED" ? 0 : 1) || a.startDate.localeCompare(b.startDate)), [notices]);
-
-  const tabClass = (active: boolean) => `relative inline-flex min-h-11 items-center gap-2 px-3 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full ${active ? "text-foreground after:bg-primary" : "text-muted-foreground hover:text-foreground after:bg-transparent"}`;
-  const count = (value: number) => value > 0 && <span className="grid min-w-5 place-items-center rounded-full bg-primary px-1.5 text-[11px] font-semibold leading-5 text-primary-foreground tabular-nums">{value}</span>;
-
-  return <div className="mx-auto max-w-[1000px] space-y-6 pb-12">
-    <header>
-      <h1 className="flex items-center gap-3 text-2xl font-semibold tracking-[-0.02em] text-foreground"><MessageSquare className="size-6 text-primary" aria-hidden="true" />Family inbox</h1>
-      <p className="mt-1.5 text-sm text-muted-foreground">Messages and absence notices from verified guardian accounts.</p>
-    </header>
-
-    <div role="tablist" aria-label="Family inbox" className="flex gap-1 border-b border-border">
-      <button type="button" role="tab" aria-selected={tab === "messages"} onClick={() => setTab("messages")} className={tabClass(tab === "messages")}>Messages{count(openMessages)}</button>
-      <button type="button" role="tab" aria-selected={tab === "absences"} onClick={() => setTab("absences")} className={tabClass(tab === "absences")}>Absence notices{count(newNotices)}</button>
-      <button type="button" role="tab" aria-selected={tab === "links"} onClick={() => setTab("links")} className={tabClass(tab === "links")}>Family links{count(waitingLinks)}</button>
+  return (
+    <div className="mx-auto max-w-[1000px] space-y-4 pb-16 text-foreground">
+      <h1 className="text-2xl font-bold">Family inbox</h1>
+      <Tabs defaultValue="messages" className="gap-4">
+        <div className="border-b border-border">
+          <TabsList
+            variant="line"
+            aria-label="Family inbox"
+            className="grid w-full grid-cols-3 gap-0 p-0 group-data-horizontal/tabs:h-auto sm:flex sm:w-fit"
+          >
+            {sectionKeys.map((section) => {
+              const pending = queues[section].rows?.filter((row) => row.pending).length;
+              return (
+                <TabsTrigger
+                  key={section}
+                  value={section}
+                  className="h-full min-h-12 min-w-0 flex-col justify-start gap-1 whitespace-normal px-1 py-2 leading-5 text-muted-foreground after:bg-primary group-data-horizontal/tabs:after:bottom-0 data-active:text-primary sm:flex-none sm:flex-row sm:gap-2 sm:px-4 dark:data-active:text-primary"
+                >
+                  {section === 'absences' ? (
+                    <>
+                      <span className="sm:hidden" aria-hidden="true">
+                        Absences
+                      </span>
+                      <span className="max-sm:sr-only">{sections[section].label}</span>
+                    </>
+                  ) : (
+                    sections[section].label
+                  )}
+                  {!!pending && (
+                    <span
+                      className="min-w-5 rounded bg-muted px-1.5 text-xs font-semibold leading-5 text-foreground tabular-nums"
+                      aria-label={pending + ' ' + sections[section].waiting.toLowerCase()}
+                    >
+                      {pending}
+                    </span>
+                  )}
+                </TabsTrigger>
+              );
+            })}
+          </TabsList>
+        </div>
+        {sectionKeys.map((section) => (
+          <TabsContent key={section} value={section} keepMounted>
+            <Queue section={section} {...queues[section]} />
+          </TabsContent>
+        ))}
+      </Tabs>
     </div>
-
-    {error && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">{error} <button type="button" onClick={() => setRevision((value) => value + 1)} className="ml-2 font-semibold underline">Try again</button></p>}
-
-    {loading ? <div className="space-y-4" role="status" aria-label="Loading family inbox">{[0, 1, 2].map((key) => <div key={key} className="h-36 animate-pulse rounded-lg border border-border bg-card" />)}</div>
-      : tab === "messages" ? (!messages.length ? <p className="py-10 text-sm text-muted-foreground">No family messages yet.</p>
-        : <ul className="space-y-4">{messages.map((message) => <li key={message.id} className="rounded-lg border border-border bg-card p-5 sm:p-6">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="font-semibold text-foreground">{personName(message.guardian)} <span className="font-normal text-muted-foreground">about</span> {learnerName(message.student)}</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">{topicLabel[message.topic] || message.topic} · {stamp(message.createdAt)} · {message.guardian.email}</p>
-            </div>
-            <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${message.status === "OPEN" ? "text-warning" : "text-success"}`}>{message.status === "OPEN" ? "Awaiting reply" : message.guardianReadAt ? <><Check className="size-4" aria-hidden="true" />Read by family</> : "Answered"}</span>
-          </div>
-          <p className="mt-4 whitespace-pre-line text-sm leading-7 text-foreground">{message.body}</p>
-          {message.reply && <div className="mt-4 rounded-md bg-muted px-4 py-3"><p className="text-xs font-semibold text-foreground">{message.repliedByName}{message.repliedAt && <span className="font-normal text-muted-foreground"> · {stamp(message.repliedAt)}</span>}</p><p className="mt-1.5 whitespace-pre-line text-sm leading-6 text-foreground">{message.reply}</p></div>}
-          <label className="mt-4 block text-sm font-semibold text-foreground" htmlFor={`reply-${message.id}`}>{message.reply ? "Update reply" : "Reply to guardian"}</label>
-          <textarea id={`reply-${message.id}`} value={drafts[message.id] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [message.id]: event.target.value }))} rows={3} maxLength={2000} className={fieldClass} placeholder="Write a clear, short reply. Many families read in Burmese or Mon." />
-          <button type="button" onClick={() => reply(message.id)} disabled={saving === message.id || (drafts[message.id]?.trim().length ?? 0) < 2} className={`${primaryButton} mt-3`}><Send className="size-4" aria-hidden="true" />{saving === message.id ? "Sending…" : "Send reply"}</button>
-        </li>)}</ul>)
-      : tab === "absences" ? (!sortedNotices.length ? <p className="py-10 text-sm text-muted-foreground">No absence notices in the last 30 days.</p>
-        : <ul className="space-y-4">{sortedNotices.map((notice) => {
-          const sameDay = notice.startDate.slice(0, 10) === notice.endDate.slice(0, 10);
-          return <li key={notice.id} className={`rounded-lg border bg-card p-5 sm:p-6 ${notice.status === "SUBMITTED" ? "border-primary/50" : "border-border"}`}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex items-start gap-3">
-                <CalendarX2 className="mt-0.5 size-5 shrink-0 text-primary" aria-hidden="true" />
-                <div>
-                  <h2 className="font-semibold text-foreground">{learnerName(notice.student)}{notice.student.class && <span className="font-normal text-muted-foreground"> · {notice.student.class.name}</span>}</h2>
-                  <p className="mt-0.5 text-sm font-medium text-foreground">{sameDay ? plainDate(notice.startDate) : `${plainDate(notice.startDate)} – ${plainDate(notice.endDate)}`} · {typeLabel[notice.type] || notice.type}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">From {personName(notice.guardian)} · sent {stamp(notice.createdAt)}</p>
-                </div>
-              </div>
-              <span className={`text-sm font-medium ${notice.status === "SUBMITTED" ? "text-warning" : notice.status === "CANCELLED" ? "text-muted-foreground" : "text-success"}`}>{notice.status === "SUBMITTED" ? "New" : notice.status === "CANCELLED" ? "Cancelled by family" : `Acknowledged${notice.acknowledgedByName ? ` by ${notice.acknowledgedByName}` : ""}`}</span>
-            </div>
-            <p className="mt-4 whitespace-pre-line text-sm leading-7 text-foreground">{notice.reason}</p>
-            {notice.staffNote && <p className="mt-3 rounded-md bg-muted px-4 py-3 text-sm leading-6 text-foreground"><span className="font-semibold">Note to family:</span> {notice.staffNote}</p>}
-            {notice.status === "SUBMITTED" && <>
-              <label className="mt-4 block text-sm font-semibold text-foreground" htmlFor={`note-${notice.id}`}>Note to the family <span className="font-normal text-muted-foreground">(optional)</span></label>
-              <textarea id={`note-${notice.id}`} value={drafts[notice.id] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [notice.id]: event.target.value }))} rows={2} maxLength={1000} className={fieldClass} placeholder="For example: Thank you. Please bring a clinic letter when they return." />
-              <label className="mt-3 flex items-start gap-2 text-sm text-foreground"><input type="checkbox" checked={excuse[notice.id] !== false} onChange={(event) => setExcuse((current) => ({ ...current, [notice.id]: event.target.checked }))} className="mt-1 size-4 accent-[var(--primary)]" />Change any "Absent" records on these days to "Excused"</label>
-              <button type="button" onClick={() => acknowledge(notice.id)} disabled={saving === notice.id} className={`${primaryButton} mt-3`}><Check className="size-4" aria-hidden="true" />{saving === notice.id ? "Saving…" : "Acknowledge"}</button>
-              <p className="mt-2 text-xs text-muted-foreground">The family gets an alert. Teachers already see this notice next to the learner when they take attendance, with Excused filled in.</p>
-            </>}
-          </li>;
-        })}</ul>) : null}
-
-    {!loading && tab === "links" && <div className="space-y-4">
-      <p className="max-w-[70ch] text-sm leading-6 text-muted-foreground">Learners aged 18 or over decide what their family can see. Ask the learner in person, then record their answer here. Families of adult learners can always read school updates, see the schedule, send messages and report absences.</p>
-      {!sortedLinks.length ? <p className="py-10 text-sm text-muted-foreground">No guardian accounts are linked to learners yet.</p>
-        : <ul className="space-y-4">{sortedLinks.map((link) => {
-          const adult = link.basis === "ADULT_CONSENT" || link.basis === "ADULT_NO_CONSENT";
-          const draft = consentDraft[link.id] ?? link.consent.scopes;
-          return <li key={link.id} className={`rounded-lg border bg-card p-5 sm:p-6 ${link.basis === "ADULT_NO_CONSENT" ? "border-primary/50" : "border-border"}`}>
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="font-semibold text-foreground">{link.student.name}<span className="font-normal text-muted-foreground"> · {[link.student.className, link.student.code, link.age != null ? `age ${link.age}` : null].filter(Boolean).join(" · ")}</span></h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">Guardian: {link.guardian.name} · {link.guardian.email}{!link.guardian.active && " · account disabled"}</p>
-              </div>
-              <span className={`inline-flex items-center gap-1.5 text-sm font-medium ${link.basis === "ADULT_NO_CONSENT" ? "text-warning" : link.basis === "AGE_UNKNOWN" ? "text-warning" : "text-muted-foreground"}`}><ShieldCheck className="size-4" aria-hidden="true" />{basisLabel[link.basis]}</span>
-            </div>
-            {turning18(link) && <p className="mt-3 text-sm text-foreground">Turns 18 on {new Intl.DateTimeFormat("en-MY", { timeZone: "UTC", dateStyle: "medium" }).format(new Date(link.adultFrom!))}. Ask the learner before then, or the family will see less from that day.</p>}
-            {link.basis === "AGE_UNKNOWN" && <p className="mt-3 text-sm text-foreground">Add the learner's date of birth in their student record so the right sharing rule applies.</p>}
-            {adult && <>
-              {link.consent.at && <p className="mt-3 text-sm text-muted-foreground">Recorded by {link.consent.byName} on {stamp(link.consent.at)}{link.consent.note ? ` · ${link.consent.note}` : ""}</p>}
-              <fieldset className="mt-4">
-                <legend className="text-sm font-semibold text-foreground">The learner agrees to share</legend>
-                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
-                  {scopeOptions.map((option) => <label key={option.key} className="flex items-center gap-2 text-sm text-foreground"><input type="checkbox" checked={draft.includes(option.key)} onChange={(event) => setConsentDraft((current) => ({ ...current, [link.id]: event.target.checked ? [...draft, option.key] : draft.filter((item) => item !== option.key) }))} className="size-4 accent-[var(--primary)]" />{option.label}</label>)}
-                </div>
-              </fieldset>
-              <label className="mt-4 block text-sm font-semibold text-foreground" htmlFor={`consent-${link.id}`}>How the learner answered</label>
-              <input id={`consent-${link.id}`} value={drafts[`consent-${link.id}`] ?? ""} onChange={(event) => setDrafts((current) => ({ ...current, [`consent-${link.id}`]: event.target.value }))} maxLength={500} className={`${fieldClass} min-h-10`} placeholder="For example: Signed consent form in the office, 19 Nov" />
-              <button type="button" onClick={() => saveConsent(link)} disabled={saving === link.id} className={`${primaryButton} mt-3`}><ShieldCheck className="size-4" aria-hidden="true" />{saving === link.id ? "Saving…" : draft.length ? "Save the learner's choice" : "Record: share nothing"}</button>
-            </>}
-          </li>;
-        })}</ul>}
-    </div>}
-  </div>;
+  );
 }

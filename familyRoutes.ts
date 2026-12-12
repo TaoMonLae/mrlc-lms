@@ -1,5 +1,5 @@
 import type { Express, Request, RequestHandler, Response } from "express";
-import type { PrismaClient } from "@prisma/client";
+import type { Prisma, PrismaClient } from "@prisma/client";
 import { z } from "zod";
 import { notificationService } from "./lib/notifications";
 import { buildStudentParticipation } from "./lib/participation";
@@ -25,8 +25,12 @@ const messageInput = z.object({
   topic: z.enum(["ATTENDANCE", "LEARNING", "FEES", "WELLBEING", "OTHER"]),
   body: z.string().trim().min(5).max(2000),
 });
-const replyInput = z.object({ reply: z.string().trim().min(2).max(2000) });
-const readInput = z.object({ studentId: uuid });
+const version = z.string().datetime().transform(value => new Date(value)).nullable();
+const replyInput = z.object({ reply: z.string().trim().min(2).max(2000), expectedRepliedAt: version.optional() });
+const readInput = z.object({
+  studentId: uuid,
+  replies: z.array(z.object({ id: uuid, repliedAt: version })).min(1).max(200),
+});
 const absenceInput = z.object({
   studentId: uuid,
   type: z.enum(["ILLNESS", "MEDICAL", "FAMILY", "TRAVEL", "HOME_VISIT", "OTHER"]),
@@ -35,7 +39,11 @@ const absenceInput = z.object({
   reason: z.string().trim().min(3).max(1000),
 });
 const acknowledgeInput = z.object({ staffNote: z.string().trim().max(1000).optional(), markExcused: z.boolean().optional() });
-const consentInput = z.object({ scopes: z.array(z.enum(["LEARNING", "ATTENDANCE", "FEES"])).max(3), note: z.string().trim().min(3).max(500) });
+const consentInput = z.object({
+  scopes: z.array(z.enum(["LEARNING", "ATTENDANCE", "FEES"])).max(3),
+  note: z.string().trim().min(3).max(500),
+  expectedConsentAt: version.optional(),
+});
 const preferenceInput = z.object({ emailEnabled: z.boolean() });
 
 // ── Request plumbing ─────────────────────────────────────────────────────
@@ -122,7 +130,7 @@ export async function notifyFamiliesOfAbsences(prisma: PrismaClient, records: { 
   }
 }
 
-async function retractAbsenceAlerts(prisma: PrismaClient, studentIds: string[], day: Date, sourceId: (studentId: string) => string) {
+async function retractAbsenceAlerts(prisma: Prisma.TransactionClient, studentIds: string[], day: Date, sourceId: (studentId: string) => string) {
   const stillAbsent = await prisma.attendance.findMany({
     where: { studentId: { in: studentIds }, status: "ABSENT", date: attendanceWindow(day) },
     select: { studentId: true },
@@ -458,7 +466,13 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
     const guardianUserId = sessionUser(req).userId;
     const studentId = String(req.query.studentId || "");
     await linkedStudent(guardianUserId, studentId);
-    res.json(await prisma.familyMessage.findMany({ where: { guardianUserId, studentId }, orderBy: { createdAt: "desc" }, take: 100 }));
+    const where = { guardianUserId, studentId };
+    const recent = await prisma.familyMessage.findMany({ where, orderBy: { createdAt: "desc" }, take: 100 });
+    const olderUnread = recent.length < 100 ? [] : await prisma.familyMessage.findMany({
+      where: { ...where, status: "ANSWERED", guardianReadAt: null, id: { notIn: recent.map(item => item.id) } },
+      orderBy: { repliedAt: "desc" }, take: 100,
+    });
+    res.json([...olderUnread, ...recent]);
   }));
 
   app.post("/api/family/messages", ...guardian, handle({ log: "Family message send failed", message: "Unable to send message" }, async (req, res) => {
@@ -469,14 +483,15 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
   }));
 
   app.post("/api/family/messages/read", ...guardian, handle({ log: "Family message read failed", message: "Unable to update messages" }, async (req, res) => {
-    const { studentId } = parse(readInput, req.body, "Choose a learner");
+    const { studentId, replies } = parse(readInput, req.body, "Choose a learner and the replies you received");
     const guardianUserId = sessionUser(req).userId;
     const student = await linkedStudent(guardianUserId, studentId);
+    const unread = { guardianUserId, studentId: student.id, status: "ANSWERED", guardianReadAt: null };
     const result = await prisma.familyMessage.updateMany({
-      where: { guardianUserId, studentId: student.id, status: "ANSWERED", guardianReadAt: null },
+      where: { ...unread, OR: replies },
       data: { guardianReadAt: new Date() },
     });
-    res.json({ updated: result.count });
+    res.json({ updated: result.count, remaining: await prisma.familyMessage.count({ where: unread }) });
   }));
 
   // Guardian: absence notices
@@ -489,20 +504,22 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
     if (!startDate || !endDate) throw new HttpError(400, "Enter valid dates");
     if (endDate < startDate) throw new HttpError(400, "The last day must be on or after the first day");
     if (startDate < daysFrom(today, -14)) throw new HttpError(400, "Absences older than 14 days must be explained to the office directly");
-    if (startDate > daysFrom(today, 120) || endDate.getTime() - startDate.getTime() > 60 * DAY_MS) {
+    if (startDate > daysFrom(today, 120) || endDate.getTime() - startDate.getTime() >= 60 * DAY_MS) {
       throw new HttpError(400, "Notices can cover up to 60 days and start within the next 4 months");
     }
 
     const guardianUserId = sessionUser(req).userId;
     const student = await linkedStudent(guardianUserId, input.studentId);
-    const overlap = await prisma.familyAbsenceNotice.findFirst({
-      where: { studentId: student.id, status: { not: "CANCELLED" }, startDate: { lte: endDate }, endDate: { gte: startDate } },
-      select: { id: true },
-    });
-    if (overlap) throw new HttpError(409, "A notice already covers some of these days. Cancel it first or message the office.");
-
-    const notice = await prisma.familyAbsenceNotice.create({
-      data: { guardianUserId, studentId: student.id, type: input.type, startDate, endDate, reason: input.reason },
+    const notice = await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM "Student" WHERE id = ${student.id} FOR UPDATE`;
+      const overlap = await tx.familyAbsenceNotice.findFirst({
+        where: { studentId: student.id, status: { not: "CANCELLED" }, startDate: { lte: endDate }, endDate: { gte: startDate } },
+        select: { id: true },
+      });
+      if (overlap) throw new HttpError(409, "A notice already covers some of these days. Cancel it first or message the office.");
+      return tx.familyAbsenceNotice.create({
+        data: { guardianUserId, studentId: student.id, type: input.type, startDate, endDate, reason: input.reason },
+      });
     });
     if (student.classId) {
       const teachers = await prisma.classTeacher.findMany({ where: { classId: student.classId }, select: { teacher: { select: { userId: true } } } });
@@ -522,10 +539,12 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
   app.post("/api/family/absences/:id/cancel", ...guardian, handle({ log: "Family absence cancel failed", message: "Unable to cancel notice" }, async (req, res) => {
     const notice = await prisma.familyAbsenceNotice.findFirst({ where: { id: String(req.params.id), guardianUserId: sessionUser(req).userId } });
     if (!notice) throw new HttpError(404, "Notice not found");
-    if (notice.status !== "SUBMITTED" || notice.startDate < todayUtc()) {
-      throw new HttpError(409, "This notice can no longer be cancelled here. Please message the office.");
-    }
-    res.json(await prisma.familyAbsenceNotice.update({ where: { id: notice.id }, data: { status: "CANCELLED" } }));
+    await linkedStudent(notice.guardianUserId, notice.studentId);
+    const [cancelled] = await prisma.familyAbsenceNotice.updateManyAndReturn({
+      where: { id: notice.id, status: "SUBMITTED", startDate: { gte: todayUtc() } }, data: { status: "CANCELLED" },
+    });
+    if (!cancelled) throw new HttpError(409, "This notice can no longer be cancelled here. Please message the office.");
+    res.json(cancelled);
   }));
 
   // Teachers and staff: notices for a class register
@@ -544,21 +563,35 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
   // Staff: family inbox
 
   const guardianContact = { select: { firstName: true, lastName: true, email: true } } as const;
+  const inboxInclude = { guardian: guardianContact, student: { select: learnerNameSelect } } as const;
+
+  const activeRecipient = (guardianUserId: string) => ({
+    guardianUserId,
+    guardian: { isActive: true, role: "GUARDIAN" as const },
+    student: { guardianLinks: { some: { guardianUserId } } },
+  });
 
   app.get("/api/family/inbox", ...staff, handle({ log: "Family inbox failed", message: "Unable to load family inbox" }, async (_req, res) => {
-    res.json(await prisma.familyMessage.findMany({
-      orderBy: [{ status: "asc" }, { createdAt: "desc" }], take: 200,
-      include: { guardian: guardianContact, student: { select: learnerNameSelect } },
-    }));
+    const [pending, answered] = await prisma.$transaction([
+      prisma.familyMessage.findMany({ where: { status: "OPEN" }, orderBy: { createdAt: "asc" }, include: inboxInclude }),
+      prisma.familyMessage.findMany({ where: { status: "ANSWERED" }, orderBy: { repliedAt: "desc" }, take: 200, include: inboxInclude }),
+    ], { isolationLevel: "RepeatableRead" });
+    res.json([...pending, ...answered]);
   }));
 
   app.patch("/api/family/inbox/:id", ...staff, handle({ log: "Family reply failed", message: "Unable to send reply", notFound: "Message not found" }, async (req, res) => {
-    const { reply } = parse(replyInput, req.body, "Reply must be 2 to 2000 characters");
-    const message = await prisma.familyMessage.update({
-      where: { id: req.params.id },
+    const { reply, expectedRepliedAt } = parse(replyInput, req.body, "Reply must be 2 to 2000 characters");
+    const current = await prisma.familyMessage.findUnique({
+      where: { id: String(req.params.id) },
+      select: { id: true, guardianUserId: true },
+    });
+    if (!current) throw new HttpError(404, "Message not found");
+    const [message] = await prisma.familyMessage.updateManyAndReturn({
+      where: { id: current.id, repliedAt: expectedRepliedAt ?? null, ...activeRecipient(current.guardianUserId) },
       data: { reply, status: "ANSWERED", repliedAt: new Date(), guardianReadAt: null, repliedByName: await staffName(sessionUser(req).userId) },
       include: { student: { select: learnerNameSelect } },
     });
+    if (!message) throw new HttpError(409, "The reply or guardian link has changed. Refresh and check the current link before sending.");
     await notify().ensure({
       userId: message.guardianUserId, type: "FAMILY_REPLY",
       title: `Reply about ${learnerName(message.student)}`,
@@ -571,8 +604,8 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
 
   app.get("/api/family/absences/inbox", ...staff, handle({ log: "Family absence inbox failed", message: "Unable to load absence notices" }, async (_req, res) => {
     res.json(await prisma.familyAbsenceNotice.findMany({
-      where: { endDate: { gte: daysFrom(todayUtc(), -30) } },
-      orderBy: [{ status: "desc" }, { startDate: "asc" }], take: 200,
+      where: { OR: [{ status: "SUBMITTED" }, { endDate: { gte: daysFrom(todayUtc(), -30) } }] },
+      orderBy: [{ status: "desc" }, { startDate: "asc" }],
       include: { guardian: guardianContact, student: { select: { ...learnerNameSelect, class: { select: { name: true } } } } },
     }));
   }));
@@ -584,21 +617,24 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       include: { student: { select: learnerNameSelect } },
     });
     if (!notice) throw new HttpError(404, "Notice not found");
-    if (notice.status === "CANCELLED") throw new HttpError(409, "The family cancelled this notice");
-
     const byName = await staffName(sessionUser(req).userId);
-    const updated = await prisma.familyAbsenceNotice.update({
-      where: { id: notice.id },
-      data: { status: "ACKNOWLEDGED", staffNote: staffNote || null, acknowledgedAt: new Date(), acknowledgedByName: byName },
-    });
-    let excusedRecords = 0;
-    if (markExcused !== false) {
-      const result = await prisma.attendance.updateMany({
-        where: { studentId: notice.studentId, status: "ABSENT", date: attendanceWindow(notice.startDate, notice.endDate) },
-        data: { status: "EXCUSED", remarks: `Family notice: ${absenceTypeLabel[notice.type] || "absence"}` },
+    const result = await prisma.$transaction(async tx => {
+      const [updated] = await tx.familyAbsenceNotice.updateManyAndReturn({
+        where: { id: notice.id, status: "SUBMITTED", ...activeRecipient(notice.guardianUserId) },
+        data: { status: "ACKNOWLEDGED", staffNote: staffNote || null, acknowledgedAt: new Date(), acknowledgedByName: byName },
       });
-      excusedRecords = result.count;
-    }
+      if (!updated) throw new HttpError(409, "This notice or guardian link has changed. Refresh before acknowledging it.");
+      const excused = markExcused === false ? { count: 0 } : await tx.attendance.updateMany({
+        where: { studentId: notice.studentId, status: "ABSENT", date: attendanceWindow(notice.startDate, notice.endDate) },
+        data: { status: "EXCUSED" },
+      });
+      const today = todayUtc();
+      if (excused.count && notice.startDate <= today && notice.endDate >= today) {
+        const dateKey = today.toISOString().slice(0, 10);
+        await retractAbsenceAlerts(tx, [notice.studentId], today, id => `family-absence:${id}:${dateKey}`);
+      }
+      return { ...updated, excusedRecords: excused.count };
+    });
     await notify().ensure({
       userId: notice.guardianUserId, type: "FAMILY_NOTICE_ACK",
       title: `Absence notice received for ${learnerName(notice.student)}`,
@@ -606,14 +642,14 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       href: `/family?student=${notice.studentId}&view=attendance`,
       sourceId: `family-notice-ack:${notice.id}`,
     }).catch((error) => console.error("Family notice alert failed", error));
-    res.json({ ...updated, excusedRecords });
+    res.json(result);
   }));
 
   // Staff: family links and adult learner consent
 
   app.get("/api/family/links", ...staff, handle({ log: "Family links failed", message: "Unable to load family links" }, async (_req, res) => {
     const links = await prisma.guardianStudentLink.findMany({
-      orderBy: { createdAt: "desc" }, take: 500,
+      orderBy: { createdAt: "desc" },
       select: {
         id: true, learnerConsentScopes: true, learnerConsentAt: true, learnerConsentByName: true, learnerConsentNote: true,
         guardian: { select: { firstName: true, lastName: true, email: true, isActive: true } },
@@ -633,12 +669,21 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
   }));
 
   app.put("/api/family/links/:id/consent", ...staff, handle({ log: "Family consent failed", message: "Unable to save the learner's choice", notFound: "Family link not found" }, async (req, res) => {
-    const { scopes, note } = parse(consentInput, req.body, "Choose what the learner agrees to share and note how they agreed");
-    const byName = await staffName(sessionUser(req).userId);
-    res.json(await prisma.guardianStudentLink.update({
+    const { scopes, note, expectedConsentAt } = parse(consentInput, req.body, "Choose what the learner agrees to share and note how they agreed");
+    const link = await prisma.guardianStudentLink.findUnique({
       where: { id: String(req.params.id) },
-      data: { learnerConsentScopes: scopes, learnerConsentAt: new Date(), learnerConsentByName: byName, learnerConsentNote: note },
+      select: { id: true, learnerConsentScopes: true, learnerConsentAt: true, student: { select: { dateOfBirth: true } } },
+    });
+    if (!link) throw new HttpError(404, "Family link not found");
+    const { basis } = familyAccess(link.student.dateOfBirth, link);
+    if (basis === "AGE_UNKNOWN" || basis === "MINOR") throw new HttpError(409, "Only learners aged 18 or older can set sharing permissions.");
+    const byName = await staffName(sessionUser(req).userId);
+    const [saved] = await prisma.guardianStudentLink.updateManyAndReturn({
+      where: { id: link.id, learnerConsentAt: expectedConsentAt ?? null, student: { dateOfBirth: link.student.dateOfBirth } },
+      data: { learnerConsentScopes: [...new Set(scopes)], learnerConsentAt: new Date(), learnerConsentByName: byName, learnerConsentNote: note },
       select: { id: true, learnerConsentScopes: true, learnerConsentAt: true },
-    }));
+    });
+    if (!saved) throw new HttpError(409, "This learner's sharing choices have changed. Refresh before recording another choice.");
+    res.json(saved);
   }));
 }
