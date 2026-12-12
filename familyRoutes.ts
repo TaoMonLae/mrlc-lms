@@ -8,6 +8,7 @@ import {
   absenceTypeLabel, attendanceWindow, dateRangeLabel, DAY_MS, daysFrom, familyAccess, fullName, klDayKey, learnerName, learnerNameSelect,
   shortDate, todayUtc, toExamResults, toFamilyFees, toStudyDays, toTeacherRoster, toTimetableSlots, utcDay,
 } from "./lib/familyPortal";
+import { addDaysToKey, closureOn, occursOnDateKey, toDateKey } from "./shared/timetableCalendar";
 
 type SessionUser = { userId: string; role: string };
 
@@ -225,7 +226,7 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
 
     const [
       attendance, homework, grades, feePayments, openAssignments, announcements, unreadReplies, schoolProfile,
-      readiness, attempts, timetable, events, classTeachers, xpEvents, videoEvents, submissions, absences, preference, account,
+      readiness, attempts, timetable, events, classTeachers, xpEvents, videoEvents, submissions, absences, preference, account, calendarEntries,
     ] = await Promise.all([
       when(attendanceOk, () => prisma.attendance.findMany({
         where: { studentId: student.id, date: { gte: daysFrom(now, -92) } },
@@ -289,8 +290,11 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
         orderBy: { completedAt: "desc" }, take: 30,
       })),
       when(!!classId, () => prisma.timetableEntry.findMany({
-        where: { classId: classId!, scheduleType: "CLASS", status: { not: "CANCELLED" }, OR: [{ effectiveUntil: null }, { effectiveUntil: { gte: now } }] },
-        select: { id: true, dayOfWeek: true, startTime: true, endTime: true, subjectName: true, teacherName: true, substituteTeacherName: true, room: true, status: true },
+        where: { classId: classId!, scheduleType: "CLASS", status: { not: "CANCELLED" }, eventDate: null, OR: [{ effectiveUntil: null }, { effectiveUntil: { gte: today } }] },
+        select: {
+          id: true, dayOfWeek: true, startTime: true, endTime: true, subjectName: true, teacherName: true, substituteTeacherName: true, room: true, status: true,
+          classId: true, scheduleType: true, recurrence: true, eventDate: true, effectiveFrom: true, effectiveUntil: true,
+        },
         orderBy: [{ startTime: "asc" }], take: 80,
       })),
       prisma.academicCalendarEvent.findMany({
@@ -323,7 +327,39 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       }),
       prisma.notificationPreference.findUnique({ where: { userId: guardianUserId }, select: { emailEnabled: true } }),
       prisma.user.findUnique({ where: { id: guardianUserId }, select: { email: true } }),
+      prisma.timetableEntry.findMany({
+        where: {
+          status: { not: "CANCELLED" },
+          scheduleType: { in: ["HOLIDAY", "SPECIAL_EVENT", "EXAM"] },
+          OR: [{ classId: null }, ...(classId ? [{ classId }] : [])],
+          AND: [{ OR: [{ eventDate: null }, { eventDate: { gte: today, lte: daysFrom(today, 60) } }] }],
+        },
+        select: {
+          id: true, classId: true, scheduleType: true, status: true, dayOfWeek: true, startTime: true, recurrence: true,
+          eventDate: true, effectiveFrom: true, effectiveUntil: true, notes: true, subjectName: true, room: true,
+        },
+        take: 200,
+      }),
     ]);
+    const todayKey = klDayKey(now);
+    const closedToday = closureOn(calendarEntries, todayKey, classId);
+    const horizonKey = addDaysToKey(todayKey, 60);
+    const timetableEvents = calendarEntries.flatMap((entry) => {
+      const key = toDateKey(entry.eventDate);
+      if (!key || key < todayKey || key > horizonKey) return [];
+      const title = entry.scheduleType === "HOLIDAY" ? entry.notes?.trim() || "School holiday"
+        : entry.scheduleType === "EXAM" ? `${entry.subjectName || "Class"} exam`
+        : entry.notes?.trim() || "Special event";
+      return [{
+        id: `timetable-${entry.id}`, title,
+        eventType: entry.scheduleType === "HOLIDAY" ? "HOLIDAY" : entry.scheduleType === "EXAM" ? "EXAM" : "SCHOOL",
+        startDate: new Date(`${key}T00:00:00.000Z`), endDate: null, location: entry.room,
+        notes: entry.scheduleType === "EXAM" ? entry.notes : null,
+      }];
+    });
+    const schoolDates = [...events, ...timetableEvents]
+      .sort((first, second) => new Date(first.startDate).getTime() - new Date(second.startDate).getTime())
+      .slice(0, 12);
 
     const participationWindow = participationRange({});
     const participation = learning
@@ -354,8 +390,9 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       })),
       readiness,
       examResults: toExamResults(attempts, now.getTime()),
-      timetable: toTimetableSlots(timetable),
-      events,
+      timetable: toTimetableSlots(timetable).map((slot, index) => ({ ...slot, runsToday: !closedToday && occursOnDateKey(timetable[index], todayKey) })),
+      closedToday: closedToday ? closedToday.notes?.trim() || "School holiday" : null,
+      events: schoolDates,
       teachers: toTeacherRoster(classTeachers, timetable),
       studyDays: toStudyDays({
         lessons: xpEvents.map((event) => event.occurredAt),

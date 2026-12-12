@@ -28,6 +28,7 @@ interface SessionData {
   startTime: string;
   endTime: string;
   room: string | null;
+  status?: string;
 }
 
 interface StudentData {
@@ -64,14 +65,8 @@ export default function BulkAttendance() {
   const loadSessions = async () => {
     setLoading(true);
     try {
-      // Parse as local time so getDay() returns the weekday of the picked date.
-      const date = new Date(`${selectedDate}T00:00:00`);
-      const dayNames = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-      const dayOfWeek = dayNames[date.getDay()];
-
-      // Get teacher's sessions for the day
-      const response = await apiGet<SessionData[]>(`/api/timetable?dayOfWeek=${dayOfWeek}&scheduleType=CLASS&status=ACTIVE`);
-      const teacherSessions = (response ?? []).filter(s => s.teacherId);
+      const response = await apiGet<SessionData[]>(`/api/timetable?date=${encodeURIComponent(selectedDate)}&scheduleType=CLASS`);
+      const teacherSessions = (response ?? []).filter(s => s.teacherId && s.status !== 'CANCELLED' && s.classId);
 
       // Load students for each session
       const sessionData: BulkSessionData[] = await Promise.all(

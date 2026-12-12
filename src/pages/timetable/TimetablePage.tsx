@@ -21,7 +21,7 @@ import { usePermissions } from '@/src/lib/permissions';
 import { qs } from '../../lib/api';
 import {
   TIMETABLE_DAYS, addCalendarDays, formatTimetableDay, formatTimetableRange,
-  isSameLocalDate, layoutTimetableDay, mondayOfWeek, occursOn,
+  isClosedClass, isHolidayEntry, isSameLocalDate, layoutTimetableDay, mondayOfWeek, occursOn,
   timetableEntryTitle, toMinutes, type TimetableEntry,
 } from '../../lib/timetable';
 
@@ -33,7 +33,8 @@ function scheduleTypeLabel(entry: TimetableEntry) {
   return (entry.scheduleType || 'CLASS').replaceAll('_', ' ');
 }
 
-function eventTone(entry: TimetableEntry) {
+function eventTone(entry: TimetableEntry, closed = false) {
+  if (closed) return 'border-border bg-muted/50 text-muted-foreground';
   if (entry.status === 'CANCELLED') return 'border-academic-coral bg-academic-coral/10 text-foreground';
   if (entry.status === 'SUBSTITUTED') return 'border-academic-gold bg-academic-gold/14 text-foreground';
   return 'border-academic-teal bg-card text-foreground';
@@ -123,6 +124,7 @@ export default function TimetablePage() {
   const filteredTimetable = useMemo(() => {
     if (isTeacher || isStudent || !selectedIdentifier) return timetable;
     return timetable.filter((entry) => {
+      if (!entry.classId && (entry.scheduleType === 'HOLIDAY' || entry.scheduleType === 'SPECIAL_EVENT')) return true;
       if (viewType === 'teacher') return entry.teacherId === selectedIdentifier || entry.substituteTeacherId === selectedIdentifier;
       if (viewType === 'room') return entry.room === selectedIdentifier;
       return entry.classId === selectedIdentifier;
@@ -131,22 +133,29 @@ export default function TimetablePage() {
 
   const weekEntries = useMemo(
     () => TIMETABLE_DAYS.map((day, index) => filteredTimetable.filter(
-      (entry) => entry.dayOfWeek === day && occursOn(entry, weekDates[index]),
+      (entry) => occursOn(entry, weekDates[index]),
     )),
     [filteredTimetable, weekDates],
   );
+  const closedIds = useMemo(() => new Set(weekEntries.flatMap((entries, index) => entries
+    .filter((entry) => isClosedClass(entry, timetable, weekDates[index]))
+    .map((entry) => `${entry.id}:${index}`))), [timetable, weekDates, weekEntries]);
+  const isClosedOn = (entry: TimetableEntry, index: number) => closedIds.has(`${entry.id}:${index}`);
 
+  const dayHolidays = useMemo(() => weekEntries.map((entries) => entries.filter(isHolidayEntry)), [weekEntries]);
+  const gridEntries = useMemo(() => weekEntries.map((entries) => entries.filter((entry) => !isHolidayEntry(entry))), [weekEntries]);
   const allVisible = weekEntries.flat();
-  const minHour = allVisible.length
-    ? Math.max(0, Math.floor(Math.min(...allVisible.map((entry) => toMinutes(entry.startTime))) / 60))
+  const allTimed = gridEntries.flat();
+  const minHour = allTimed.length
+    ? Math.max(0, Math.floor(Math.min(...allTimed.map((entry) => toMinutes(entry.startTime))) / 60))
     : 8;
-  const maxHour = allVisible.length
-    ? Math.min(24, Math.ceil(Math.max(...allVisible.map((entry) => toMinutes(entry.endTime))) / 60))
+  const maxHour = allTimed.length
+    ? Math.min(24, Math.ceil(Math.max(...allTimed.map((entry) => toMinutes(entry.endTime))) / 60))
     : 16;
   const gridHeight = Math.max(1, maxHour - minHour) * 60 * PX_PER_MINUTE;
   const hours = Array.from({ length: Math.max(1, maxHour - minHour) + 1 }, (_, index) => minHour + index);
   const nowTop = currentTimeTop(minHour, maxHour);
-  const activeCount = allVisible.filter((entry) => entry.status !== 'CANCELLED').length;
+  const activeCount = weekEntries.reduce((sum, entries, index) => sum + entries.filter((entry) => entry.status !== 'CANCELLED' && !isHolidayEntry(entry) && !isClosedOn(entry, index)).length, 0);
   const exceptionCount = allVisible.filter(
     (entry) => entry.status !== 'ACTIVE' || (entry.scheduleType && entry.scheduleType !== 'CLASS'),
   ).length;
@@ -277,7 +286,8 @@ export default function TimetablePage() {
                       <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{day.slice(0, 3)}</span>
                       <span className={`font-mono text-sm font-semibold tabular-nums ${isToday ? 'text-academic-gold-foreground' : ''}`}>{formatTimetableDay(weekDates[index])}</span>
                     </div>
-                    <p className="mt-2 text-[11px] text-muted-foreground">{weekEntries[index].length} item{weekEntries[index].length === 1 ? '' : 's'}</p>
+                    <p className="mt-2 text-[11px] text-muted-foreground">{gridEntries[index].length} item{gridEntries[index].length === 1 ? '' : 's'}</p>
+                    {dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} canManage={canManage} />)}
                   </div>
                 );
               })}
@@ -288,19 +298,19 @@ export default function TimetablePage() {
             ) : allVisible.length === 0 ? <EmptyWeek canManage={canManage} /> : (
               <div className="grid grid-cols-[70px_repeat(7,minmax(0,1fr))]">
                 <div className="relative border-r border-foreground" style={{ height: gridHeight }}>
-                  {hours.map((hour) => <div key={hour} className="absolute right-3 -translate-y-1/2 font-mono text-[11px] tabular-nums text-muted-foreground" style={{ top: (hour - minHour) * 60 * PX_PER_MINUTE }}>{String(hour).padStart(2, '0')}:00</div>)}
+                  {hours.map((hour, position) => <div key={hour} className={`absolute right-3 font-mono text-[11px] tabular-nums text-muted-foreground ${position === 0 ? 'translate-y-1' : position === hours.length - 1 ? '-translate-y-full' : '-translate-y-1/2'}`} style={{ top: (hour - minHour) * 60 * PX_PER_MINUTE }}>{String(hour).padStart(2, '0')}:00</div>)}
                 </div>
                 {TIMETABLE_DAYS.map((day, index) => {
                   const isToday = isSameLocalDate(weekDates[index], new Date());
                   return (
-                    <div key={day} className={`relative border-r border-border last:border-r-0 ${isToday ? 'bg-academic-gold/[0.045]' : ''}`} style={{ height: gridHeight }}>
+                    <div key={day} className={`relative border-r border-border last:border-r-0 ${dayHolidays[index].some((holiday) => holiday.status !== 'CANCELLED') ? 'bg-muted/45' : isToday ? 'bg-academic-gold/[0.045]' : ''}`} style={{ height: gridHeight }}>
                       {hours.slice(1).map((hour) => <div key={hour} className="pointer-events-none absolute inset-x-0 border-t border-border/65" style={{ top: (hour - minHour) * 60 * PX_PER_MINUTE }} />)}
                       {isToday && nowTop !== null && <div className="pointer-events-none absolute inset-x-0 z-20 flex items-center" style={{ top: nowTop }} aria-hidden="true"><span className="h-2 w-2 -translate-x-1/2 bg-academic-coral" /><span className="h-px flex-1 bg-academic-coral" /></div>}
-                      {layoutTimetableDay(weekEntries[index]).map(({ entry, lane, lanes }) => {
+                      {layoutTimetableDay(gridEntries[index]).map(({ entry, lane, lanes }) => {
                         const top = (toMinutes(entry.startTime) - minHour * 60) * PX_PER_MINUTE;
                         const height = Math.max(38, (toMinutes(entry.endTime) - toMinutes(entry.startTime)) * PX_PER_MINUTE - 2);
                         const width = 100 / lanes;
-                        return <div key={entry.id} className="absolute px-0.5 py-px" style={{ top, height, left: `${lane * width}%`, width: `${width}%` }}><ScheduleBlock entry={entry} viewType={viewType} canManage={canManage} compact={height < 72} onDelete={setDeleteTarget} /></div>;
+                        return <div key={entry.id} className="absolute px-0.5 py-px" style={{ top, height, left: `${lane * width}%`, width: `${width}%` }}><ScheduleBlock entry={entry} viewType={viewType} canManage={canManage} compact={height < 72} closed={isClosedOn(entry, index)} onDelete={setDeleteTarget} /></div>;
                       })}
                     </div>
                   );
@@ -312,8 +322,8 @@ export default function TimetablePage() {
 
         <div className="lg:hidden print:hidden">
           {loading ? <div className="px-5 py-12 text-center text-sm text-muted-foreground">Reading timetable ledger…</div> : allVisible.length === 0 ? <EmptyWeek canManage={canManage} /> : TIMETABLE_DAYS.map((day, index) => {
-            const entries = [...weekEntries[index]].sort((a, b) => a.startTime.localeCompare(b.startTime));
-            if (!entries.length) return null;
+            const entries = [...gridEntries[index]].sort((a, b) => toMinutes(a.startTime) - toMinutes(b.startTime));
+            if (!entries.length && !dayHolidays[index].length) return null;
             const isToday = isSameLocalDate(weekDates[index], new Date());
             return (
               <section key={day} className="border-b border-foreground last:border-b-0">
@@ -321,17 +331,19 @@ export default function TimetablePage() {
                   <div><p className="font-mono text-[11px] uppercase tracking-[0.12em] text-muted-foreground">{day}</p><p className="mt-0.5 text-sm font-semibold">{formatTimetableDay(weekDates[index])}</p></div>
                   <span className="font-mono text-xs text-muted-foreground">{entries.length} scheduled</span>
                 </header>
-                <div className="divide-y divide-border">{entries.map((entry) => <ScheduleBlock key={entry.id} entry={entry} viewType={viewType} canManage={canManage} mobile onDelete={setDeleteTarget} />)}</div>
+                {dayHolidays[index].length > 0 && <div className="border-b border-border px-4 py-2">{dayHolidays[index].map((holiday) => <HolidayBanner key={holiday.id} entry={holiday} canManage={canManage} />)}</div>}
+                <div className="divide-y divide-border">{entries.map((entry) => <ScheduleBlock key={entry.id} entry={entry} viewType={viewType} canManage={canManage} mobile closed={isClosedOn(entry, index)} onDelete={setDeleteTarget} />)}</div>
               </section>
             );
           })}
         </div>
       </section>
 
-      <div className="grid border border-foreground bg-card text-xs sm:grid-cols-3 print:hidden">
+      <div className="grid border border-foreground bg-card text-xs sm:grid-cols-2 xl:grid-cols-4 print:hidden">
         <LegendItem marker="border-academic-teal" label="Published teaching or school item" />
         <LegendItem marker="border-academic-gold" label="Substitute or changed assignment" />
         <LegendItem marker="border-academic-coral" label="Cancelled — requires attention" />
+        <LegendItem marker="border-border" label="No class — school holiday" />
       </div>
 
       <Dialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && !deleting && setDeleteTarget(null)}>
@@ -367,14 +379,24 @@ function EmptyWeek({ canManage }: { canManage: boolean }) {
   return <div className="grid min-h-80 place-items-center px-6 py-12 text-center"><div className="max-w-sm"><CalendarDays className="mx-auto h-7 w-7 text-academic-teal" /><h2 className="mt-4 text-lg font-semibold">The weekly field is clear</h2><p className="mt-2 text-sm leading-6 text-muted-foreground">No records match this date window and filter set. Change the focus or publish a schedule item.</p>{canManage && <Button className="mt-5 rounded-none" render={<Link to="/timetable/new" />} nativeButton={false}><Plus className="h-4 w-4" /> Add first item</Button>}</div></div>;
 }
 
-function ScheduleBlock({ entry, viewType, canManage, onDelete, mobile = false, compact = false }: { entry: TimetableEntry; viewType: 'class' | 'teacher' | 'room'; canManage: boolean; onDelete: (entry: TimetableEntry) => void; mobile?: boolean; compact?: boolean }) {
+function ScheduleBlock({ entry, viewType, canManage, onDelete, mobile = false, compact = false, closed = false }: { entry: TimetableEntry; viewType: 'class' | 'teacher' | 'room'; canManage: boolean; onDelete: (entry: TimetableEntry) => void; mobile?: boolean; compact?: boolean; closed?: boolean }) {
   const counterpart = viewType === 'teacher' ? entry.className || 'No class' : entry.teacherName || 'Unassigned';
   const DetailIcon = viewType === 'teacher' ? BookOpen : User;
-  const cancelled = entry.status === 'CANCELLED';
+  const cancelled = entry.status === 'CANCELLED' || closed;
+  const typeLabel = closed ? 'Holiday · no class' : scheduleTypeLabel(entry);
   if (mobile) {
-    return <article className={`grid grid-cols-[74px_minmax(0,1fr)_auto] border-l-4 px-4 py-4 ${eventTone(entry)}`}><div><p className="font-mono text-xs font-semibold tabular-nums">{entry.startTime}</p><p className="mt-1 font-mono text-[11px] text-muted-foreground">{entry.endTime}</p></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-academic-teal">{scheduleTypeLabel(entry)}</span>{entry.status && entry.status !== 'ACTIVE' && <span className={cancelled ? 'text-academic-coral' : 'text-academic-gold-foreground'}>· {entry.status}</span>}</div><h3 className={`mt-1 truncate text-sm font-semibold ${cancelled ? 'line-through opacity-70' : ''}`}>{timetableEntryTitle(entry)}</h3><p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{entry.room || 'No room'}</span><span className="inline-flex items-center gap-1"><DetailIcon className="h-3.5 w-3.5" />{counterpart}</span></p></div>{canManage && <ScheduleMenu entry={entry} onDelete={onDelete} />}</article>;
+    return <article className={`grid grid-cols-[74px_minmax(0,1fr)_auto] border-l-4 px-4 py-4 ${eventTone(entry, closed)}`}><div><p className="font-mono text-xs font-semibold tabular-nums">{entry.startTime}</p><p className="mt-1 font-mono text-[11px] text-muted-foreground">{entry.endTime}</p></div><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-mono text-[11px] uppercase tracking-[0.1em] text-academic-teal">{typeLabel}</span>{!closed && entry.status && entry.status !== 'ACTIVE' && <span className={cancelled ? 'text-academic-coral' : 'text-academic-gold-foreground'}>· {entry.status}</span>}</div><h3 className={`mt-1 truncate text-sm font-semibold ${cancelled ? 'line-through opacity-70' : ''}`}>{timetableEntryTitle(entry)}</h3><p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground"><span className="inline-flex items-center gap-1"><MapPin className="h-3.5 w-3.5" />{entry.room || 'No room'}</span><span className="inline-flex items-center gap-1"><DetailIcon className="h-3.5 w-3.5" />{counterpart}</span></p></div>{canManage && <ScheduleMenu entry={entry} onDelete={onDelete} />}</article>;
   }
-  return <article className={`group relative h-full overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 transition-colors hover:bg-accent/45 ${eventTone(entry)}`}><div className="flex items-start justify-between gap-1"><p className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] tabular-nums text-muted-foreground">{entry.startTime}–{entry.endTime}</p>{canManage && !compact && <ScheduleMenu entry={entry} onDelete={onDelete} compact />}</div><h3 className={`truncate font-semibold leading-tight ${compact ? 'mt-0.5 text-[11px]' : 'mt-1 text-xs'} ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</h3>{!compact && <div className="mt-1.5 space-y-1 text-[11px] leading-tight text-muted-foreground"><p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" />{entry.room || 'No room'}</p><p className="flex items-center gap-1 truncate"><DetailIcon className="h-3 w-3 shrink-0" />{counterpart}</p><p className="truncate font-mono text-[11px] uppercase tracking-[0.08em] text-academic-teal">{scheduleTypeLabel(entry)}{entry.status && entry.status !== 'ACTIVE' ? ` · ${entry.status}` : ''}</p></div>}</article>;
+  return <article className={`group relative h-full overflow-hidden border-l-[3px] border-y border-r px-2 py-1.5 transition-colors hover:bg-accent/45 ${eventTone(entry, closed)}`}><div className="flex items-start justify-between gap-1"><p className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] tabular-nums text-muted-foreground">{entry.startTime}–{entry.endTime}</p>{canManage && !compact && <ScheduleMenu entry={entry} onDelete={onDelete} compact />}</div><h3 className={`truncate font-semibold leading-tight ${compact ? 'mt-0.5 text-[11px]' : 'mt-1 text-xs'} ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</h3>{!compact && <div className="mt-1.5 space-y-1 text-[11px] leading-tight text-muted-foreground"><p className="flex items-center gap-1 truncate"><MapPin className="h-3 w-3 shrink-0" />{entry.room || 'No room'}</p><p className="flex items-center gap-1 truncate"><DetailIcon className="h-3 w-3 shrink-0" />{counterpart}</p><p className="truncate font-mono text-[11px] uppercase tracking-[0.08em] text-academic-teal">{typeLabel}{!closed && entry.status && entry.status !== 'ACTIVE' ? ` · ${entry.status}` : ''}</p></div>}</article>;
+}
+
+function HolidayBanner({ entry, canManage }: { entry: TimetableEntry; canManage: boolean }) {
+  const cancelled = entry.status === 'CANCELLED';
+  const label = <><span className="font-mono text-[10px] uppercase tracking-[0.1em]">{cancelled ? 'Holiday cancelled' : entry.classId ? `Holiday · ${entry.className || 'one class'}` : 'School holiday'}</span><span className={`block truncate text-xs font-semibold ${cancelled ? 'line-through opacity-65' : ''}`}>{timetableEntryTitle(entry)}</span></>;
+  const style = 'mt-2 block border-l-[3px] border-academic-coral bg-academic-coral/10 px-2 py-1 text-left text-foreground';
+  return canManage
+    ? <Link to={`/timetable/${entry.id}/edit`} className={`${style} hover:bg-academic-coral/16`} title={`Edit ${timetableEntryTitle(entry)}`}>{label}</Link>
+    : <div className={style}>{label}</div>;
 }
 
 function ScheduleMenu({ entry, onDelete, compact = false }: { entry: TimetableEntry; onDelete: (entry: TimetableEntry) => void; compact?: boolean }) {
