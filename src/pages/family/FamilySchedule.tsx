@@ -5,7 +5,9 @@ const eventLabel: Record<string, string> = { HOLIDAY: "Holiday · school closed"
 
 export default function FamilySchedule({ overview }: { overview: Overview }) {
   const todayName = weekdayOf(overview.today);
-  const days = weekdays.filter((day) => overview.timetable.some((slot) => slot.day === day));
+  // One-time classes appear on the Today view only, not in the weekly timetable.
+  const weekly = overview.timetable.filter((slot) => !slot.oneTime);
+  const days = weekdays.filter((day) => weekly.some((slot) => slot.day === day));
   const ordered = [...days.slice(days.indexOf(todayName) >= 0 ? days.indexOf(todayName) : 0), ...days.slice(0, days.indexOf(todayName) >= 0 ? days.indexOf(todayName) : 0)];
 
   return <div>
@@ -16,7 +18,7 @@ export default function FamilySchedule({ overview }: { overview: Overview }) {
           {ordered.map((day) => <section key={day} aria-labelledby={`day-${day}`} className="border-border px-5 py-4 sm:border-b sm:px-6 sm:odd:border-r">
             <h3 id={`day-${day}`} className="flex items-center gap-2 text-sm font-semibold text-foreground">{day}{day === todayName && <span className="rounded bg-primary px-1.5 py-0.5 text-[11px] font-semibold text-primary-foreground">Today</span>}</h3>
             <ol className="mt-2 space-y-2">
-              {overview.timetable.filter((slot) => slot.day === day).sort((a, b) => a.start.localeCompare(b.start)).map((slot) => <li key={slot.id} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 text-sm">
+              {weekly.filter((slot) => slot.day === day).sort((a, b) => a.start.localeCompare(b.start)).map((slot) => <li key={slot.id} className="grid grid-cols-[6rem_minmax(0,1fr)] gap-2 text-sm">
                 <span className="tabular-nums text-muted-foreground">{slot.start}–{slot.end}</span>
                 <span className="min-w-0"><span className="block font-medium text-foreground">{slot.subject || "Class"}</span><span className="block truncate text-muted-foreground">{[slot.teacher, slot.room].filter(Boolean).join(" · ")}</span></span>
               </li>)}
