@@ -104,22 +104,22 @@ export function LanguageQuestEngagement({ onXpChanged }: { onXpChanged?: () => v
         </div>
         <div className="mt-5 grid min-w-0 gap-3 sm:grid-cols-2">
           {data.missions.map((mission) => (
-            <article key={mission.key} className="min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950/70 sm:rounded-2xl sm:p-4">
-              <div className="flex items-start gap-3">
+            <article key={mission.key} className="flex min-w-0 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-950/70 sm:rounded-2xl sm:p-4">
+              <div className="flex w-full gap-3">
                 <span className="text-2xl" aria-hidden="true">{mission.emoji}</span>
-                <div className="min-w-0 flex-1">
+                <div className="flex min-w-0 flex-1 flex-col [overflow-wrap:anywhere]">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-black text-slate-900 dark:text-white">{mission.title}</h3>
                     <Badge variant="outline">+{mission.rewardXp} XP</Badge>
                   </div>
-                  <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-400">{mission.description}</p>
+                  <p className="mt-1 grow text-xs leading-5 text-slate-500 dark:text-slate-400">{mission.description}</p>
                   <Progress value={mission.progressPercent} className="mt-3" />
-                  <div className="mt-2 flex items-center justify-between gap-2 text-xs font-bold text-slate-500">
+                  <div className="mt-2 flex min-h-8 items-center justify-between gap-2 text-xs font-bold text-slate-500">
                     <span>{Math.min(mission.progress, mission.target)}/{mission.target}</span>
                     {mission.claimed ? (
                       <span className="text-emerald-600"><CheckCircle2 className="mr-1 inline h-3.5 w-3.5" /> Claimed</span>
                     ) : mission.claimable ? (
-                      <Button size="sm" onClick={() => claim(mission)} disabled={claiming === mission.key} className="h-8 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700">
+                      <Button size="sm" onClick={() => claim(mission)} disabled={claiming === mission.key} className="h-8 w-28 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700">
                         <Gift className="mr-1 h-3.5 w-3.5" /> {claiming === mission.key ? 'Claiming…' : 'Claim'}
                       </Button>
                     ) : <span>{mission.period === 'daily' ? 'Today' : 'This week'}</span>}
@@ -205,9 +205,9 @@ export function LanguageQuestLanguageAlbums({ courses }: { courses: LanguageQues
           const hasCompanion = progress.currentCardId !== null;
           const percent = album.total ? Math.round((album.completed / album.total) * 100) : 0;
           return (
-            <article key={album.language} className="relative min-w-[16rem] snap-start overflow-hidden rounded-2xl border border-white/70 bg-slate-950 p-4 text-white shadow-lg sm:min-w-0">
+            <article key={album.language} className="relative flex min-w-[16rem] snap-start flex-col overflow-hidden rounded-2xl border border-white/70 bg-slate-950 p-4 text-white shadow-lg sm:min-w-0">
               <div className="absolute inset-0 opacity-50" style={{ background: `radial-gradient(circle at 100% 0%, ${card.colors[1]}, transparent 55%)` }} />
-              <div className="relative flex items-center gap-4">
+              <div className="relative flex grow items-start gap-4">
                 <span className="grid h-16 w-16 place-items-center rounded-2xl bg-white/10 text-4xl">{hasCompanion ? card.emoji : '❔'}</span>
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-black uppercase tracking-wider text-white/65">{album.emoji} {album.language}</p>

@@ -33,7 +33,7 @@ export function LanguageQuestReorderTiles({ options, value, onChange, disabled }
             type="button"
             disabled={disabled}
             onClick={() => onChange(value.filter((id) => id !== option.id))}
-            className="rounded-xl border-2 border-violet-500 bg-violet-50 px-3 py-2 text-sm font-bold text-violet-900 transition hover:-translate-y-0.5 disabled:cursor-default disabled:hover:translate-y-0 dark:bg-violet-500/10 dark:text-violet-100"
+            className="min-h-11 max-w-full [overflow-wrap:anywhere] rounded-xl border-2 border-violet-500 bg-violet-50 px-3 py-2 text-sm font-bold text-violet-900 transition-colors enabled:hover:border-violet-400 disabled:cursor-default dark:bg-violet-500/10 dark:text-violet-100"
           >
             {option.text}
           </button>
@@ -46,7 +46,7 @@ export function LanguageQuestReorderTiles({ options, value, onChange, disabled }
             type="button"
             disabled={disabled}
             onClick={() => onChange([...value, option.id])}
-            className="rounded-xl border-2 border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-800 transition hover:-translate-y-0.5 hover:border-violet-300 disabled:cursor-default disabled:hover:translate-y-0 dark:border-slate-700 dark:bg-surface-indigo dark:text-white"
+            className="min-h-11 max-w-full [overflow-wrap:anywhere] rounded-xl border-2 border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-800 transition-colors enabled:hover:border-violet-400 disabled:cursor-default dark:border-slate-700 dark:bg-surface-indigo dark:text-white"
           >
             {option.text}
           </button>

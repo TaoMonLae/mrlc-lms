@@ -194,11 +194,11 @@ export default function LanguageQuestManage() {
           <Button className="mt-5" render={<Link to="/games/language-quest/manage/new" />} nativeButton={false}><Plus className="mr-2 h-4 w-4" /> New Course</Button>
         </div>
       ) : (
-        <div className="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           {orderedCourses.map((course) => (
-            <article key={course.id} className={`overflow-hidden rounded-2xl border bg-white shadow-sm dark:bg-surface-indigo ${course.reviewStatus === 'PENDING' ? 'border-amber-300 ring-2 ring-amber-100 dark:border-amber-500/40 dark:ring-amber-500/10' : 'border-slate-200 dark:border-surface-raised'}`}>
+            <article key={course.id} className={`flex min-w-0 flex-col overflow-hidden rounded-2xl border bg-white shadow-sm dark:bg-surface-indigo ${course.reviewStatus === 'PENDING' ? 'border-amber-300 ring-2 ring-amber-100 dark:border-amber-500/40 dark:ring-amber-500/10' : 'border-slate-200 dark:border-surface-raised'}`}>
               <div className="h-2" style={{ backgroundColor: course.accentColor }} />
-              <div className="p-5">
+              <div className="flex grow flex-col p-5 [overflow-wrap:anywhere]">
                 <div className="flex items-start gap-3">
                   <div className="grid h-12 w-12 place-items-center rounded-2xl text-2xl" style={{ backgroundColor: `${course.accentColor}18` }}>{course.imageEmoji}</div>
                   <div className="min-w-0 flex-1">
@@ -215,14 +215,14 @@ export default function LanguageQuestManage() {
                     <p className="text-xs text-slate-400">{course.language}</p>
                   </div>
                 </div>
-                <p className="mt-3 line-clamp-2 min-h-10 text-sm text-slate-500 dark:text-slate-300">{course.description || 'No description yet.'}</p>
+                <p className="mt-3 mb-4 line-clamp-2 min-h-10 text-sm text-slate-500 dark:text-slate-300">{course.description || 'No description yet.'}</p>
                 {course.reviewRequired && course.reviewStatus === 'CHANGES_REQUESTED' && course.reviewNote && (
-                  <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
+                  <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
                     <p className="font-black uppercase tracking-wide">Reviewer feedback</p>
                     <p className="mt-1 whitespace-pre-wrap">{course.reviewNote}</p>
                   </div>
                 )}
-                <div className="mt-4 grid grid-cols-3 divide-x divide-slate-200 rounded-xl bg-slate-50 py-3 text-center dark:divide-surface-indigo dark:bg-surface-raised/40">
+                <div className="mt-auto grid grid-cols-3 divide-x divide-slate-200 rounded-xl bg-slate-50 py-3 text-center dark:divide-surface-indigo dark:bg-surface-raised/40">
                   <div><p className="font-black text-slate-800 dark:text-white">{course.unitCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Units</p></div>
                   <div><p className="font-black text-slate-800 dark:text-white">{course.lessonCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Lessons</p></div>
                   <div><p className="font-black text-slate-800 dark:text-white">{course.challengeCount}</p><p className="text-xs text-slate-600 dark:text-slate-300">Questions</p></div>
@@ -254,12 +254,12 @@ export default function LanguageQuestManage() {
                 )}
 
                 <div className="mt-4 flex gap-2 border-t border-slate-100 pt-4 dark:border-surface-raised">
-                  <Button size="sm" className="flex-1" render={<Link to={`/games/language-quest/manage/${course.id}`} />} nativeButton={false}><Pencil className="mr-1.5 h-3.5 w-3.5" /> {isAdmin && course.reviewStatus === 'PENDING' ? 'Inspect course' : 'Edit'}</Button>
-                  <Button size="sm" variant="outline" disabled={duplicatingId === course.id} onClick={() => duplicate(course)} aria-label={`Duplicate ${course.title}`} title="Duplicate as a new draft">
+                  <Button size="sm" className="mr-auto h-11 w-36 max-w-full shrink" render={<Link to={`/games/language-quest/manage/${course.id}`} />} nativeButton={false}><Pencil className="mr-1.5 h-3.5 w-3.5" /> {isAdmin && course.reviewStatus === 'PENDING' ? 'Inspect course' : 'Edit'}</Button>
+                  <Button size="icon" className="size-11" variant="outline" disabled={duplicatingId === course.id} onClick={() => duplicate(course)} aria-label={`Duplicate ${course.title}`} title="Duplicate as a new draft">
                     <Copy className="h-3.5 w-3.5" />
                   </Button>
                   {!course.official && (
-                    <Button size="sm" variant="outline" className="text-rose-600 hover:text-rose-700" onClick={() => remove(course)} aria-label={`Delete ${course.title}`}>
+                    <Button size="icon" variant="outline" className="size-11 text-rose-600 hover:text-rose-700" onClick={() => remove(course)} aria-label={`Delete ${course.title}`}>
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   )}

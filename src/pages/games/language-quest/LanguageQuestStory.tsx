@@ -107,10 +107,10 @@ export default function LanguageQuestStory() {
             <span className={`inline-flex rounded-full px-3 py-1 text-xs font-black uppercase tracking-wide ${ENDING_STYLES[node.ending.tone].badge}`}>{node.ending.title}</span>
             <p className="mt-3 text-sm leading-6 text-slate-700 dark:text-slate-200">{node.ending.message}</p>
             <div className="mt-5 flex flex-col gap-2 sm:flex-row">
-              <Button variant="outline" className="flex-1" onClick={restart}>
+              <Button variant="outline" className="h-11 sm:flex-1" onClick={restart}>
                 <RotateCcw className="mr-2 h-4 w-4" /> Try a different path
               </Button>
-              <Button className="flex-1" style={{ backgroundColor: course.accentColor }} render={<Link to={`/games/language-quest/courses/${course.id}`} />} nativeButton={false}>
+              <Button className="h-11 sm:flex-1" style={{ backgroundColor: course.accentColor }} render={<Link to={`/games/language-quest/courses/${course.id}`} />} nativeButton={false}>
                 Back to course
               </Button>
             </div>
@@ -122,7 +122,7 @@ export default function LanguageQuestStory() {
                 key={choice.id}
                 type="button"
                 onClick={() => setNodeId(choice.nextNodeId)}
-                className="w-full rounded-2xl border-2 border-slate-200 p-4 text-left transition hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:hover:border-violet-600"
+                className="w-full rounded-2xl border-2 border-slate-200 p-4 text-left [overflow-wrap:anywhere] transition hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:hover:border-violet-600"
               >
                 <p className="font-bold text-slate-900 dark:text-white">{choice.text}</p>
                 <p className="mt-0.5 text-xs italic text-slate-500 dark:text-slate-400">{choice.translation}</p>

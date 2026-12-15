@@ -1104,14 +1104,14 @@ function LessonPlayer({ teacherPreview, userId, lessonId }: { teacherPreview?: T
                     type="button"
                     disabled={Boolean(vocabularyFeedback)}
                     onClick={() => setVocabularySelectedText(option.text)}
-                    className={`group flex min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
+                    className={`group flex h-full min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
                       isCorrect
                         ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
                         : isWrongSelection
                           ? `border-rose-500 bg-rose-50 dark:bg-rose-500/10 ${reducedMotion ? '' : 'lq-shake'}`
                           : selected
                             ? 'border-violet-500 bg-violet-50 shadow-sm dark:bg-violet-500/10'
-                            : 'border-slate-200 bg-white hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:bg-surface-indigo'
+                            : 'border-slate-200 bg-white hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:bg-surface-indigo'
                     }`}
                   >
                     <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-sm font-black ${selected ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-500 dark:bg-surface-raised dark:text-slate-300'}`}>
@@ -1483,8 +1483,8 @@ function LessonPlayer({ teacherPreview, userId, lessonId }: { teacherPreview?: T
           <Button variant="outline" className="min-h-12 flex-1 rounded-xl border-2 border-slate-200 shadow-[0_3px_0_#e5e5e5] dark:border-slate-700 dark:shadow-[0_3px_0_#334155]" onClick={practiseAgain} disabled={replaying}>
             {replaying ? 'Loading…' : 'Practise again'}
           </Button>
-          {teacherPreview ? <Button onClick={teacherPreview.exit}>Finish preview</Button> :
-          <Link to={`/games/language-quest/courses/${lesson.course.id}`} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border-2 border-[#46a302] bg-[#58cc02] px-5 text-sm font-black text-green-950 shadow-[0_4px_0_#46a302] outline-none transition-[transform,box-shadow] hover:-translate-y-0.5 hover:shadow-[0_5px_0_#46a302] active:translate-y-[3px] active:shadow-[0_1px_0_#46a302] focus-visible:ring-4 focus-visible:ring-[#58cc02]/25">
+          {teacherPreview ? <Button className="min-h-12 flex-1 rounded-xl" onClick={teacherPreview.exit}>Finish preview</Button> :
+          <Link to={`/games/language-quest/courses/${lesson.course.id}`} className="inline-flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl border-2 border-[#46a302] bg-[#58cc02] px-5 text-sm font-black text-green-950 shadow-[0_4px_0_#46a302] outline-none transition-[filter] hover:brightness-[1.03] active:brightness-95 focus-visible:ring-4 focus-visible:ring-[#58cc02]/25">
             Continue the path <ChevronRight className="h-4 w-4" />
           </Link>}
         </div>
@@ -1658,14 +1658,14 @@ function LessonPlayer({ teacherPreview, userId, lessonId }: { teacherPreview?: T
                     if (window.getSelection()?.toString().trim()) return;
                     setSelectedId(option.id);
                   }}
-                  className={`group flex min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
+                  className={`group flex h-full min-h-16 w-full items-center gap-3 rounded-2xl border-2 p-3 text-left [overflow-wrap:anywhere] sm:min-h-20 sm:p-4 transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-violet-200 disabled:cursor-default ${option.audioText ? 'pr-14 sm:pr-14' : ''} ${
                     isCorrect
                       ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/10'
                       : isWrongSelection
                         ? `border-rose-500 bg-rose-50 dark:bg-rose-500/10 ${reducedMotion ? '' : 'lq-shake'}`
                         : selected
                           ? 'border-violet-500 bg-violet-50 shadow-sm dark:bg-violet-500/10'
-                          : 'border-slate-200 bg-white hover:-translate-y-0.5 hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:bg-surface-indigo'
+                          : 'border-slate-200 bg-white hover:border-violet-300 hover:shadow-md dark:border-surface-raised dark:bg-surface-indigo'
                   }`}
                 >
                   <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-sm font-black ${selected ? 'bg-violet-600 text-white' : 'bg-slate-100 text-slate-500 dark:bg-surface-raised dark:text-slate-300'}`}>{optionLetters[optionIndex]}</span>

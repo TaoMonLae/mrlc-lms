@@ -161,11 +161,11 @@ export default function LanguageQuestHeartRefill() {
             ))}
           </div>
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-            {!result.passed && <Button className="flex-1" onClick={() => { void start(); }} disabled={busy}><RotateCcw className="mr-2 h-4 w-4" /> Try another quiz</Button>}
-            {result.passed && result.profile.hearts < result.profile.maxHearts && <Button className="flex-1" onClick={() => { void start(); }} disabled={busy}><Heart className="mr-2 h-4 w-4" /> Refill another heart</Button>}
+            {!result.passed && <Button className="h-11 sm:flex-1" onClick={() => { void start(); }} disabled={busy}><RotateCcw className="mr-2 h-4 w-4" /> Try another quiz</Button>}
+            {result.passed && result.profile.hearts < result.profile.maxHearts && <Button className="h-11 sm:flex-1" onClick={() => { void start(); }} disabled={busy}><Heart className="mr-2 h-4 w-4" /> Refill another heart</Button>}
             {result.profile.hearts > 0 && resume && /^[a-z0-9_-]+$/i.test(resume)
-              ? <Button className="flex-1" render={<Link to={'/games/language-quest/lessons/' + resume} />} nativeButton={false}>Resume lesson</Button>
-              : <Button variant="outline" className="flex-1" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to courses</Button>}
+              ? <Button className="h-11 sm:flex-1" render={<Link to={'/games/language-quest/lessons/' + resume} />} nativeButton={false}>Resume lesson</Button>
+              : <Button variant="outline" className="h-11 sm:flex-1" render={<Link to="/games/language-quest" />} nativeButton={false}>Back to courses</Button>}
           </div>
         </section>
       </div>
@@ -225,7 +225,7 @@ export default function LanguageQuestHeartRefill() {
                 disabled={busy}
                 aria-checked={selected}
                 onClick={() => setSelectedId(option.id)}
-                className={`flex min-h-20 items-center gap-3 rounded-2xl border-2 p-4 text-left transition ${selected ? 'border-fuchsia-500 bg-fuchsia-50 ring-2 ring-fuchsia-200 dark:bg-fuchsia-500/10 dark:ring-fuchsia-500/20' : 'border-slate-200 hover:border-fuchsia-300 hover:bg-fuchsia-50/40 dark:border-slate-700 dark:hover:bg-fuchsia-500/5'}`}
+                className={`flex min-h-20 min-w-0 items-center gap-3 rounded-2xl border-2 p-4 text-left [overflow-wrap:anywhere] transition ${selected ? 'border-fuchsia-500 bg-fuchsia-50 ring-2 ring-fuchsia-200 dark:bg-fuchsia-500/10 dark:ring-fuchsia-500/20' : 'border-slate-200 hover:border-fuchsia-300 hover:bg-fuchsia-50/40 dark:border-slate-700 dark:hover:bg-fuchsia-500/5'}`}
               >
                 {option.emoji && <span className="text-2xl">{option.emoji}</span>}
                 <span className="font-bold text-slate-900 dark:text-white"><LanguageQuestContentText language={card.language} text={option.text} pinyin={option.pinyin} /></span>

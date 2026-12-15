@@ -400,13 +400,13 @@ export default function LanguageQuestFinalExam() {
                       <button
                         key={option.id}
                         type="button"
-                        className={`min-h-16 rounded-2xl border-2 p-4 text-left font-bold transition ${selected ? 'border-violet-600 bg-violet-50 ring-2 ring-violet-200' : 'border-slate-200 bg-white hover:border-violet-300 hover:bg-violet-50/50'}`}
+                        className={`min-h-16 min-w-0 rounded-2xl border-2 p-4 text-left font-bold [overflow-wrap:anywhere] transition ${selected ? 'border-violet-600 bg-violet-50 ring-2 ring-violet-200' : 'border-slate-200 bg-white hover:border-violet-300 hover:bg-violet-50/50'}`}
                         onClick={() => setSelectedId(option.id)}
                       >
                         <span className="flex items-center gap-3">
                           {option.emoji && <span className="text-2xl" aria-hidden="true">{option.emoji}</span>}
                           <span><LanguageQuestContentText language={payload.course.language} text={option.text} pinyin={option.pinyin} /></span>
-                          {selected && <CheckCircle2 className="ml-auto h-5 w-5 shrink-0 text-violet-700" />}
+                          <CheckCircle2 aria-hidden="true" className={`ml-auto h-5 w-5 shrink-0 text-violet-700 ${selected ? '' : 'invisible'}`} />
                         </span>
                       </button>
                     );

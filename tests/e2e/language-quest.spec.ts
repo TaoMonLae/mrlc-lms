@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { CURRENT_RELEASE } from '../../src/data/releases';
 import { languageQuestRewardProgress } from '../../shared/languageQuestRewards';
 
@@ -456,4 +456,164 @@ test('interruption while grading retries the same receipt on reopen', async ({ p
   } finally {
     release();
   }
+});
+
+const coursesForLayout = [
+  ['GED Reasoning Through Language Arts Preparation & Practice', 'GED RLA', 'A comprehensive, source-based GED RLA course with 32 guided lessons and 96 original questions covering reading, argument analysis, extended response and editing.'],
+  ['GED Mathematical Reasoning Preparation & Practice', 'GED Mathematical Reasoning', 'Mathematical reasoning practice with guided examples.'],
+  ['Science', 'GED Science', 'Learn to read charts and compare experiments.'],
+].map(([title, language, description], i) => ({
+  ...course, id: 'c' + i, code: 'GED-' + i, category: 'GED Preparation', title, language, description,
+  completed: false, progressPercent: i === 2 ? 20 : 0, nextLessonId: 'lesson-' + i,
+  unitCount: 5, lessonCount: i ? 44 : 36, challengeCount: 120, finalExam: { available: false },
+}));
+
+async function expectAlignedActions(actions: Locator, count: number, height: number) {
+  await expect(actions).toHaveCount(count);
+  await actions.first().page().evaluate(() => document.fonts.ready.then(() => true));
+  const bounds = () => actions.evaluateAll(nodes => nodes.map(node => {
+    const box = node.getBoundingClientRect();
+    const card = node.closest('article')!.getBoundingClientRect();
+    return {
+      width: box.width, height: box.height, row: card.top, top: box.top, gap: card.bottom - box.bottom,
+      overflow: node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight,
+    };
+  }));
+  const positions = await bounds();
+  for (const box of positions) {
+    expect(box.overflow).toBe(false);
+    expect(box.height).toBeCloseTo(height, 2);
+    expect(Math.abs(box.width - positions[0].width)).toBeLessThan(1);
+    expect(Math.abs(box.gap - positions[0].gap)).toBeLessThan(1);
+    for (const other of positions) {
+      if (Math.abs(box.row - other.row) < 1) expect(Math.abs(box.top - other.top)).toBeLessThan(1);
+    }
+  }
+  await actions.nth(1).hover();
+  await actions.nth(1).evaluate(async node => {
+    const animations = node.closest('article')!.getAnimations({ subtree: true });
+    await Promise.allSettled(animations.filter(animation => animation instanceof CSSTransition).map(animation => animation.finished));
+  });
+  const hovered = await bounds();
+  for (const [index, box] of hovered.entries()) {
+    expect(box.gap).toBeCloseTo(positions[index].gap, 1);
+    expect(box.width).toBeCloseTo(positions[index].width, 1);
+    expect(box.height).toBeCloseTo(height, 2);
+    expect(box.row - hovered[0].row).toBeCloseTo(positions[index].row - positions[0].row, 1);
+  }
+}
+
+test('course actions align across wrapped titles, descriptions and progress states', async ({ page }, testInfo) => {
+  await page.route('**/api/language-quest/overview', route => route.fulfill({ json: {
+    courses: coursesForLayout, profile, surpriseCards: { unlockedCount: 0, totalCount: 10 },
+  } }));
+  await page.goto('/games/language-quest');
+  const library = page.locator('#learner-course-folder-panel');
+  await expectAlignedActions(library.getByRole('link', { name: /Start course|Resume lesson/ }), 3, 44);
+  await expect(library.getByLabel('View course path')).toHaveAttribute('href', '/games/language-quest/courses/c2');
+  await library.screenshot({ path: testInfo.outputPath('courses.png'), scale: 'css' });
+});
+
+test('public course links align across different amounts of copy', async ({ page }) => {
+  await page.route('**/api/language-quest/public/catalog', route => route.fulfill({ json: { courses: coursesForLayout } }));
+  await page.goto('/language-quest');
+  await expectAlignedActions(page.locator('#public-course-folder-panel article a'), 3, 44);
+});
+
+test('course studio aligns editing actions with mixed review states', async ({ page }) => {
+  await page.route('**/api/auth/me', route => route.fulfill({ json: { user: { ...user, role: 'TEACHER' } } }));
+  await page.route('**/manage/courses', route => route.fulfill({ json: coursesForLayout.map((item, i) => ({
+    ...item, reviewRequired: true, reviewStatus: i ? 'DRAFT' : 'CHANGES_REQUESTED', reviewNote: 'Please update the explanations.',
+  })) }));
+  await page.goto('/games/language-quest/manage');
+  await expectAlignedActions(page.locator('article a[href*="/language-quest/manage/"]'), 3, 44);
+});
+
+test('study buttons stay aligned while revealing words of different lengths', async ({ page }) => {
+  await page.route('**/api/language-quest/learned-words*', route => route.fulfill({ json: {
+    viewerMode: 'SELF', selection: {}, summary: { totalWords: 3 }, courses: [course], pagination: { totalPages: 1 },
+    words: coursesForLayout.map(item => ({
+      id: item.id, course, unit: { title: 'Unit' }, lesson, term: item.title, clue: item.description,
+      accuracyPercent: 80, status: 'SECURE', encounters: 1, lastPractisedAt: '2026-12-15T00:00:00Z',
+    })),
+  } }));
+  await page.goto('/games/language-quest/words');
+  await button(page, 'Study with hidden words').click();
+  const actions = button(page, /Reveal word|Hide word/);
+  await actions.first().click();
+  await expectAlignedActions(actions, 3, 44);
+});
+
+test('claim buttons align with unequal mission descriptions', async ({ page }) => {
+  await page.route('**/api/language-quest/overview', route => route.fulfill({ json: {
+    courses: [], profile, surpriseCards: { unlockedCount: 0, totalCount: 10 },
+  } }));
+  await page.route('**/api/language-quest/engagement', route => route.fulfill({ json: {
+    classroomChallenges: [], missions: coursesForLayout.slice(0, 2).map(item => ({
+      key: item.id, title: item.language, description: item.description, rewardXp: 5, target: 1, progress: 1,
+      progressPercent: 100, claimable: true,
+    })),
+  } }));
+  await page.goto('/games/language-quest');
+  await page.getByRole('tab', { name: 'Missions' }).click();
+  await expectAlignedActions(button(page, /^Claim$/), 2, 32);
+});
+
+test('certificate actions align in equal columns', async ({ page }) => {
+  await page.route('**/api/language-quest/overview', route => route.fulfill({ json: {
+    courses: coursesForLayout.map(item => ({
+      ...item, completed: true, certificateEligible: true, progressPercent: 100, finalExam: { bestScorePercent: 90 },
+    })), profile, surpriseCards: { unlockedCount: 0, totalCount: 10 },
+  } }));
+  await page.goto('/games/language-quest');
+  await page.getByRole('tab', { name: 'Awards' }).click();
+  await expectAlignedActions(page.locator('article').getByRole('button', { name: /^(View|Save PNG|Share)$/ }), 9, 44);
+});
+
+test('lesson answers align without clipping wrapped text', async ({ page }) => {
+  const answers = [options[0], { ...options[1], text: 'A long answer with several lines of text and a word that needs room to wrap'.repeat(2) }];
+  await page.route('**/api/language-quest/lessons/one', route => route.fulfill({ json: {
+    ...lesson, challenges: [{ ...challenge, options: answers }],
+  } }));
+  await page.goto(lessonUrl);
+  const choices = page.locator('button[aria-pressed]').filter({ hasText: /pagi|A long answer/ });
+  await expect(choices).toHaveCount(2);
+  const [short, long] = await choices.evaluateAll(nodes => nodes.map(node => ({
+    top: node.getBoundingClientRect().top, width: node.clientWidth, height: node.clientHeight,
+    overflow: node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight,
+  })));
+  expect(long.overflow).toBe(false);
+  expect(short.width).toBe(long.width);
+  if (Math.abs(short.top - long.top) < 1) expect(short.height).toBe(long.height);
+});
+
+test('matching tiles keep their alignment when selected and linked', async ({ page }) => {
+  await page.route('**/api/language-quest/lessons/one', route => route.fulfill({ json: {
+    ...lesson, challenges: [{ ...challenge, type: 'MATCHING', options: [options[0], { ...options[1], text: 'A long translation with many words' }] }],
+  } }));
+  await page.goto(lessonUrl);
+  const tile = button(page, /^A long translation/);
+  await expect(tile).toBeVisible();
+  const height = () => tile.evaluate(node => node.clientHeight);
+  const initial = await height();
+  await tile.click();
+  expect(await height()).toBe(initial);
+  await button(page, /^pagi/).click();
+  await expect(tile).toHaveAccessibleName(/linked with/);
+  expect(await height()).toBe(initial);
+});
+
+test('story result actions align on wide screens and retain their height when stacked', async ({ page }) => {
+  await page.route('**/api/language-quest/courses/malay', route => route.fulfill({ json: course }));
+  await page.goto('/games/language-quest/courses/malay/story/cafe-order-zh');
+  await button(page, /I would like a cup of tea/).click();
+  const retry = button(page, 'Try a different path');
+  await expect(retry).toBeVisible();
+  const back = button(page, /^Back to course$/);
+  await expect(back).toHaveAttribute('href', '/games/language-quest/courses/malay');
+  const first = await retry.boundingBox();
+  const second = await back.boundingBox();
+  expect(first?.height).toBeCloseTo(44, 2);
+  expect(second?.height).toBeCloseTo(44, 2);
+  expect(first?.width).toBeCloseTo(second!.width, 1);
 });

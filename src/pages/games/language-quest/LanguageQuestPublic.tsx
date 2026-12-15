@@ -243,7 +243,7 @@ export default function LanguageQuestPublic() {
                   groups={courseGroups}
                   idPrefix="public-course-folder"
                   renderCourse={(course) => (
-                    <article key={course.id} className="group min-w-0 bg-white p-6 transition-colors hover:bg-sky-50/70 dark:bg-slate-900 dark:hover:bg-slate-800/85">
+                    <article key={course.id} className="group flex min-w-0 flex-col bg-white p-6 [overflow-wrap:anywhere] transition-colors hover:bg-sky-50/70 dark:bg-slate-900 dark:hover:bg-slate-800/85">
                         <div className="flex items-start gap-4">
                           <span className="lq-tile-circle relative grid h-14 w-14 shrink-0 place-items-center border border-[var(--lq-steel-border)] text-3xl transition-transform duration-200 group-hover:-translate-y-1 dark:border-slate-700">
                             <span className="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-slate-900" style={{ backgroundColor: course.accentColor }} aria-hidden="true" />
@@ -254,13 +254,13 @@ export default function LanguageQuestPublic() {
                             <h4 className="mt-1 text-xl font-black text-[var(--lq-charcoal)] dark:text-white">{course.title}</h4>
                           </div>
                         </div>
-                        <p className="mt-4 min-h-12 text-sm leading-6 text-[var(--lq-slate-caption)] dark:text-slate-300">{course.description || 'A practical language course for everyday learning.'}</p>
+                        <p className="mt-4 min-h-12 grow text-sm leading-6 text-[var(--lq-slate-caption)] dark:text-slate-300">{course.description || 'A practical language course for everyday learning.'}</p>
                         <div className="mt-5 flex flex-wrap gap-2 text-xs font-semibold text-[var(--lq-slate-caption)] dark:text-slate-400">
                           <span className="rounded-full bg-[var(--lq-canvas-mist)] px-3 py-1.5 dark:bg-slate-800">{course.unitCount} units</span>
                           <span className="rounded-full bg-[var(--lq-canvas-mist)] px-3 py-1.5 dark:bg-slate-800">{course.lessonCount} lessons</span>
                           <span className="rounded-full bg-[var(--lq-canvas-mist)] px-3 py-1.5 dark:bg-slate-800">{course.challengeCount} practices</span>
                         </div>
-                        <Link to={user ? `/games/language-quest/courses/${course.id}` : '/signup'} className="mt-6 flex min-h-11 items-center justify-between border-t border-[var(--lq-steel-border)] pt-4 text-sm font-extrabold text-[var(--lq-signal-blue)] outline-none focus-visible:ring-4 focus-visible:ring-[var(--lq-signal-blue)]/20 dark:border-slate-700">
+                        <Link to={user ? `/games/language-quest/courses/${course.id}` : '/signup'} className="mt-6 flex h-11 w-full shrink-0 items-center justify-between border-t border-[var(--lq-steel-border)] pt-4 text-sm font-extrabold text-[var(--lq-signal-blue)] outline-none focus-visible:ring-4 focus-visible:ring-[var(--lq-signal-blue)]/20 dark:border-slate-700">
                           {user ? 'Open this course' : 'Sign up to learn'} <ArrowRight className="ml-2 h-4 w-4 transition-transform group-hover:translate-x-1" />
                         </Link>
                     </article>

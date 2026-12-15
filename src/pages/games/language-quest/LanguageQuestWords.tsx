@@ -256,9 +256,9 @@ export default function LanguageQuestWords() {
           {data.words.map((word) => {
             const revealed = !studyMode || revealedIds.has(word.id);
             return (
-              <article key={word.id} className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-lg dark:border-slate-800 dark:bg-slate-900">
+              <article key={word.id} className="relative flex min-w-0 flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm transition-shadow hover:shadow-lg dark:border-slate-800 dark:bg-slate-900">
                 <div className="h-1.5" style={{ backgroundColor: word.course.accentColor }} />
-                <div className="p-5">
+                <div className="flex grow flex-col p-5 [overflow-wrap:anywhere]">
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-black uppercase tracking-wider text-slate-400">{word.course.imageEmoji} {word.course.title}</p>
@@ -274,16 +274,10 @@ export default function LanguageQuestWords() {
                     <Button size="icon" variant="ghost" className="shrink-0" onClick={() => speak(word)} aria-label={`Listen to ${word.term}`}><Volume2 className="h-4 w-4" /></Button>
                   </div>
 
-                  <div className="mt-4 min-h-24 rounded-2xl bg-slate-50 p-4 dark:bg-slate-950">
+                  <div className="mt-4 min-h-24 grow rounded-2xl bg-slate-50 p-4 dark:bg-slate-950">
                     <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">Meaning or practice clue</p>
                     <p className="mt-2 text-sm font-semibold leading-6 text-slate-700 dark:text-slate-200">{word.clue}</p>
                   </div>
-
-                  {studyMode && (
-                    <Button variant="outline" className="mt-3 w-full" onClick={() => toggleReveal(word.id)}>
-                      {revealed ? <EyeOff className="mr-2 h-4 w-4" /> : <Eye className="mr-2 h-4 w-4" />} {revealed ? 'Hide word' : 'Reveal word'}
-                    </Button>
-                  )}
 
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <Badge className={STATUS_STYLES[word.status]}>{STATUS_LABELS[word.status]}</Badge>
@@ -294,6 +288,11 @@ export default function LanguageQuestWords() {
                     <span className="truncate">{word.unit.title} · {word.lesson.title}</span>
                     <span className="shrink-0">{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(word.lastPractisedAt))}</span>
                   </div>
+                  {studyMode && (
+                    <Button variant="outline" className="mt-3 h-11 w-full" onClick={() => toggleReveal(word.id)}>
+                      {revealed ? <EyeOff className="mr-2 h-4 w-4" /> : <Eye className="mr-2 h-4 w-4" />} {revealed ? 'Hide word' : 'Reveal word'}
+                    </Button>
+                  )}
                 </div>
               </article>
             );

@@ -245,8 +245,8 @@ export default function LanguageQuestBossBattle() {
           </div>
 
           <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-            <Button variant="outline" className="flex-1" onClick={load}>Challenge again</Button>
-            <Button className="flex-1" style={{ backgroundColor: payload.course.accentColor }} render={<Link to={`/games/language-quest/courses/${payload.course.id}`} />} nativeButton={false}>
+            <Button variant="outline" className="h-11 sm:flex-1" onClick={load}>Challenge again</Button>
+            <Button className="h-11 sm:flex-1" style={{ backgroundColor: payload.course.accentColor }} render={<Link to={`/games/language-quest/courses/${payload.course.id}`} />} nativeButton={false}>
               Back to course
             </Button>
           </div>
@@ -268,7 +268,7 @@ export default function LanguageQuestBossBattle() {
                 key={option.id}
                 type="button"
                 onClick={() => setSelectedId(option.id)}
-                className={`flex min-h-20 items-center gap-3 rounded-2xl border-2 p-4 text-left transition ${selectedId === option.id ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/10' : 'border-slate-200 hover:border-rose-300 dark:border-slate-700'}`}
+                className={`flex min-h-20 min-w-0 items-center gap-3 rounded-2xl border-2 p-4 text-left [overflow-wrap:anywhere] transition ${selectedId === option.id ? 'border-rose-500 bg-rose-50 dark:bg-rose-500/10' : 'border-slate-200 hover:border-rose-300 dark:border-slate-700'}`}
               >
                 {option.emoji && <span className="text-2xl">{option.emoji}</span>}
                 <span className="font-black text-slate-900 dark:text-white">

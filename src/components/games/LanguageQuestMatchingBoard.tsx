@@ -73,19 +73,19 @@ export function LanguageQuestMatchingBoard({ options, value, onChange, disabled 
               aria-describedby={instructionsId}
               aria-pressed={pending || paired}
               aria-label={paired ? `${option.text}, linked with ${options.find((candidate) => candidate.id === pairedWith.get(option.id))?.text ?? 'another tile'}. Tap to unlink.` : pending ? `${option.text}, selected. Tap to deselect.` : `${option.text}. Tap to select.`}
-              className={`flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl border-2 px-3 py-2 text-center text-sm font-bold transition disabled:cursor-default ${
+              className={`flex min-h-16 min-w-0 flex-col items-center justify-center gap-1 [overflow-wrap:anywhere] rounded-xl border-2 px-3 py-2 text-center text-sm font-bold transition disabled:cursor-default ${
                 paired
                   ? 'border-emerald-500 bg-emerald-50 text-emerald-900 dark:bg-emerald-500/10 dark:text-emerald-100'
                   : pending
                     ? 'border-violet-500 bg-violet-50 text-violet-900 dark:bg-violet-500/10 dark:text-violet-100'
-                    : 'border-slate-200 bg-white text-slate-800 hover:-translate-y-0.5 hover:border-violet-300 dark:border-slate-700 dark:bg-surface-indigo dark:text-white'
+                    : 'border-slate-200 bg-white text-slate-800 hover:border-violet-300 dark:border-slate-700 dark:bg-surface-indigo dark:text-white'
               }`}
             >
               <span className="flex items-center gap-2">
                 {option.emoji && <span className="text-lg" aria-hidden="true">{option.emoji}</span>}
                 <span>{option.text}</span>
               </span>
-              {(paired || pending) && <span className="text-[10px] font-black uppercase tracking-wider">{paired ? 'Linked' : 'Selected'}</span>}
+              <span className="min-h-4 text-[10px] font-black uppercase tracking-wider">{paired ? 'Linked' : pending ? 'Selected' : null}</span>
             </button>
           );
         })}

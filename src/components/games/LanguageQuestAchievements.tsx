@@ -537,6 +537,8 @@ function busyKey(kind: AchievementKind, action: 'view' | 'download' | 'share', c
   return courseId ? `${kind}-${action}-${courseId}` : `${kind}-${action}`;
 }
 
+const certificateActionClass = 'h-11 flex-col gap-0 px-1 @min-[20rem]:flex-row @min-[20rem]:gap-1';
+
 export function LanguageQuestAchievements({ learnerName, profile, courses }: AchievementStudioProps) {
   // `completed` is an exact all-challenges-done flag from the server, not a
   // rounded percentage -- see languageQuest.ts's /overview route for why
@@ -664,9 +666,9 @@ export function LanguageQuestAchievements({ learnerName, profile, courses }: Ach
                   <p className="mt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">{course.finalExam.available ? 'Lessons complete • Final exam required to unlock certificate' : `Exam setup requires at least ${course.finalExam.minQuestions} compatible questions`}</p>
                 </div>
                 {course.finalExam.available ? (
-                  <Button size="sm" render={<Link to={`/games/language-quest/courses/${course.id}/final-exam`} />} nativeButton={false}>Take final exam</Button>
+                  <Button size="sm" className="h-11 w-full sm:w-48" render={<Link to={`/games/language-quest/courses/${course.id}/final-exam`} />} nativeButton={false}>Take final exam</Button>
                 ) : (
-                  <Button size="sm" variant="outline" disabled>Exam setup required</Button>
+                  <Button size="sm" className="h-11 w-full sm:w-48" variant="outline" disabled>Exam setup required</Button>
                 )}
               </div>
             ))}
@@ -685,8 +687,8 @@ export function LanguageQuestAchievements({ learnerName, profile, courses }: Ach
               const shareKey = busyKey('certificate', 'share', course.id);
               const accent = safeAccentColor(course.accentColor);
               return (
-                <article key={course.id} className="overflow-hidden rounded-2xl border border-amber-200/90 bg-[#fffaf0] shadow-sm dark:border-amber-400/20 dark:bg-slate-900">
-                  <div className="relative aspect-[1.414/1] overflow-hidden bg-[#fffaf0] p-4 text-[#183153]">
+                <article key={course.id} className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-amber-200/90 bg-[#fffaf0] shadow-sm dark:border-amber-400/20 dark:bg-slate-900">
+                  <div className="relative aspect-[1.414/1] w-full overflow-hidden bg-[#fffaf0] p-4 text-[#183153]">
                     <span className="absolute inset-y-0 left-0 w-2 bg-[#183153]" />
                     <span className="absolute inset-y-0 left-2 w-1" style={{ backgroundColor: accent }} />
                     <span className="pointer-events-none absolute inset-3 left-5 border border-[#c4932f]/70" />
@@ -705,17 +707,17 @@ export function LanguageQuestAchievements({ learnerName, profile, courses }: Ach
                     </div>
                     <span className="absolute bottom-4 right-4 grid h-7 w-7 place-items-center rounded-full border-2 border-amber-700 bg-amber-400 text-[8px] font-black text-white shadow-sm">LQ</span>
                   </div>
-                  <div className="border-t border-amber-200/80 bg-white p-3 dark:border-amber-400/15 dark:bg-slate-950/50">
+                  <div className="flex grow flex-col border-t border-amber-200/80 bg-white p-3 dark:border-amber-400/15 dark:bg-slate-950/50">
                     <p className="mb-3 text-xs font-semibold text-slate-500 dark:text-slate-400">Final exam verified • {course.finalExam.bestScorePercent}% • Print-ready</p>
-                    <div className="flex flex-wrap gap-2">
-                      <Button size="sm" variant="outline" onClick={() => create('certificate', 'view', course)} disabled={busy !== null && busy !== viewKey}>
-                        {busy === viewKey ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Eye className="mr-2 h-4 w-4" />} View
+                    <div className="@container mt-auto grid grid-cols-3 gap-2">
+                      <Button size="sm" className={certificateActionClass} variant="outline" onClick={() => create('certificate', 'view', course)} disabled={busy !== null && busy !== viewKey}>
+                        {busy === viewKey ? <Loader2 className="h-4 w-4 animate-spin" /> : <Eye className="h-4 w-4" />} View
                       </Button>
-                      <Button size="sm" variant="outline" onClick={() => create('certificate', 'download', course)} disabled={busy !== null && busy !== downloadKey}>
-                        {busy === downloadKey ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />} Save PNG
+                      <Button size="sm" className={certificateActionClass} variant="outline" onClick={() => create('certificate', 'download', course)} disabled={busy !== null && busy !== downloadKey}>
+                        {busy === downloadKey ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Save PNG
                       </Button>
-                      <Button size="sm" onClick={() => create('certificate', 'share', course)} disabled={busy !== null && busy !== shareKey}>
-                        {busy === shareKey ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Share2 className="mr-2 h-4 w-4" />} Share
+                      <Button size="sm" className={certificateActionClass} onClick={() => create('certificate', 'share', course)} disabled={busy !== null && busy !== shareKey}>
+                        {busy === shareKey ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />} Share
                       </Button>
                     </div>
                   </div>
