@@ -8,7 +8,7 @@ import {
   absenceTypeLabel, attendanceWindow, dateRangeLabel, DAY_MS, daysFrom, familyAccess, fullName, klDayKey, learnerName, learnerNameSelect,
   shortDate, todayUtc, toExamResults, toFamilyFees, toStudyDays, toTeacherRoster, toTimetableSlots, utcDay,
 } from "./lib/familyPortal";
-import { addDaysToKey, closureOn, occursOnDateKey, toDateKey } from "./shared/timetableCalendar";
+import { addDaysToKey, closesClass, closureOn, occursOnDateKey, toDateKey } from "./shared/timetableCalendar";
 
 type SessionUser = { userId: string; role: string };
 
@@ -299,7 +299,14 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
         orderBy: { completedAt: "desc" }, take: 30,
       })),
       when(!!classId, () => prisma.timetableEntry.findMany({
-        where: { classId: classId!, scheduleType: "CLASS", status: { not: "CANCELLED" }, eventDate: null, OR: [{ effectiveUntil: null }, { effectiveUntil: { gte: today } }] },
+        where: {
+          classId: classId!, scheduleType: "CLASS", status: { not: "CANCELLED" },
+          OR: [
+            // Weekly classes for the timetable, plus any one-time class held today.
+            { eventDate: null, OR: [{ effectiveUntil: null }, { effectiveUntil: { gte: today } }] },
+            { eventDate: { gte: today, lt: daysFrom(today, 1) } },
+          ],
+        },
         select: {
           id: true, dayOfWeek: true, startTime: true, endTime: true, subjectName: true, teacherName: true, substituteTeacherName: true, room: true, status: true,
           classId: true, scheduleType: true, recurrence: true, eventDate: true, effectiveFrom: true, effectiveUntil: true,
@@ -399,10 +406,15 @@ export function registerFamilyRoutes(app: Express, prisma: PrismaClient, authMid
       })),
       readiness,
       examResults: toExamResults(attempts, now.getTime()),
-      timetable: toTimetableSlots(timetable).map((slot, index) => ({ ...slot, runsToday: !closedToday && occursOnDateKey(timetable[index], todayKey) })),
+      timetable: toTimetableSlots(timetable).map((slot, index) => {
+        const entry = timetable[index];
+        // A holiday closes weekly classes; a one-time class set for that day still runs.
+        const closed = Boolean(closedToday) && closesClass(entry);
+        return { ...slot, oneTime: Boolean(toDateKey(entry.eventDate)), runsToday: !closed && occursOnDateKey(entry, todayKey) };
+      }),
       closedToday: closedToday ? closedToday.notes?.trim() || "School holiday" : null,
       events: schoolDates,
-      teachers: toTeacherRoster(classTeachers, timetable),
+      teachers: toTeacherRoster(classTeachers, timetable.filter((entry) => !toDateKey(entry.eventDate))),
       studyDays: toStudyDays({
         lessons: xpEvents.map((event) => event.occurredAt),
         videos: videoEvents.map((event) => event.lastWatchedAt),
