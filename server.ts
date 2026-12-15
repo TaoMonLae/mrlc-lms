@@ -8813,6 +8813,7 @@ async function startServer() {
             ...(email && { email: normalizeEmail(email) }),
             ...(username !== undefined && { username: username || null }),
             ...(role && { role }),
+            ...(role === "ADMIN" && { isExternalLearner: false }),
             ...(status !== undefined && { isActive: status !== "DISABLED" }),
           },
           select: { id: true, firstName: true, lastName: true, email: true, username: true, role: true, isActive: true },

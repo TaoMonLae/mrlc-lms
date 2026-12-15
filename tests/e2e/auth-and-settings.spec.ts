@@ -4,7 +4,7 @@ import { CURRENT_RELEASE } from '../../src/data/releases';
 const adminEmail = process.env.SEED_ADMIN_EMAIL || 'admin@mrlc.edu';
 const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'admin123';
 
-async function signIn(page: import('@playwright/test').Page) {
+async function signIn(page: import('@playwright/test').Page, entry = '/login') {
   const login = await page.request.post('/api/auth/login', {
     data: { identifier: adminEmail, password: adminPassword },
   });
@@ -13,12 +13,19 @@ async function signIn(page: import('@playwright/test').Page) {
   await page.addInitScript(({ userId, releaseId }) => {
     localStorage.setItem(`mrlc:release-seen:${userId}`, releaseId);
   }, { userId: user.id, releaseId: CURRENT_RELEASE.id });
-  await page.goto('/login');
+  await page.goto(entry);
   await page.getByLabel('Email or username').fill(adminEmail);
   await page.getByLabel('Password', { exact: true }).fill(adminPassword);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page).not.toHaveURL(/\/login$/);
 }
+
+test('administrators signing in from the Quest home reach the LMS dashboard', async ({ page }) => {
+  await signIn(page, '/games/language-quest');
+  await expect(page).toHaveURL(/\/dashboard$/);
+  await page.reload();
+  await expect(page).toHaveURL(/\/dashboard$/);
+});
 
 test('public health endpoint verifies the database', async ({ request }) => {
   const response = await request.get('/api/health');

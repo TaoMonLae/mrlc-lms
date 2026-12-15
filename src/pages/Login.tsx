@@ -95,7 +95,8 @@ export default function LoginPage() {
     let destination = returnPath || '/dashboard';
     try {
       const stored = JSON.parse(sessionStorage.getItem('auth_user') || '{}');
-      if (!returnPath && stored.isExternalLearner) destination = '/games/language-quest';
+      if (stored.role === 'ADMIN' && /^\/games\/language-quest\/?(?:[?#]|$)/.test(destination)) destination = '/dashboard';
+      else if (!returnPath && stored.isExternalLearner) destination = '/games/language-quest';
       else if (stored.role === 'GUARDIAN') destination = returnPath === '/family' || returnPath?.startsWith('/family?') ? returnPath : '/family';
       else if (!returnPath && stored.role === 'LIBRARIAN') destination = '/books';
     } catch {
